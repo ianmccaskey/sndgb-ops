@@ -3,19 +3,30 @@
  * page's Verify buttons, the order sheet's inline Verify, the
  * auto-reconcile pass (src/lib/autoRecon.ts) and the assistant's read tool.
  *
- * What counts is what our receiving wallet NETTED in the transaction, per
+ * What counts is what the receiving wallet NETTED in the transaction, per
  * token (src/lib/txNet.ts, 2026-11-10): a swap that routes a stablecoin in
  * and straight back out counts nothing for that hop. Stablecoin gains
  * count at face value; a native ETH/SOL gain is returned with its token
  * amount only (USD value must then be entered via an order override).
  *
- * Two shapes are never a buyer's payment and come back with `needsPerson`
- * set, for every caller to leave unrecorded: a transaction our receiving
- * wallet signed itself (a swap or transfer we made), and one in which the
- * wallet's own stablecoins left (a conversion of our money — it counts $0).
+ * WHICH wallet receives is the order's (2026-11-29): the caller passes the
+ * `wallets` JSON public.order_receiving_wallets (1790105800) returned for
+ * the order — the wallet a storefront order was told to pay, else the
+ * Settings wallet (src/lib/receivingWallet.ts) — and the result names the
+ * one it netted against, so the write re-proves it
+ * (recordChainVerification's expected_wallet). The API keys still come from
+ * Settings.
+ *
+ * Three shapes are never a buyer's payment and come back with `needsPerson`
+ * set, for every caller to leave unrecorded: a transaction the receiving
+ * wallet signed itself (a swap or transfer we made), one another wallet of
+ * ours signed (money moved between our own wallets — with a buy's own
+ * wallet beside the Settings one, a member could otherwise claim that
+ * hash), and one in which the wallet's own stablecoins left (a conversion
+ * of our money — it counts $0).
  *
  * Throws with an operator-readable message on every failure mode (missing
- * key or wallet, tx not found, failed on-chain, nothing kept by our
+ * key or wallet, tx not found, failed on-chain, nothing kept by the
  * wallet) — callers surface it verbatim.
  */
 
@@ -23,6 +34,8 @@ import { getEvmTx } from '@/lib/moralis';
 import { getSolTx } from '@/lib/helius';
 import { netForWallet } from '@/lib/txNet';
 import type { NetTransfer, TxGain } from '@/lib/txNet';
+import { isWalletNetwork, missingWalletMessage, shortAddress, walletLabel, WALLETS_UNREAD } from '@/lib/receivingWallet';
+import type { ReceivingWallet, ReceivingWallets, WalletNetwork } from '@/lib/receivingWallet';
 
 export type { TxGain };
 
@@ -38,6 +51,13 @@ export type TxLookupResult = {
   spent: TxGain[];
   /** the receiving wallet is among the transaction's signers */
   selfSigned: boolean;
+  /** another wallet of ours signed it (money moved between our own wallets) */
+  signedByOurOtherWallet: boolean;
+  /**
+   * The wallet the transaction was netted against, exactly as the order's
+   * `wallets` named it — pass `address` as the write's expected_wallet.
+   */
+  wallet: { address: string; source: ReceivingWallet['source']; label: string };
   /**
    * Set when the result must not be recorded without a person's decision:
    * one or two sentences for the operator, saying what the chain shows and
@@ -50,19 +70,24 @@ const fmt = (n: number) => String(Math.round(n * 1e9) / 1e9);
 const listGains = (gs: TxGain[]) => gs.map(g => `${fmt(g.amount)} ${g.token}`).join(' + ');
 const NEXT_STEP = 'If it converts this order\'s payment, set an order override for the total received; otherwise reject it (reason required).';
 
-function fromTransfers(transfers: NetTransfer[], wallet: string, native: 'ETH' | 'SOL', signers: string[], network: string): TxLookupResult {
-  const n = netForWallet(transfers, wallet, native, signers);
+/** Pure: the netted transfers of one transaction → the lookup's result, or its refusal. */
+export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): TxLookupResult {
+  const native = network === 'sol' ? 'SOL' : 'ETH';
+  const n = netForWallet(transfers, wallet.address, native, signers, wallet.ours);
+  const label = walletLabel(network, wallet);
   if (n.gains.length === 0) {
     throw new Error(n.inbound > 0
-      ? `No transfer to the configured ${network} wallet stays there — what came into it left again in the same transaction, so it paid nothing.`
-      : `No transfer to the configured ${network} wallet found in this tx.`);
+      ? `No transfer to ${label} stays there — what came into it left again in the same transaction, so it paid nothing.`
+      : `No transfer to ${label} found in this tx.`);
   }
   const nativeGain = n.gains.find(g => g.token === native)?.amount ?? 0;
   const needsPerson = n.spent.length
-    ? `Our receiving wallet's own stablecoins left in this transaction (${listGains(n.spent)}) — a swap of our money, not a buyer's payment, so it counts $0. ${NEXT_STEP}`
+    ? `The receiving wallet's own stablecoins left in this transaction (${listGains(n.spent)} out of ${label}) — a swap of our money, not a buyer's payment, so it counts $0. ${NEXT_STEP}`
     : n.selfSigned
-      ? `Signed by our receiving wallet itself (it kept ${listGains(n.gains)}) — a swap or transfer we made, not a buyer's payment. ${NEXT_STEP}`
-      : null;
+      ? `Signed by the receiving wallet itself (${label} kept ${listGains(n.gains)}) — a swap or transfer we made, not a buyer's payment. ${NEXT_STEP}`
+      : n.ourOtherSigner
+        ? `Signed by another of our own wallets (${shortAddress(n.ourOtherSigner)}; ${label} kept ${listGains(n.gains)}) — money moved between our wallets, not a buyer's payment. ${NEXT_STEP}`
+        : null;
   return {
     amountUsd: n.stableUsd,
     nativeAmount: nativeGain > 0 ? nativeGain : null,
@@ -71,33 +96,43 @@ function fromTransfers(transfers: NetTransfer[], wallet: string, native: 'ETH' |
     gains: n.gains,
     spent: n.spent,
     selfSigned: n.selfSigned,
+    signedByOurOtherWallet: n.ourOtherSigner != null,
+    wallet: { address: wallet.address, source: wallet.source, label },
     needsPerson,
   };
+}
+
+/**
+ * The wallet to net against on `network`, or the refusal. Without one there
+ * is nothing to net against: every transfer in a swap would count (the
+ * over-count this lookup exists to avoid). No wallets at all (the read
+ * failed or predates 1790105800) is refused too — the Settings fallback is
+ * the SQL rule's to make, never this side's.
+ */
+export function walletToCheck(network: WalletNetwork, wallets: ReceivingWallets | null): ReceivingWallet & { address: string } {
+  if (!wallets) throw new Error(WALLETS_UNREAD);
+  const w = wallets[network];
+  if (!w || !w.address) throw new Error(missingWalletMessage(network));
+  return { ...w, address: w.address };
 }
 
 export async function lookupTxPayment(
   method: string,
   txHash: string,
   settings: Record<string, string>,
+  wallets: ReceivingWallets | null,
 ): Promise<TxLookupResult> {
+  if (!isWalletNetwork(method)) throw new Error(`Cannot chain-verify a ${method} payment.`);
   if (method === 'sol') {
     const key = settings.helius_api_key;
     if (!key) throw new Error('Set the Helius API key in Settings first.');
-    // without our wallet there is nothing to net against: every transfer in
-    // a swap would count (the over-count this lookup exists to avoid)
-    const wallet = (settings.sol_wallet_address || '').trim();
-    if (!wallet) throw new Error('Set the SOL receiving wallet address in Settings first — without it the lookup cannot tell what our wallet kept.');
+    const wallet = walletToCheck('sol', wallets);
     const tx = await getSolTx(key, txHash);
-    return fromTransfers(tx.transfers, wallet, 'SOL', tx.signers, 'SOL');
+    return fromTransfers(tx.transfers, 'sol', wallet, tx.signers);
   }
-  if (method === 'eth' || method === 'base') {
-    const key = settings.moralis_api_key;
-    if (!key) throw new Error('Set the Moralis API key in Settings first.');
-    const walletKey = method === 'base' ? 'base_wallet_address' : 'eth_wallet_address';
-    const wallet = (settings[walletKey] || '').trim().toLowerCase();
-    if (!wallet) throw new Error(`Set the ${method.toUpperCase()} receiving wallet address in Settings first — without it the lookup cannot tell what our wallet kept.`);
-    const tx = await getEvmTx(key, method, txHash);
-    return fromTransfers(tx.transfers, wallet, 'ETH', tx.signers, method.toUpperCase());
-  }
-  throw new Error(`Cannot chain-verify a ${method} payment.`);
+  const key = settings.moralis_api_key;
+  if (!key) throw new Error('Set the Moralis API key in Settings first.');
+  const wallet = walletToCheck(method, wallets);
+  const tx = await getEvmTx(key, method, txHash);
+  return fromTransfers(tx.transfers, method, wallet, tx.signers);
 }

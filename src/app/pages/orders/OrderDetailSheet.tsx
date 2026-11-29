@@ -12,7 +12,9 @@ import addManualPaymentByNumber from '@/actions/payments/addManualPaymentByNumbe
 import reopenPaymentOnNetwork from '@/actions/payments/reopenPaymentOnNetwork';
 import undoPaymentRejection from '@/actions/payments/undoPaymentRejection';
 import recordChainVerification from '@/actions/payments/recordChainVerification';
+import getReceivingWallets from '@/actions/payments/getReceivingWallets';
 import { lookupTxPayment } from '@/lib/verifyPayment';
+import { parseReceivingWallets, WALLETS_UNREAD } from '@/lib/receivingWallet';
 import setOrderItemComp from '@/actions/orders/setOrderItemComp';
 import setOrderItemDirectShip from '@/actions/orders/setOrderItemDirectShip';
 import markOrderDirectFulfilled from '@/actions/fulfillment/markOrderDirectFulfilled';
@@ -124,7 +126,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   // read-only assistant: facts come from the loads below, tools are pinned
   // to the selected campaign (the sheet already assumes it everywhere)
   const [askOpen, setAskOpen] = useState(false);
-  const assistantTools = useAssistantTools(groupBuyId);
+  // lookup_tx nets against THIS order's wallet, as Verify on this sheet does
+  const assistantTools = useAssistantTools(groupBuyId, orderId);
   const [rawOrder, , , reloadOrder] = useLoadAction(getOrder, [], { order_id: orderId }, { enabled: open });
   const [rawItems, , , reloadItems] = useLoadAction(getOrderItems, [], { order_id: orderId }, { enabled: open });
   const [rawPayments, , , reloadPayments] = useLoadAction(listOrderPayments, [], { order_id: orderId }, { enabled: open });
@@ -379,6 +382,9 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   const [doReopenNetwork] = useMutateAction(reopenPaymentOnNetwork);
   const [doUndoRejection] = useMutateAction(undoPaymentRejection);
   const [doRecordVerification] = useMutateAction(recordChainVerification);
+  // read action invoked imperatively: the wallet a Verify nets against is
+  // read at click time, never from a row the sheet loaded earlier
+  const [doReadWallets] = useMutateAction(getReceivingWallets);
   const [doSetComp] = useMutateAction(setOrderItemComp);
   const [doSetDirectShip] = useMutateAction(setOrderItemDirectShip);
   const [doMarkDirectFulfilled] = useMutateAction(markOrderDirectFulfilled);
@@ -513,7 +519,13 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
     if (!o || !p.tx_hash) return { ok: false, message: 'Nothing to verify — the payment has no hash.' };
     setSaving(true); setPayMsg('');
     try {
-      const res = await lookupTxPayment(p.method, p.tx_hash, settings);
+      // the wallet THIS order was told to pay (a storefront buy's own
+      // wallet), else the Settings wallet — public.order_receiving_wallets
+      const w = firstRow<{ order_number: string | null; wallets: unknown }>(
+        await doReadWallets({ group_buy_id: o.group_buy_id, order_id: o.id, tx_hash: '' }),
+      );
+      if (!w || w.order_number !== o.order_number) throw new Error(WALLETS_UNREAD);
+      const res = await lookupTxPayment(p.method, p.tx_hash, settings, parseReceivingWallets(w.wallets));
       // Our own wallet's swap (it signed, or its stablecoins left) is never
       // a buyer's payment: nothing is written, the payment stays pending,
       // and the operator rejects it or sets an override — an assistant
@@ -538,6 +550,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
         // the row must still be the pending payment on the network the
         // lookup ran against — re-opened elsewhere mid-lookup = no write
         expected_method: p.method,
+        // and the wallet it netted against still the order's there
+        expected_wallet: res.wallet.address,
         actor: userName,
       }) as unknown[] | null;
       // Zero rows = the payment stopped being pending on this network
@@ -545,7 +559,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
       // was NOT written.
       const wrote = Array.isArray(recorded) ? recorded.length > 0 : !!recorded;
       const nativeOnly = res.amountUsd === 0 && res.nativeAmount != null && res.nativeAmount > 0;
-      const message = !wrote ? 'Skipped — the payment is no longer pending on this network.'
+      const message = !wrote ? 'Skipped — the payment is no longer pending on this network, or the order\'s wallet there changed. Reload and verify again.'
         : nativeOnly ? `Native ${res.nativeAmount} ${res.nativeSymbol} found — needs USD pricing; set an order override below to count it.`
         : `Verified on-chain: ${fmtUSD(res.amountUsd)}.`;
       setPayMsg(message);

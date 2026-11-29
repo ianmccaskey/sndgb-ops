@@ -10,6 +10,13 @@ import { action } from '@uibakery/data';
  * Takes the per-order advisory lock (class 42001) shared with write-offs,
  * manual payments, and overrides: a write-off's shortfall cap must never be
  * computed while this verification is landing money on the same order.
+ *
+ * expected_wallet (required, 1790105800) is the address the lookup netted
+ * the transaction against. The row is written only while that is STILL the
+ * order's receiving wallet on the payment's network
+ * (public.order_receiving_wallets): a lookup judged against a wallet the
+ * order no longer names — the Settings wallet edited, the storefront order
+ * moved to another option — writes nothing. The audit row names it.
  */
 function recordChainVerification() {
   return action('recordChainVerification', 'SQL', {
@@ -33,7 +40,11 @@ function recordChainVerification() {
         WHERE id = {{params.payment_id}}::bigint
           AND status = 'pending'
           AND (COALESCE({{params.expected_method}}::text, '') = '' OR method = {{params.expected_method}}::text::payment_method)
-        RETURNING id, order_id, amount_usd, status
+          -- the wallet the lookup netted against is still this order's on
+          -- this network; no wallet given = no write
+          AND COALESCE({{params.expected_wallet}}::text, '') <> ''
+          AND public.order_receiving_wallets(order_id) -> (method::text) ->> 'address' = {{params.expected_wallet}}::text
+        RETURNING id, order_id, amount_usd, status, method
       ), wo_clear AS (
         -- money (or a real-but-unpriced native tx) just landed: a standing
         -- write-off no longer describes reality — auto-clear it, audited.
@@ -51,7 +62,9 @@ function recordChainVerification() {
       )
       INSERT INTO audit_log (table_name, row_pk, action, actor, new_data)
       SELECT 'payments', upd.id::text, 'chain_verify', {{params.actor}}::text,
-             jsonb_build_object('order_id', upd.order_id, 'amount_usd', upd.amount_usd, 'status', upd.status)
+             jsonb_build_object('order_id', upd.order_id, 'amount_usd', upd.amount_usd, 'status', upd.status,
+                                'wallet', {{params.expected_wallet}}::text,
+                                'wallet_source', public.order_receiving_wallets(upd.order_id) -> (upd.method::text) ->> 'source')
       FROM upd
       RETURNING row_pk AS id
     `,

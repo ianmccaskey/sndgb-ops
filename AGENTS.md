@@ -157,6 +157,30 @@ where the code fails to honour one; do not propose replacing the decision.
   you", Verify leaves it pending). Flag a reader that sums inbound
   transfers or records a `needsPerson` result.
 
+- **A crypto payment is verified against the wallet the ORDER was told
+  to pay** (`1790105800`, Ian 2026-11-29: "I need to be able to change
+  the wallet address per buy"). `public.order_receiving_wallets(order_id)`
+  is the one rule: per network, a storefront order's payment option
+  (`storefront.orders.payment_option_id`, matched by storefront id, number
+  and campaign as the registry proves it; an EVM option counts on ETH and
+  Base alike), else the Settings wallet (base44, pasted, manual orders, a
+  network outside the option's family). Every lookup takes it —
+  `lookupTxPayment(method, hash, settings, wallets)`, fed by
+  `listPendingCryptoPayments.wallets` (Reconciliation, the auto-reconcile
+  pass and its cross-network re-point) or `getReceivingWallets` read at
+  click time (the order sheet's Verify, the assistant's `lookup_tx`) —
+  and `recordChainVerification` writes only while its `expected_wallet` is
+  still that order's wallet on the payment's network. Missing wallets are
+  refused, never quietly replaced by Settings on the client. A payment
+  option's group, rail, token and address never change in place
+  (`payment_option_identity_fixed`; retire it and add one). Each network
+  also lists `ours` — Settings, the wallets table, every campaign's
+  options — and a transaction any of them signed comes back
+  `needsPerson`: money moved between our own wallets, never a buyer's.
+  Flag a lookup that nets against the Settings wallet for an order that
+  names its own, a verification write without `expected_wallet`, or an
+  edit of an option's address.
+
 - **The ordering-app shipments pass acts only on hand marks with nothing
   recorded here.** `src/lib/autoAdopt.ts` (run by `AutoAdoptProvider`
   after every base44 import and when Fulfillment opens) pulls down what

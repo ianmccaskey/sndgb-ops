@@ -11,6 +11,7 @@ import { AutoReconCard } from '@/components/AutoReconCard';
 import { rows } from '@/lib/rows';
 import { fmtUSD, fmtDateTime } from '@/lib/fmt';
 import { lookupTxPayment } from '@/lib/verifyPayment';
+import { parseReceivingWallets } from '@/lib/receivingWallet';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -38,6 +39,8 @@ type RailRow = {
 type PendingPayment = {
   payment_id: number; method: string; tx_hash: string; order_id: number;
   order_number: string; total_usd: string; customer_name: string;
+  /** the order's receiving wallet per network (public.order_receiving_wallets) */
+  wallets: unknown;
 };
 
 export function ReconPage() {
@@ -96,7 +99,9 @@ export function ReconPage() {
   const verifyOne = async (p: PendingPayment) => {
     setVerifying(v => ({ ...v, [p.payment_id]: 'checking…' }));
     try {
-      const res = await lookupTxPayment(p.method, p.tx_hash, settings);
+      // netted against the wallet THIS order was told to pay (a storefront
+      // buy's own wallet), else the Settings wallet — the list carries it
+      const res = await lookupTxPayment(p.method, p.tx_hash, settings, parseReceivingWallets(p.wallets));
       // our own wallet's swap: nothing written, the payment stays pending
       // for the operator to reject or override on the order
       if (res.needsPerson) {
@@ -120,6 +125,8 @@ export function ReconPage() {
         notes: res.note,
         // still pending on the network the lookup ran against, or no write
         expected_method: p.method,
+        // and that wallet is still the order's there, or no write
+        expected_wallet: res.wallet.address,
         actor: userName,
       }) as unknown[] | null;
       // Zero rows = the payment stopped being pending on this network
@@ -130,7 +137,7 @@ export function ReconPage() {
       const nativeOnly = res.amountUsd === 0 && res.nativeAmount != null && res.nativeAmount > 0;
       setVerifying(v => ({
         ...v,
-        [p.payment_id]: !wrote ? 'skipped — no longer pending'
+        [p.payment_id]: !wrote ? 'skipped — no longer pending, or the order\'s wallet changed; reload and verify again'
           : nativeOnly ? `native ${res.nativeAmount} ${res.nativeSymbol} — needs USD pricing`
           : 'done',
       }));

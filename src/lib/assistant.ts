@@ -183,7 +183,7 @@ WHERE THINGS LIVE
 TOOLS
 - get_order_timeline: the audited history of an order in this campaign (payments, verifications, overrides, comps, credits, refunds, write-offs, item edits, shipments, note lines). Call it for "what happened", "when did", "who did".
 - list_recon: the campaign's reconciliation rows by status and rail. Call it for questions across orders ("which orders are short on SOL").
-- lookup_tx: a read-only on-chain lookup of ONE hash on ONE network (eth, base or sol) — the same lookup the Verify button runs, without writing anything. It reports the USD stablecoin amount our receiving wallet kept (what came in minus what left, so a swap's pass-through hop counts nothing), any native coin amount, needs_person when our own wallet signed the transaction or its own stablecoins left (a swap we made, never a buyer's payment — the Verify button records nothing for it), or why nothing counted (not found on that network, failed, paid another wallet). Call it before proposing anything about a pending hash, to test whether a hash recorded on one network actually lives on another (a 0x hash is eth or base; a base58 signature is sol), or when the operator asks what a hash paid.
+- lookup_tx: a read-only on-chain lookup of ONE hash on ONE network (eth, base or sol) — the same lookup the Verify button runs, without writing anything. "Our receiving wallet" is the order's: the wallet a storefront buy's order was told to pay, else the one in Settings — wallet_checked in the result says which. It reports the USD stablecoin amount that wallet kept (what came in minus what left, so a swap's pass-through hop counts nothing), any native coin amount, needs_person when our own wallet signed the transaction or its own stablecoins left (a swap we made, never a buyer's payment — the Verify button records nothing for it), or why nothing counted (not found on that network, failed, paid another wallet). Call it before proposing anything about a pending hash, to test whether a hash recorded on one network actually lives on another (a 0x hash is eth or base; a base58 signature is sol), or when the operator asks what a hash paid.
 - propose_fix (only on the order sheet): records a proposed correction for the operator to apply — see FIXES.
 Call a tool when the facts do not already answer the question; do not call tools for drafting.
 
@@ -232,7 +232,7 @@ const TOOL_DEFS: Record<ToolName, Record<string, unknown>> = {
   },
   lookup_tx: {
     name: 'lookup_tx',
-    description: 'Read-only on-chain lookup of ONE transaction hash on ONE network. Returns the USD stablecoin amount our receiving wallet NETTED in it (in minus out, USDC/USDT/PYUSD at face value), any native ETH/SOL it kept, needs_person when our own wallet signed it or our own stablecoins left in it (a swap we made, never a buyer\'s payment), or why nothing counted (not found on that network, failed on-chain, paid another wallet, passed through and left). Nothing is written. Call it before proposing verify_payment, to test a hash against another network (0x hashes: eth or base; base58 signatures: sol), or when asked what a hash paid.',
+    description: 'Read-only on-chain lookup of ONE transaction hash on ONE network, against the order\'s receiving wallet (a storefront buy\'s own wallet, else the Settings one; wallet_checked names it). Returns the USD stablecoin amount that wallet NETTED in it (in minus out, USDC/USDT/PYUSD at face value), any native ETH/SOL it kept, needs_person when our own wallet signed it or our own stablecoins left in it (a swap we made, never a buyer\'s payment), or why nothing counted (not found on that network, failed on-chain, paid another wallet, passed through and left). Nothing is written. Call it before proposing verify_payment, to test a hash against another network (0x hashes: eth or base; base58 signatures: sol), or when asked what a hash paid.',
     input_schema: {
       type: 'object',
       properties: {
@@ -671,8 +671,11 @@ async function runTool(name: string, input: unknown, tools: AssistantTools, sink
             network: method, found_transfer_to_our_wallet: true,
             stablecoin_usd: r.amountUsd, native_amount: r.nativeAmount, native_symbol: r.nativeSymbol,
             kept_by_our_wallet: r.gains,
-            signed_by_our_wallet: r.selfSigned,
+            signed_by_our_wallet: r.selfSigned || r.signedByOurOtherWallet,
             our_stablecoins_spent: r.spent.length ? r.spent : null,
+            // whose wallet "ours" was: the order's own (a storefront buy's
+            // wallet) or the Settings fallback — never the full address
+            wallet_checked: r.wallet.label,
             needs_person: r.needsPerson,
             note: r.note || null,
           }),

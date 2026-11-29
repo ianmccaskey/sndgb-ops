@@ -315,7 +315,7 @@ export function StorefrontPage() {
         <CardHeader className="pb-2"><CardTitle className="text-base">Payment options</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            Wallets and handles members may pay on. Never edit an address in place — retire it and add the new one, so every order keeps pointing at what it was told to pay. Retired options vanish from unpaid orders and the storefront refuses new claims against them.
+            Wallets and handles members may pay on. Each order's payment is verified against the wallet it was told to pay, so this buy can use its own wallets rather than the ones in Settings. An address cannot be edited in place — retire it and add the new one, so every order keeps pointing at what it was told to pay. Retired options vanish from unpaid orders and the storefront refuses new claims against them.
           </p>
           {!cs && <p className="text-sm text-amber-300">Set up the storefront (above) before adding payment options.</p>}
           {options.length > 0 && (

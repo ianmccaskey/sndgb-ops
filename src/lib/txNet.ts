@@ -26,6 +26,11 @@ export type WalletNet = {
   stableUsd: number;
   /** the receiving wallet is among the transaction's signers */
   selfSigned: boolean;
+  /**
+   * another wallet of ours (not the receiving one) is among the signers —
+   * money moved between our own wallets (1790105800), never a buyer's
+   */
+  ourOtherSigner: string | null;
   /** how many transfers landed on the wallet at all (before netting) */
   inbound: number;
   /** every token's net for the wallet, gains and losses */
@@ -49,9 +54,10 @@ const round9 = (n: number) => Math.round(n * 1e9) / 1e9;
  * `native` is the chain's gas token (ETH / SOL) — never counted as dollars.
  * EVM addresses compare case-insensitively, Solana addresses exactly.
  * `signers` is EVERY account that signed (a wallet can sign a swap while
- * another account pays the fee).
+ * another account pays the fee). `ours` is every other address known as
+ * one of our wallets on the network (the receiving one may be among them).
  */
-export function netForWallet(transfers: NetTransfer[], wallet: string, native: 'ETH' | 'SOL', signers: string[]): WalletNet {
+export function netForWallet(transfers: NetTransfer[], wallet: string, native: 'ETH' | 'SOL', signers: string[], ours: string[] = []): WalletNet {
   const norm = (a: string | null | undefined) => (native === 'ETH' ? String(a ?? '').toLowerCase() : String(a ?? ''));
   const target = norm(wallet);
   const raw = new Map<string, number>();
@@ -76,5 +82,7 @@ export function netForWallet(transfers: NetTransfer[], wallet: string, native: '
   // rule, Codex 2026-11-10) and a person decides.
   const stableUsd = spent.length ? 0 : round9(gains.filter(g => STABLES.has(g.token)).reduce((s, g) => s + g.amount, 0));
   const selfSigned = signers.some(a => norm(a) === target);
-  return { gains, spent, stableUsd, selfSigned, inbound, net };
+  const others = new Set(ours.map(norm).filter(a => a && a !== target));
+  const ourOtherSigner = signers.find(a => others.has(norm(a))) ?? null;
+  return { gains, spent, stableUsd, selfSigned, ourOtherSigner, inbound, net };
 }

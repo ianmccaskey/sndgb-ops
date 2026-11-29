@@ -1,6 +1,8 @@
 import { lookupTxPayment, TxLookupResult } from '@/lib/verifyPayment';
 import { networksForHash, shortHash, UPSTREAM_METHOD, CryptoMethod } from '@/lib/chains';
 import { correctOrderRail, RailDeps } from '@/lib/railCorrection';
+import { isWalletNetwork, missingWalletMessage, parseReceivingWallets, WALLETS_UNREAD } from '@/lib/receivingWallet';
+import type { ReceivingWallets } from '@/lib/receivingWallet';
 
 /*
  * The deterministic auto-reconcile pass (2026-10-25). It does, without
@@ -12,7 +14,7 @@ import { correctOrderRail, RailDeps } from '@/lib/railCorrection';
  *  2. CROSS-CHECK a hash the recorded network does not know: a 0x hash is
  *     tried on the other EVM chain (ETH ↔ Base); a base58 signature has
  *     nowhere else to go. When EXACTLY ONE other network shows a transfer
- *     to our wallet, the payment is re-pointed there as pending
+ *     to the order's wallet, the payment is re-pointed there as pending
  *     (payment_auto_repointed, with the evidence) and verified on that
  *     network in the same breath. Two networks claiming the same hash, or
  *     none, is reported, not acted on.
@@ -23,7 +25,15 @@ import { correctOrderRail, RailDeps } from '@/lib/railCorrection';
  *     reported for the member to fix the claim; Base has no ordering-app
  *     value, so it is reported too.
  *
- * What counts is what our wallet NETTED in the transaction (2026-11-10,
+ * Which wallet is ours is the ORDER's (2026-11-29, 1790105800): every
+ * pending payment arrives with its order's `wallets`
+ * (public.order_receiving_wallets) — the wallet a storefront order was told
+ * to pay (an EVM option counts on ETH and Base alike), else the Settings
+ * wallet — and every lookup, the cross-network one included, nets against
+ * the order's wallet on the network it looks at. The write re-proves that
+ * wallet (recordChainVerification's expected_wallet).
+ *
+ * What counts is what that wallet NETTED in the transaction (2026-11-10,
  * src/lib/txNet.ts). A transaction our receiving wallet signed itself, or
  * one in which its own stablecoins left, is a swap we made, never a
  * buyer's payment: the lookup sets `needsPerson`, and the pass neither
@@ -36,15 +46,17 @@ import { correctOrderRail, RailDeps } from '@/lib/railCorrection';
  * passes (the operator's name tagged as auto-reconcile), and a run that
  * changed anything writes one auto_recon_run summary row on the campaign.
  *
- * The lookups are the Verify button's (Moralis / Helius with the keys and
- * receiving wallets from Settings), paced like Verify-all. A missing key
- * skips that network's payments with a note; a transient provider error
- * skips that payment for this run.
+ * The lookups are the Verify button's (Moralis / Helius with the keys from
+ * Settings), paced like Verify-all. A missing key, or a network on which
+ * the order names no wallet and Settings has none, skips that payment with
+ * a note; a transient provider error skips it for this run.
  */
 
 export type PendingPayment = {
   payment_id: number; method: string; tx_hash: string;
   order_id: number; order_number: string; total_usd: string;
+  /** public.order_receiving_wallets(order_id) as the transport hands it over */
+  wallets?: unknown;
 };
 
 export type RailCandidate = {
@@ -87,7 +99,7 @@ export type AutoReconDeps = {
   listPending: (groupBuyId: number) => Promise<unknown>;
   recordVerification: (p: {
     payment_id: number; amount_usd: number; native_amount: string; native_symbol: string; value_at_pay_usd: string;
-    status: 'verified' | 'mismatch'; notes: string; expected_method: string; actor: string;
+    status: 'verified' | 'mismatch'; notes: string; expected_method: string; expected_wallet: string; actor: string;
   }) => Promise<unknown>;
   repoint: (p: {
     payment_id: number; order_id: number; expected_method: string; method: string; note: string; evidence: string; actor: string;
@@ -96,7 +108,7 @@ export type AutoReconDeps = {
   rail: Pick<RailDeps, 'updateRail' | 'appendNote'>;
   logRun: (p: { group_buy_id: number; actor: string; detail: string }) => Promise<unknown>;
   /** injectable for tests; defaults to the real on-chain lookup */
-  lookup?: (method: string, txHash: string, settings: Record<string, string>) => Promise<TxLookupResult>;
+  lookup?: (method: string, txHash: string, settings: Record<string, string>, wallets: ReceivingWallets | null) => Promise<TxLookupResult>;
   /** injectable for tests; defaults to a real delay between lookups */
   sleep?: (ms: number) => Promise<void>;
 };
@@ -104,20 +116,19 @@ export type AutoReconDeps = {
 /** The pace Verify-all uses: rarely hits a provider's per-second limit; the fetch layer's 429 backoff is the net. */
 const LOOKUP_GAP_MS = 300;
 
-/** The Settings key holding our receiving wallet on each network. */
-const WALLET_KEY: Record<string, string> = { eth: 'eth_wallet_address', base: 'base_wallet_address', sol: 'sol_wallet_address' };
-
 /**
  * Without a receiving wallet for the network there is nothing to net
  * against, and lookupTxPayment refuses. The pass checks first so a network
- * with no wallet configured is treated like one with no API key: its
- * payments are skipped and the card says why.
+ * with no wallet (the order names none there and Settings has none) is
+ * treated like one with no API key: the payment is skipped and the card
+ * says why. Wallets that could not be read at all are an error for this
+ * run, never a quiet fall back to Settings.
  */
-function missingWallet(method: string, settings: Record<string, string>): string | null {
-  const key = WALLET_KEY[method];
-  if (!key) return `${method} is not a network this pass verifies`;
-  if ((settings[key] || '').trim()) return null;
-  return `Set the ${method.toUpperCase()} receiving wallet address in Settings first — without it a lookup cannot tell our transfers from anyone else's, so the pass does not verify on ${method.toUpperCase()}.`;
+export function missingWallet(method: string, wallets: ReceivingWallets | null): { kind: 'config' | 'error'; message: string } | null {
+  if (!isWalletNetwork(method)) return { kind: 'config', message: `${method} is not a network this pass verifies` };
+  if (!wallets) return { kind: 'error', message: WALLETS_UNREAD };
+  if (wallets[method]?.address) return null;
+  return { kind: 'config', message: `${missingWalletMessage(method)} The pass does not verify this payment on ${method.toUpperCase()}.` };
 }
 
 type LookupOutcome =
@@ -167,13 +178,13 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
   };
 
   let lookups = 0;
-  const tryLookup = async (method: string, hash: string): Promise<LookupOutcome> => {
-    const noWallet = missingWallet(method, deps.settings);
-    if (noWallet) return { ok: false, kind: 'config', message: noWallet };
+  const tryLookup = async (method: string, hash: string, wallets: ReceivingWallets | null): Promise<LookupOutcome> => {
+    const noWallet = missingWallet(method, wallets);
+    if (noWallet) return { ok: false, ...noWallet };
     if (lookups > 0) await sleep(LOOKUP_GAP_MS);
     lookups++;
     try {
-      return { ok: true, res: await lookup(method, hash, deps.settings) };
+      return { ok: true, res: await lookup(method, hash, deps.settings, wallets) };
     } catch (e: unknown) {
       const message = e instanceof Error ? e.message : String(e);
       return { ok: false, kind: classifyLookupError(message), message };
@@ -198,10 +209,11 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
       status,
       notes: [res.note, '[auto-reconcile]'].filter(Boolean).join(' '),
       expected_method: onMethod,
+      expected_wallet: res.wallet.address,
       actor: deps.actor,
     }));
     if (!wrote) {
-      push({ kind: 'skipped', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: 'no longer pending on that network when the result came back — nothing written' });
+      push({ kind: 'skipped', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `no longer pending on that network, or ${res.wallet.label} is no longer the order's wallet there, when the result came back — nothing written` });
       return;
     }
     const where = repointedFrom ? `${onMethod.toUpperCase()} (was recorded as ${repointedFrom.toUpperCase()})` : onMethod.toUpperCase();
@@ -218,7 +230,10 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
     .filter(p => p.tx_hash && ['eth', 'sol', 'base'].includes(p.method));
 
   for (const p of pending) {
-    const first = await tryLookup(p.method, p.tx_hash);
+    // this order's wallet on every network — the recorded one and any the
+    // hash is tried on next
+    const wallets = parseReceivingWallets(p.wallets);
+    const first = await tryLookup(p.method, p.tx_hash, wallets);
     if (first.ok) {
       await record(p, p.method, first.res);
       continue;
@@ -243,7 +258,7 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
     const found: { method: CryptoMethod; res: TxLookupResult }[] = [];
     const elsewhere: string[] = [];
     for (const m of candidates) {
-      const r = await tryLookup(m, p.tx_hash);
+      const r = await tryLookup(m, p.tx_hash, wallets);
       if (r.ok) found.push({ method: m, res: r.res });
       else if (r.kind === 'config') { configMissing.add(m); elsewhere.push(`${m.toUpperCase()}: not checked (${r.message})`); }
       else elsewhere.push(`${m.toUpperCase()}: ${r.message}`);
@@ -261,9 +276,10 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
       const evidence = {
         recorded_network: p.method, recorded_result: first.message,
         found_network: hit.method, stablecoin_usd: hit.res.amountUsd, native_amount: hit.res.nativeAmount, native_symbol: hit.res.nativeSymbol,
+        found_wallet: hit.res.wallet.address, found_wallet_source: hit.res.wallet.source,
         other_networks: elsewhere,
       };
-      const note = `${ts} auto-reconcile: ${p.method.toUpperCase()} does not know this hash (${first.message.slice(0, 120)}); found on ${hit.method.toUpperCase()} paying our wallet${hit.res.amountUsd > 0 ? ` $${hit.res.amountUsd.toFixed(2)}` : ''} — re-pointed to ${hit.method.toUpperCase()}.`;
+      const note = `${ts} auto-reconcile: ${p.method.toUpperCase()} does not know this hash (${first.message.slice(0, 120)}); found on ${hit.method.toUpperCase()} paying ${hit.res.wallet.label}${hit.res.amountUsd > 0 ? ` $${hit.res.amountUsd.toFixed(2)}` : ''} — re-pointed to ${hit.method.toUpperCase()}.`;
       const repointed = countOf(await deps.repoint({
         payment_id: p.payment_id, order_id: p.order_id, expected_method: p.method, method: hit.method,
         note, evidence: JSON.stringify(evidence), actor: deps.actor,
@@ -276,13 +292,13 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
       continue;
     }
     if (found.length > 1) {
-      push({ kind: 'needs_you', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `${shortHash(p.tx_hash)} shows a transfer to our wallet on ${found.map(f => f.method.toUpperCase()).join(' AND ')} — decide by hand which network this payment is on` });
+      push({ kind: 'needs_you', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `${shortHash(p.tx_hash)} shows a transfer to the order's wallet on ${found.map(f => f.method.toUpperCase()).join(' AND ')} — decide by hand which network this payment is on` });
       continue;
     }
     const tried = [`${p.method.toUpperCase()}: ${first.message}`, ...elsewhere];
     push({
       kind: 'needs_you', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id,
-      message: `${shortHash(p.tx_hash)} not found paying our wallet on any network it fits — ${tried.join(' · ')}${/not indexed/i.test(first.message) ? ' (if it is recent, the next run will try again)' : ''}`,
+      message: `${shortHash(p.tx_hash)} not found paying the order's wallet on any network it fits —${tried.join(' · ')}${/not indexed/i.test(first.message) ? ' (if it is recent, the next run will try again)' : ''}`,
     });
   }
 
