@@ -9,7 +9,11 @@ import { action } from '@uibakery/data';
  *   may import here — same reassignment rule as the manual add path, so a
  *   wrong-order correction completes on the next pull.
  * - pending receipt refs (no hash) are replaced wholesale on re-import;
- *   verified ones are left untouched.
+ *   a receipt this order already holds in any OTHER status (verified,
+ *   rejected, mismatch) is left untouched and never imported again, so a
+ *   verified cash receipt does not come back as a pending copy on every
+ *   pull and a receipt the operator rejected stays rejected (the same rule
+ *   as a hash rejected on this order).
  * Returns hashes_added, receipts_added and `skipped`: every hash that was
  * not inserted, with the holder's order number, the holder payment's status
  * and whether the holder is this same order — the caller decides whether
@@ -50,8 +54,17 @@ function importPayments() {
         RETURNING id
       ), ins_receipts AS (
         INSERT INTO payments (order_id, method, receipt_ref, status)
-        SELECT {{params.order_id}}::bigint, method::payment_method, value, 'pending'
-        FROM src WHERE kind = 'receipt'
+        SELECT DISTINCT ON (s.value) {{params.order_id}}::bigint, s.method::payment_method, s.value, 'pending'
+        FROM src s
+        WHERE s.kind = 'receipt'
+          -- read from the pre-statement snapshot: the pending copies deleted
+          -- above are still visible here, so only a NON-pending holder skips
+          AND NOT EXISTS (
+            SELECT 1 FROM payments p
+            WHERE p.order_id = {{params.order_id}}::bigint
+              AND p.tx_hash IS NULL AND p.receipt_ref = s.value
+              AND p.status <> 'pending'
+          )
         RETURNING id
       ), wo_clear AS (
         -- new incoming payment evidence: a standing write-off must not keep

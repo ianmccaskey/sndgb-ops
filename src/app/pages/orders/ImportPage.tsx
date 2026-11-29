@@ -154,10 +154,13 @@ export function ImportPage() {
   // on entering storefront mode and on every campaign switch.
   const pasteText = sfMode ? '' : text;
   useEffect(() => { setText(''); }, [groupBuyId, sfMode]);
-  const [rawSf, sfLoading, , reloadSf] = useLoadAction(listStorefrontOrders, [], { group_buy_id: groupBuyId }, { enabled: enabled && sfMode });
+  const [rawSf, sfLoading, sfError, reloadSf] = useLoadAction(listStorefrontOrders, [], { group_buy_id: groupBuyId }, { enabled: enabled && sfMode });
+  // a read that failed is not an empty campaign: map nothing (so nothing
+  // imports and no "0 orders" shows) and say so beside the Refresh button
+  const sfFailed = sfMode && sfError != null && !sfLoading;
   const sfMapped = useMemo<MappedOrders | null>(
-    () => (sfMode ? mapStorefrontOrders(rows<StorefrontOrderRow>(rawSf)) : null),
-    [sfMode, rawSf],
+    () => (sfMode && !sfFailed ? mapStorefrontOrders(rows<StorefrontOrderRow>(rawSf)) : null),
+    [sfMode, sfFailed, rawSf],
   );
   const [rawProducts] = useLoadAction(listCampaignProducts, [], { group_buy_id: groupBuyId }, { enabled });
   const campaignSkus = useMemo(
@@ -488,6 +491,11 @@ export function ImportPage() {
             {!sfMode && !canPull && (
               <p className="text-sm text-muted-foreground">
                 Needs the ordering-app JWT (Settings) and a linked campaign (Products → Ordering app).
+              </p>
+            )}
+            {sfFailed && (
+              <p className="text-sm text-rose-400">
+                Couldn&apos;t read the storefront&apos;s orders, so nothing is shown or imported. Press Refresh from storefront to try again.
               </p>
             )}
             {pulledMapped && pasteText.trim() === '' && !pulling && !sfLoading && (

@@ -181,8 +181,12 @@ function listFulfillmentQueue() {
                bool_or(sh.status IN ('shipped','delivered','reshipped')) AS any_shipped,
                string_agg(sh.carrier || ' ' || sh.tracking_number, ', ' ORDER BY sh.created_at)
                  FILTER (WHERE sh.tracking_number IS NOT NULL) AS tracking_numbers,
+               -- only an order the ordering app knows has anything to push:
+               -- storefront and manual orders have no external_id, and their
+               -- boxes would read "not pushed" forever
                bool_or(sh.finalized_at IS NOT NULL AND sh.b44_pushed_at IS NULL
-                       AND sh.status IN ('shipped','delivered','reshipped')) AS push_outstanding,
+                       AND sh.status IN ('shipped','delivered','reshipped')
+                       AND o.external_id IS NOT NULL) AS push_outstanding,
                COALESCE(sum(sh.label_cost_usd), 0) AS label_cost_total,
                count(*) FILTER (WHERE sh.finalized_at IS NOT NULL) AS finalized_count,
                count(*) FILTER (WHERE sh.finalized_at IS NOT NULL AND sh.tracking_status = 'DELIVERED') AS delivered_count,

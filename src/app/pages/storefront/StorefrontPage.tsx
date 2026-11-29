@@ -419,7 +419,7 @@ export function StorefrontPage() {
             )}
             {Number(stats.not_imported) > 0 ? (
               <p className="text-amber-300">
-                {stats.not_imported} not yet imported here — <Link to="/import" className="text-cyan-300 hover:underline">Import → Refresh from storefront</Link> brings them into demand and reconciliation.
+                {stats.not_imported} not yet imported here. On <Link to="/import" className="text-cyan-300 hover:underline">Import</Link>, press Refresh from storefront, then Import: until then members&apos; progress bars don&apos;t move and nobody reads as paid.
               </p>
             ) : (
               <p className="text-muted-foreground">Every live storefront order is imported.</p>

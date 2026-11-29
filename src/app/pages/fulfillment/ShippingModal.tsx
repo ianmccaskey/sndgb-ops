@@ -824,6 +824,10 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   };
 
   const runPush = async (shipmentId: number, pushEpoch: number, carrier: string, tracking: string, items: { order_item_id: number; qty: string; sku: string }[]) => {
+    // nothing upstream to tell: a storefront order (p2collective.app reads
+    // its tracking straight from this app) or a manual one has no
+    // ordering-app record, so there is no push and no "push skipped" warning
+    if (!order.external_id) return;
     if (pushInFlight.current) return;
     pushInFlight.current = true;
     setPushMsg('Pushing to the ordering app…');
@@ -2005,7 +2009,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                     <span className="text-muted-foreground">{fmtUSD(s.label_cost_usd)}</span>
                     {s.shipped_at && <span className="text-muted-foreground">{fmtDateTime(s.shipped_at)}</span>}
                     {s.refund_status && s.refund_status !== 'SUCCESS' && <span className="rounded bg-amber-400/10 text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold uppercase">refund {s.refund_status}</span>}
-                    {!s.b44_pushed_at && !isVoid(s) && <span className="inline-flex items-center gap-1 rounded bg-amber-400/10 text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold uppercase" title="The ordering app has not been told about this shipment yet"><Led className="w-1.5 h-1.5" />not pushed</span>}
+                    {!s.b44_pushed_at && !isVoid(s) && order.external_id && <span className="inline-flex items-center gap-1 rounded bg-amber-400/10 text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold uppercase" title="The ordering app has not been told about this shipment yet"><Led className="w-1.5 h-1.5" />not pushed</span>}
                     {/* positive-only: absence of the chip is the norm for
                         the 389 pre-feature labels — the ship-to notice
                         carries the general rule, so no amber noise here */}
@@ -2032,7 +2036,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                     {!isVoid(s) && (
                       <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" disabled={photoBusy} onClick={() => capturePhotos(s.id)}>+ photo</Button>
                     )}
-                    {!s.b44_pushed_at && !isVoid(s) && (
+                    {!s.b44_pushed_at && !isVoid(s) && order.external_id && (
                       <Button size="sm" variant="outline" className="h-6 px-2 text-[11px]" onClick={() => retryPushRow(s)}>Push upstream</Button>
                     )}
                     {s.shippo_transaction_id && !s.refund_status && (
