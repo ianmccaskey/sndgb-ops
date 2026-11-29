@@ -173,9 +173,11 @@ where the code fails to honour one; do not propose replacing the decision.
   still that order's wallet on the payment's network, as does the
   re-point (`repointPendingPaymentNetwork`, for the target network): both
   re-read it after the 42001 lock through
-  `public.lock_order_receiving_wallet`, which holds the rows it depends on
-  (the order, its storefront order, the Settings wallet row) FOR SHARE and
-  reads on a fresh snapshot. Missing wallets are
+  `public.lock_order_receiving_wallet`, which holds the order and its
+  storefront order FOR SHARE and `app_settings`, `wallets` and
+  `campaign_payment_options` IN SHARE MODE, then reads on a fresh
+  snapshot; both also require `expected_ours_digest`, the list of our
+  wallets the lookup judged the signers against. Missing wallets are
   refused, never quietly replaced by Settings on the client. A payment
   option's group, rail, token and address never change in place
   (`payment_option_identity_fixed`; retire it and add one). Each network
