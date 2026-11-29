@@ -17,13 +17,14 @@
  * (recordChainVerification's expected_wallet). The API keys still come from
  * Settings.
  *
- * Three shapes are never a buyer's payment and come back with `needsPerson`
+ * These shapes are never a buyer's payment and come back with `needsPerson`
  * set, for every caller to leave unrecorded: a transaction the receiving
- * wallet signed itself (a swap or transfer we made), one another wallet of
- * ours signed (money moved between our own wallets — with a buy's own
- * wallet beside the Settings one, a member could otherwise claim that
- * hash), and one in which the wallet's own stablecoins left (a conversion
- * of our money — it counts $0).
+ * wallet signed itself (a swap or transfer we made); one another wallet of
+ * ours signed, or in which money came into the receiving wallet FROM
+ * another wallet of ours whoever signed (a relayer, an approved spender) —
+ * money moved between our own wallets, which with a buy's own wallet beside
+ * the Settings one a member could otherwise claim; and one in which the
+ * wallet's own stablecoins left (a conversion of our money — it counts $0).
  *
  * Throws with an operator-readable message on every failure mode (missing
  * key or wallet, tx not found, failed on-chain, nothing kept by the
@@ -53,6 +54,8 @@ export type TxLookupResult = {
   selfSigned: boolean;
   /** another wallet of ours signed it (money moved between our own wallets) */
   signedByOurOtherWallet: boolean;
+  /** money came into the receiving wallet from another wallet of ours, whoever signed */
+  fromOurOtherWallet: boolean;
   /**
    * The wallet the transaction was netted against, exactly as the order's
    * `wallets` named it — pass `address` as the write's expected_wallet and
@@ -89,7 +92,9 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
       ? `Signed by the receiving wallet itself (${label} kept ${listGains(n.gains)}) — a swap or transfer we made, not a buyer's payment. ${NEXT_STEP}`
       : n.ourOtherSigner
         ? `Signed by another of our own wallets (${shortAddress(n.ourOtherSigner)}; ${label} kept ${listGains(n.gains)}) — money moved between our wallets, not a buyer's payment. ${NEXT_STEP}`
-        : null;
+        : n.ourOtherSender
+          ? `Money came into ${label} from another of our own wallets (${shortAddress(n.ourOtherSender)}; it kept ${listGains(n.gains)}) — moved between our wallets, not a buyer's payment, whoever signed it. ${NEXT_STEP}`
+          : null;
   return {
     amountUsd: n.stableUsd,
     nativeAmount: nativeGain > 0 ? nativeGain : null,
@@ -99,6 +104,7 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
     spent: n.spent,
     selfSigned: n.selfSigned,
     signedByOurOtherWallet: n.ourOtherSigner != null,
+    fromOurOtherWallet: n.ourOtherSender != null,
     wallet: { address: wallet.address, source: wallet.source, label, oursDigest: wallet.oursDigest },
     needsPerson,
   };

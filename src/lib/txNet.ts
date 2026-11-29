@@ -31,6 +31,12 @@ export type WalletNet = {
    * money moved between our own wallets (1790105800), never a buyer's
    */
   ourOtherSigner: string | null;
+  /**
+   * a transfer INTO the receiving wallet came from another wallet of ours —
+   * caught even when a relayer or an approved spender signed (a smart-wallet
+   * or transferFrom move of our own money), never a buyer's payment
+   */
+  ourOtherSender: string | null;
   /** how many transfers landed on the wallet at all (before netting) */
   inbound: number;
   /** every token's net for the wallet, gains and losses */
@@ -60,10 +66,16 @@ const round9 = (n: number) => Math.round(n * 1e9) / 1e9;
 export function netForWallet(transfers: NetTransfer[], wallet: string, native: 'ETH' | 'SOL', signers: string[], ours: string[] = []): WalletNet {
   const norm = (a: string | null | undefined) => (native === 'ETH' ? String(a ?? '').toLowerCase() : String(a ?? ''));
   const target = norm(wallet);
+  const others = new Set(ours.map(norm).filter(a => a && a !== target));
   const raw = new Map<string, number>();
   let inbound = 0;
+  let ourOtherSender: string | null = null;
   for (const t of transfers) {
-    if (norm(t.to) === target) { raw.set(t.token, (raw.get(t.token) ?? 0) + t.amount); inbound++; }
+    if (norm(t.to) === target) {
+      raw.set(t.token, (raw.get(t.token) ?? 0) + t.amount);
+      inbound++;
+      if (ourOtherSender == null && t.from && others.has(norm(t.from))) ourOtherSender = t.from;
+    }
     if (norm(t.from) === target) raw.set(t.token, (raw.get(t.token) ?? 0) - t.amount);
   }
   const net: Record<string, number> = {};
@@ -82,7 +94,6 @@ export function netForWallet(transfers: NetTransfer[], wallet: string, native: '
   // rule, Codex 2026-11-10) and a person decides.
   const stableUsd = spent.length ? 0 : round9(gains.filter(g => STABLES.has(g.token)).reduce((s, g) => s + g.amount, 0));
   const selfSigned = signers.some(a => norm(a) === target);
-  const others = new Set(ours.map(norm).filter(a => a && a !== target));
   const ourOtherSigner = signers.find(a => others.has(norm(a))) ?? null;
-  return { gains, spent, stableUsd, selfSigned, ourOtherSigner, inbound, net };
+  return { gains, spent, stableUsd, selfSigned, ourOtherSigner, ourOtherSender, inbound, net };
 }

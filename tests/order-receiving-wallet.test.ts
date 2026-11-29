@@ -110,6 +110,12 @@ describe('netting against the order wallet', () => {
     // ...and the other way round, for a base44 order
     const intoSettings = fromTransfers([usdc(SETTINGS_EVM, 50, BUY_EVM)], 'eth', walletToCheck('eth', b44), [BUY_EVM]);
     expect(intoSettings.needsPerson).toContain('Signed by another of our own wallets');
+    // our money moved by a relayer or an approved spender (smart wallet,
+    // transferFrom): the signer is nobody we know, the SOURCE is ours
+    const relayed = fromTransfers([usdc(BUY_EVM, 50, SETTINGS_EVM.toLowerCase())], 'eth', walletToCheck('eth', buy), ['0x7777777777777777777777777777777777777777']);
+    expect(relayed.signedByOurOtherWallet).toBe(false);
+    expect(relayed.fromOurOtherWallet).toBe(true);
+    expect(relayed.needsPerson).toContain("Money came into this order's ETH wallet 0xAbCd…BEEF from another of our own wallets (0xc390…0001;");
     // a member's own payment is untouched by the list of our wallets
     expect(fromTransfers([usdc(BUY_EVM, 50)], 'eth', walletToCheck('eth', buy), [MEMBER]).needsPerson).toBeNull();
     const swap = fromTransfers([

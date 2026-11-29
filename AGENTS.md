@@ -182,7 +182,8 @@ where the code fails to honour one; do not propose replacing the decision.
   option's group, rail, token and address never change in place
   (`payment_option_identity_fixed`; retire it and add one). Each network
   also lists `ours` — Settings, the wallets table, every campaign's
-  options — and a transaction any of them signed comes back
+  options — and a transaction any of them signed, or in which money came
+  into the receiving wallet from one of them whoever signed, comes back
   `needsPerson`: money moved between our own wallets, never a buyer's.
   Flag a lookup that nets against the Settings wallet for an order that
   names its own, a verification write without `expected_wallet`, or an

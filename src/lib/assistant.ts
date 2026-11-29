@@ -672,6 +672,7 @@ async function runTool(name: string, input: unknown, tools: AssistantTools, sink
             stablecoin_usd: r.amountUsd, native_amount: r.nativeAmount, native_symbol: r.nativeSymbol,
             kept_by_our_wallet: r.gains,
             signed_by_our_wallet: r.selfSigned || r.signedByOurOtherWallet,
+            from_another_of_our_wallets: r.fromOurOtherWallet,
             our_stablecoins_spent: r.spent.length ? r.spent : null,
             // whose wallet "ours" was: the order's own (a storefront buy's
             // wallet) or the Settings fallback — never the full address
