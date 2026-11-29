@@ -16,8 +16,10 @@ import { action } from '@uibakery/data';
  *    fits it (0x-hex → eth/base, base58 → sol);
  *  - expected_wallet (required, 1790105800) — the wallet the transfer was
  *    found paying on the target network — is still the order's wallet
- *    there, re-read under the lock (public.lock_order_receiving_wallet, which
- *    also holds the rows that define it until this commits).
+ *    there, and expected_ours_digest still the list of our wallets its
+ *    signers were judged against, both re-read under the lock
+ *    (public.lock_order_receiving_wallet, which also holds what defines them
+ *    until this commits).
  * Update + note + audit (payment_auto_repointed, with the evidence and the
  * wallet) are one statement under the per-order advisory lock (class 42001).
  */
@@ -42,6 +44,8 @@ function repointPendingPaymentNetwork() {
           AND p.method <> {{params.method}}::text::payment_method
           AND COALESCE({{params.expected_wallet}}::text, '') <> ''
           AND wl.w ->> 'address' = {{params.expected_wallet}}::text
+          AND COALESCE({{params.expected_ours_digest}}::text, '') <> ''
+          AND wl.w ->> 'ours_digest' = {{params.expected_ours_digest}}::text
       ), upd AS (
         UPDATE payments p SET
           method = {{params.method}}::text::payment_method,

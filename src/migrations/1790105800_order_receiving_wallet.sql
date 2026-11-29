@@ -43,6 +43,9 @@
 -- another is no buyer's payment, and a member could claim its hash; so a
 -- transaction any of them signed comes back needing a person, like one the
 -- receiving wallet signed itself (the 2026-11-10 rule, widened).
+-- `ours_digest` (md5 of the family's addresses, EVM lower-cased, sorted)
+-- lets a writer re-prove that the list a lookup judged signers against is
+-- still the list.
 --
 -- A payment option's identity can no longer change in place:
 -- payment_option_identity_fixed refuses an UPDATE of group_buy_id, rail,
@@ -83,7 +86,11 @@ AS $$
     FROM storefront.campaign_payment_options c
     WHERE c.rail::text IN ('eth', 'base', 'sol')
   ), ours AS (
-    SELECT k.family, jsonb_agg(DISTINCT k.address) AS addresses
+    SELECT k.family, jsonb_agg(DISTINCT k.address) AS addresses,
+           -- what the lookup judged signers against, for the write to re-prove
+           -- (EVM compared case-insensitively, Solana exactly, as the lookup does)
+           md5(string_agg(DISTINCT CASE WHEN k.family = 'evm' THEN lower(k.address) ELSE k.address END, ','
+                          ORDER BY CASE WHEN k.family = 'evm' THEN lower(k.address) ELSE k.address END)) AS digest
     FROM known k
     WHERE k.address IS NOT NULL AND k.address <> ''
     GROUP BY k.family
@@ -93,7 +100,8 @@ AS $$
              'address', opt.address, 'source', 'order',
              'option_id', opt.id, 'option_rail', opt.rail, 'token', opt.token)
            ELSE jsonb_build_object('address', NULLIF(btrim(s.value), ''), 'source', 'settings')
-         END || jsonb_build_object('ours', COALESCE(ours.addresses, '[]'::jsonb)))
+         END || jsonb_build_object('ours', COALESCE(ours.addresses, '[]'::jsonb),
+                                   'ours_digest', COALESCE(ours.digest, md5(''))))
   FROM net n
   LEFT JOIN opt ON (CASE WHEN opt.rail = 'sol' THEN 'sol' ELSE 'evm' END) = n.family
   LEFT JOIN public.app_settings s ON s.key = n.network || '_wallet_address'
@@ -106,17 +114,20 @@ COMMENT ON FUNCTION public.order_receiving_wallets(bigint) IS
 REVOKE ALL ON FUNCTION public.order_receiving_wallets(bigint) FROM PUBLIC;
 
 -- The write-time proof (recordChainVerification, repointPendingPaymentNetwork
--- call it right after the order's 42001 lock). It locks FOR SHARE, each in
--- its own statement, every row the answer depends on that can change — the
--- order (its raw_import names the storefront copy), that storefront order
--- (its payment_option_id), the Settings wallet row for the network — so a
--- change to any of them waits for this transaction, and this waits for one
--- already in flight. Then it reads the wallet AGAIN: the function is VOLATILE,
--- so that read takes a fresh snapshot and sees what such a change committed,
--- not what the calling statement's older snapshot showed. A payment option's
--- address cannot change at all (payment_option_identity_fixed below).
--- Returns the network's entry of order_receiving_wallets, NULL for an
--- unknown order or network.
+-- call it right after the order's 42001 lock). Each in its own statement, it
+-- locks everything the answer depends on: the order row and its storefront
+-- order row FOR SHARE (raw_import names the copy, payment_option_id the
+-- wallet), and the three tables `ours` is read from — app_settings, wallets,
+-- storefront.campaign_payment_options — IN SHARE MODE, which also stops a row
+-- being ADDED to them (a new wallet of ours) until this transaction ends. A
+-- change already in flight is waited for. Then it reads the entry AGAIN: the
+-- function is VOLATILE, so that read takes a fresh snapshot and sees what such
+-- a change committed, not what the calling statement's older snapshot showed.
+-- The writer compares the address AND ours_digest with what its lookup used.
+-- Those tables are small and written rarely (a Settings save, a wallet edit,
+-- a payment option added or retired); such a write waits for at most this
+-- one statement. Returns the network's entry of order_receiving_wallets, NULL
+-- for an unknown order or network.
 CREATE OR REPLACE FUNCTION public.lock_order_receiving_wallet(p_order_id bigint, p_network text)
 RETURNS jsonb
 LANGUAGE plpgsql VOLATILE
@@ -139,12 +150,12 @@ BEGIN
   IF v_source = 'storefront' AND v_storefront_id ~ '^[0-9]+$' THEN
     PERFORM 1 FROM storefront.orders so WHERE so.id = v_storefront_id::bigint FOR SHARE;
   END IF;
-  PERFORM 1 FROM public.app_settings s WHERE s.key = p_network || '_wallet_address' FOR SHARE;
+  LOCK TABLE public.app_settings, public.wallets, storefront.campaign_payment_options IN SHARE MODE;
   RETURN public.order_receiving_wallets(p_order_id) -> p_network;
 END $$;
 
 COMMENT ON FUNCTION public.lock_order_receiving_wallet(bigint, text) IS
-  'Locks (FOR SHARE) the rows an order''s receiving wallet on one network depends on, then returns order_receiving_wallets(order) -> network read on a fresh snapshot. For writers that must re-prove the wallet a lookup used. 1790105800.';
+  'Locks what an order''s receiving wallet on one network depends on (its order rows FOR SHARE; app_settings, wallets and campaign_payment_options IN SHARE MODE), then returns order_receiving_wallets(order) -> network read on a fresh snapshot. For writers that must re-prove the wallet and ours_digest a lookup used. 1790105800.';
 
 REVOKE ALL ON FUNCTION public.lock_order_receiving_wallet(bigint, text) FROM PUBLIC;
 

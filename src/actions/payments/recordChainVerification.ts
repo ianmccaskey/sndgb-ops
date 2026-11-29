@@ -13,14 +13,16 @@ import { action } from '@uibakery/data';
  *
  * expected_wallet (required, 1790105800) is the address the lookup netted
  * the transaction against. The row is written only while that is STILL the
- * order's receiving wallet on the payment's network. After the order lock,
- * public.lock_order_receiving_wallet locks the rows that wallet depends on
- * (the order, its storefront order, the Settings wallet row) and reads it
- * again on a fresh snapshot, so a lookup judged against a wallet the order
- * no longer names — the Settings wallet edited, the storefront order moved
- * to another option, even one committing while this statement waits —
- * writes nothing, and no such change lands until this one has. The audit
- * row names the wallet and whether it was the order's own or Settings'.
+ * order's receiving wallet on the payment's network, and expected_ours_digest
+ * (the list of our wallets the lookup judged the signers against) is still
+ * that list. After the order lock, public.lock_order_receiving_wallet locks
+ * what both depend on (the order rows FOR SHARE; app_settings, wallets and
+ * campaign_payment_options IN SHARE MODE) and reads them again on a fresh
+ * snapshot, so a lookup judged against a wallet the order no longer names,
+ * or before a wallet of ours was registered — even one committing while this
+ * statement waits — writes nothing, and no such change lands until this one
+ * has. The audit row names the wallet and whether it was the order's own or
+ * Settings'.
  */
 function recordChainVerification() {
   return action('recordChainVerification', 'SQL', {
@@ -56,6 +58,10 @@ function recordChainVerification() {
           -- this network; no wallet given = no write
           AND COALESCE({{params.expected_wallet}}::text, '') <> ''
           AND wl.w ->> 'address' = {{params.expected_wallet}}::text
+          -- and the list of our wallets its signers were judged against is
+          -- still the list (a wallet of ours registered meanwhile = no write)
+          AND COALESCE({{params.expected_ours_digest}}::text, '') <> ''
+          AND wl.w ->> 'ours_digest' = {{params.expected_ours_digest}}::text
         RETURNING p.id, p.order_id, p.amount_usd, p.status
       ), wo_clear AS (
         -- money (or a real-but-unpriced native tx) just landed: a standing

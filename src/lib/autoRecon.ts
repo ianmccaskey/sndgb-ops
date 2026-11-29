@@ -99,12 +99,14 @@ export type AutoReconDeps = {
   listPending: (groupBuyId: number) => Promise<unknown>;
   recordVerification: (p: {
     payment_id: number; amount_usd: number; native_amount: string; native_symbol: string; value_at_pay_usd: string;
-    status: 'verified' | 'mismatch'; notes: string; expected_method: string; expected_wallet: string; actor: string;
+    status: 'verified' | 'mismatch'; notes: string; expected_method: string; expected_wallet: string; expected_ours_digest: string; actor: string;
   }) => Promise<unknown>;
   repoint: (p: {
     payment_id: number; order_id: number; expected_method: string; method: string;
     /** the order's wallet on `method` the transfer was found paying — re-proved under the lock */
     expected_wallet: string;
+    /** the list of our wallets its signers were judged against — re-proved too */
+    expected_ours_digest: string;
     note: string; evidence: string; actor: string;
   }) => Promise<unknown>;
   listRailCandidates: (groupBuyId: number) => Promise<unknown>;
@@ -213,6 +215,7 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
       notes: [res.note, '[auto-reconcile]'].filter(Boolean).join(' '),
       expected_method: onMethod,
       expected_wallet: res.wallet.address,
+      expected_ours_digest: res.wallet.oursDigest,
       actor: deps.actor,
     }));
     if (!wrote) {
@@ -286,6 +289,7 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
       const repointed = countOf(await deps.repoint({
         payment_id: p.payment_id, order_id: p.order_id, expected_method: p.method, method: hit.method,
         expected_wallet: hit.res.wallet.address,
+        expected_ours_digest: hit.res.wallet.oursDigest,
         note, evidence: JSON.stringify(evidence), actor: deps.actor,
       }), 'repointed');
       if (!repointed) {

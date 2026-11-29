@@ -20,15 +20,15 @@ const MEMBER = '0x9999999999999999999999999999999999999999';
 const OURS_EVM = [SETTINGS_EVM, BUY_EVM];
 const OURS_SOL = [SETTINGS_SOL, BUY_SOL];
 const settingsJson = {
-  eth: { address: SETTINGS_EVM, source: 'settings', ours: OURS_EVM },
-  base: { address: SETTINGS_EVM, source: 'settings', ours: OURS_EVM },
-  sol: { address: SETTINGS_SOL, source: 'settings', ours: OURS_SOL },
+  eth: { address: SETTINGS_EVM, source: 'settings', ours: OURS_EVM, ours_digest: 'd-evm' },
+  base: { address: SETTINGS_EVM, source: 'settings', ours: OURS_EVM, ours_digest: 'd-evm' },
+  sol: { address: SETTINGS_SOL, source: 'settings', ours: OURS_SOL, ours_digest: 'd-sol' },
 };
 /** ...and for a storefront order whose buy option is USDC on Ethereum. */
 const buyEvmJson = {
-  eth: { address: BUY_EVM, source: 'order', option_id: 15, option_rail: 'eth', token: 'USDC', ours: OURS_EVM },
-  base: { address: BUY_EVM, source: 'order', option_id: 15, option_rail: 'eth', token: 'USDC', ours: OURS_EVM },
-  sol: { address: SETTINGS_SOL, source: 'settings', ours: OURS_SOL },
+  eth: { address: BUY_EVM, source: 'order', option_id: 15, option_rail: 'eth', token: 'USDC', ours: OURS_EVM, ours_digest: 'd-evm' },
+  base: { address: BUY_EVM, source: 'order', option_id: 15, option_rail: 'eth', token: 'USDC', ours: OURS_EVM, ours_digest: 'd-evm' },
+  sol: { address: SETTINGS_SOL, source: 'settings', ours: OURS_SOL, ours_digest: 'd-sol' },
 };
 
 describe('parseReceivingWallets', () => {
@@ -36,11 +36,11 @@ describe('parseReceivingWallets', () => {
     const a = parseReceivingWallets(buyEvmJson);
     const b = parseReceivingWallets(JSON.stringify(buyEvmJson));
     expect(a).toEqual(b);
-    expect(a?.eth).toEqual({ address: BUY_EVM, source: 'order', optionRail: 'eth', token: 'USDC', ours: OURS_EVM });
-    expect(a?.sol).toEqual({ address: SETTINGS_SOL, source: 'settings', optionRail: null, token: null, ours: OURS_SOL });
+    expect(a?.eth).toEqual({ address: BUY_EVM, source: 'order', optionRail: 'eth', token: 'USDC', ours: OURS_EVM, oursDigest: 'd-evm' });
+    expect(a?.sol).toEqual({ address: SETTINGS_SOL, source: 'settings', optionRail: null, token: null, ours: OURS_SOL, oursDigest: 'd-sol' });
   });
   test('an empty Settings wallet is a wallet with no address, not a parse failure', () => {
-    const w = parseReceivingWallets({ ...settingsJson, sol: { address: null, source: 'settings', ours: [] } });
+    const w = parseReceivingWallets({ ...settingsJson, sol: { address: null, source: 'settings', ours: [], ours_digest: 'd-none' } });
     expect(w?.sol?.address).toBeNull();
   });
   test('anything not the function shape is refused, never guessed', () => {
@@ -48,9 +48,10 @@ describe('parseReceivingWallets', () => {
     expect(parseReceivingWallets('not json')).toBeNull();
     expect(parseReceivingWallets([])).toBeNull();
     expect(parseReceivingWallets({ eth: settingsJson.eth, base: settingsJson.base })).toBeNull(); // sol missing
-    expect(parseReceivingWallets({ ...settingsJson, eth: { address: SETTINGS_EVM, source: 'buy', ours: [] } })).toBeNull();
-    expect(parseReceivingWallets({ ...buyEvmJson, eth: { address: '', source: 'order', ours: [] } })).toBeNull(); // an order wallet always has one
+    expect(parseReceivingWallets({ ...settingsJson, eth: { address: SETTINGS_EVM, source: 'buy', ours: [], ours_digest: 'd-none' } })).toBeNull();
+    expect(parseReceivingWallets({ ...buyEvmJson, eth: { address: '', source: 'order', ours: [], ours_digest: 'd-none' } })).toBeNull(); // an order wallet always has one
     expect(parseReceivingWallets({ ...settingsJson, eth: { address: SETTINGS_EVM, source: 'settings' } })).toBeNull(); // no `ours`
+    expect(parseReceivingWallets({ ...settingsJson, eth: { address: SETTINGS_EVM, source: 'settings', ours: OURS_EVM } })).toBeNull(); // no digest
   });
 });
 
@@ -79,7 +80,7 @@ describe('netting against the order wallet', () => {
     const r = fromTransfers([usdc(BUY_EVM.toLowerCase(), 120)], 'eth', walletToCheck('eth', buy), [MEMBER]);
     expect(r.amountUsd).toBe(120);
     expect(r.needsPerson).toBeNull();
-    expect(r.wallet).toEqual({ address: BUY_EVM, source: 'order', label: "this order's ETH wallet 0xAbCd…BEEF" });
+    expect(r.wallet).toEqual({ address: BUY_EVM, source: 'order', label: "this order's ETH wallet 0xAbCd…BEEF", oursDigest: 'd-evm' });
   });
   test('the same payment checked against Settings finds nothing (the old behaviour)', () => {
     expect(() => fromTransfers([usdc(BUY_EVM, 120)], 'eth', walletToCheck('eth', b44), [MEMBER]))
@@ -120,7 +121,7 @@ describe('netting against the order wallet', () => {
     expect(swap.needsPerson).toContain("own stablecoins left");
   });
   test('Solana addresses compare exactly', () => {
-    const sol = parseReceivingWallets({ ...settingsJson, sol: { address: BUY_SOL, source: 'order', option_rail: 'sol', token: 'USDT', ours: OURS_SOL } })!;
+    const sol = parseReceivingWallets({ ...settingsJson, sol: { address: BUY_SOL, source: 'order', option_rail: 'sol', token: 'USDT', ours: OURS_SOL, ours_digest: 'd-sol' } })!;
     const ok = fromTransfers([{ token: 'USDT', amount: 40, to: BUY_SOL, from: 'M' }], 'sol', walletToCheck('sol', sol), ['M']);
     expect(ok.amountUsd).toBe(40);
     expect(() => fromTransfers([{ token: 'USDT', amount: 40, to: BUY_SOL.toLowerCase(), from: 'M' }], 'sol', walletToCheck('sol', sol), ['M']))
@@ -128,7 +129,7 @@ describe('netting against the order wallet', () => {
   });
   test('no wallets, or none on the network, refuses before any lookup', () => {
     expect(() => walletToCheck('eth', null)).toThrow(WALLETS_UNREAD);
-    const noSol = parseReceivingWallets({ ...settingsJson, sol: { address: null, source: 'settings', ours: [] } });
+    const noSol = parseReceivingWallets({ ...settingsJson, sol: { address: null, source: 'settings', ours: [], ours_digest: 'd-none' } });
     expect(() => walletToCheck('sol', noSol)).toThrow(missingWalletMessage('sol'));
     expect(missingWallet('sol', noSol)?.kind).toBe('config');
     expect(missingWallet('eth', null)?.kind).toBe('error');
@@ -188,17 +189,17 @@ describe('the auto-reconcile pass', () => {
     const { recorded, summary } = await run([row(1, 'eth', H_BUY, buyEvmJson)]);
     expect(summary.verified).toBe(1);
     expect(recorded).toHaveLength(1);
-    expect(recorded[0]).toMatchObject({ payment_id: 1, amount_usd: 100, status: 'verified', expected_method: 'eth', expected_wallet: BUY_EVM });
+    expect(recorded[0]).toMatchObject({ payment_id: 1, amount_usd: 100, status: 'verified', expected_method: 'eth', expected_wallet: BUY_EVM, expected_ours_digest: 'd-evm' });
   });
   test('a base44 order still verifies against the Settings wallet', async () => {
     const { recorded } = await run([row(2, 'eth', H_B44, JSON.stringify(settingsJson))]);
-    expect(recorded[0]).toMatchObject({ payment_id: 2, amount_usd: 70, expected_wallet: SETTINGS_EVM });
+    expect(recorded[0]).toMatchObject({ payment_id: 2, amount_usd: 70, expected_wallet: SETTINGS_EVM, expected_ours_digest: 'd-evm' });
   });
   test("the cross-network re-point looks for the ORDER's wallet on the other network", async () => {
     const { repointed, recorded } = await run([row(3, 'eth', H_BASE, buyEvmJson)]);
     expect(repointed).toHaveLength(1);
     // the re-point itself re-proves the wallet it was found paying
-    expect(repointed[0]).toMatchObject({ expected_method: 'eth', method: 'base', expected_wallet: BUY_EVM });
+    expect(repointed[0]).toMatchObject({ expected_method: 'eth', method: 'base', expected_wallet: BUY_EVM, expected_ours_digest: 'd-evm' });
     expect(JSON.parse(repointed[0].evidence)).toMatchObject({ found_network: 'base', found_wallet: BUY_EVM, found_wallet_source: 'order' });
     expect(repointed[0].note).toContain("paying this order's BASE wallet 0xAbCd…BEEF — the buy's ETH address");
     expect(recorded[0]).toMatchObject({ expected_method: 'base', expected_wallet: BUY_EVM, amount_usd: 55 });

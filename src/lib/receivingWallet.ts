@@ -30,6 +30,8 @@ export type ReceivingWallet = {
    * transaction any of them signed is ours, never a buyer's payment.
    */
   ours: string[];
+  /** the SQL's digest of `ours`; a write re-proves the list it was judged against */
+  oursDigest: string;
 };
 export type ReceivingWallets = Partial<Record<WalletNetwork, ReceivingWallet>>;
 
@@ -60,11 +62,13 @@ export function parseReceivingWallets(v: unknown): ReceivingWallets | null {
     // an order wallet always has an address (the SQL only names one that does)
     if (source === 'order' && !address) return null;
     if (!Array.isArray(r.ours) || r.ours.some(a => typeof a !== 'string')) return null;
+    if (typeof r.ours_digest !== 'string' || !r.ours_digest) return null;
     out[net] = {
       address, source,
       optionRail: source === 'order' && typeof r.option_rail === 'string' ? r.option_rail : null,
       token: source === 'order' && typeof r.token === 'string' ? r.token : null,
       ours: (r.ours as string[]).map(a => a.trim()).filter(Boolean),
+      oursDigest: r.ours_digest,
     };
   }
   return out;

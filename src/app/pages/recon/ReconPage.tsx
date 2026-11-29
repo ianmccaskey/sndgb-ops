@@ -127,6 +127,7 @@ export function ReconPage() {
         expected_method: p.method,
         // and that wallet is still the order's there, or no write
         expected_wallet: res.wallet.address,
+        expected_ours_digest: res.wallet.oursDigest,
         actor: userName,
       }) as unknown[] | null;
       // Zero rows = the payment stopped being pending on this network

@@ -552,6 +552,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
         expected_method: p.method,
         // and the wallet it netted against still the order's there
         expected_wallet: res.wallet.address,
+        expected_ours_digest: res.wallet.oursDigest,
         actor: userName,
       }) as unknown[] | null;
       // Zero rows = the payment stopped being pending on this network

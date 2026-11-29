@@ -55,9 +55,11 @@ export type TxLookupResult = {
   signedByOurOtherWallet: boolean;
   /**
    * The wallet the transaction was netted against, exactly as the order's
-   * `wallets` named it — pass `address` as the write's expected_wallet.
+   * `wallets` named it — pass `address` as the write's expected_wallet and
+   * `oursDigest` (the list of our wallets its signers were judged against)
+   * as its expected_ours_digest.
    */
-  wallet: { address: string; source: ReceivingWallet['source']; label: string };
+  wallet: { address: string; source: ReceivingWallet['source']; label: string; oursDigest: string };
   /**
    * Set when the result must not be recorded without a person's decision:
    * one or two sentences for the operator, saying what the chain shows and
@@ -97,7 +99,7 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
     spent: n.spent,
     selfSigned: n.selfSigned,
     signedByOurOtherWallet: n.ourOtherSigner != null,
-    wallet: { address: wallet.address, source: wallet.source, label },
+    wallet: { address: wallet.address, source: wallet.source, label, oursDigest: wallet.oursDigest },
     needsPerson,
   };
 }
