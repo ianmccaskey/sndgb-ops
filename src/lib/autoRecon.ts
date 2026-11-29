@@ -102,7 +102,10 @@ export type AutoReconDeps = {
     status: 'verified' | 'mismatch'; notes: string; expected_method: string; expected_wallet: string; actor: string;
   }) => Promise<unknown>;
   repoint: (p: {
-    payment_id: number; order_id: number; expected_method: string; method: string; note: string; evidence: string; actor: string;
+    payment_id: number; order_id: number; expected_method: string; method: string;
+    /** the order's wallet on `method` the transfer was found paying — re-proved under the lock */
+    expected_wallet: string;
+    note: string; evidence: string; actor: string;
   }) => Promise<unknown>;
   listRailCandidates: (groupBuyId: number) => Promise<unknown>;
   rail: Pick<RailDeps, 'updateRail' | 'appendNote'>;
@@ -282,10 +285,11 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
       const note = `${ts} auto-reconcile: ${p.method.toUpperCase()} does not know this hash (${first.message.slice(0, 120)}); found on ${hit.method.toUpperCase()} paying ${hit.res.wallet.label}${hit.res.amountUsd > 0 ? ` $${hit.res.amountUsd.toFixed(2)}` : ''} — re-pointed to ${hit.method.toUpperCase()}.`;
       const repointed = countOf(await deps.repoint({
         payment_id: p.payment_id, order_id: p.order_id, expected_method: p.method, method: hit.method,
+        expected_wallet: hit.res.wallet.address,
         note, evidence: JSON.stringify(evidence), actor: deps.actor,
       }), 'repointed');
       if (!repointed) {
-        push({ kind: 'skipped', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `found on ${hit.method.toUpperCase()} but the payment changed before it could be re-pointed — nothing written` });
+        push({ kind: 'skipped', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `found on ${hit.method.toUpperCase()} but the payment, or the order's wallet there, changed before it could be re-pointed — nothing written` });
         continue;
       }
       await record(p, hit.method, hit.res, p.method);

@@ -163,7 +163,7 @@ describe('the auto-reconcile pass', () => {
     return fromTransfers(tx.transfers, net, wallet, tx.signers);
   };
 
-  async function run(pending: PendingPayment[]) {
+  async function run(pending: PendingPayment[], repointWrites = 1) {
     const recorded: Parameters<AutoReconDeps['recordVerification']>[0][] = [];
     const repointed: Parameters<AutoReconDeps['repoint']>[0][] = [];
     const looked: { m: string; h: string }[] = [];
@@ -172,7 +172,7 @@ describe('the auto-reconcile pass', () => {
       actor: 'test (auto-reconcile)',
       listPending: async () => pending,
       recordVerification: async (p) => { recorded.push(p); return [{ id: p.payment_id }]; },
-      repoint: async (p) => { repointed.push(p); return [{ repointed: 1 }]; },
+      repoint: async (p) => { repointed.push(p); return [{ repointed: repointWrites }]; },
       listRailCandidates: async () => [],
       rail: { updateRail: async () => [], appendNote: async () => [] },
       logRun: async () => [],
@@ -197,7 +197,8 @@ describe('the auto-reconcile pass', () => {
   test("the cross-network re-point looks for the ORDER's wallet on the other network", async () => {
     const { repointed, recorded } = await run([row(3, 'eth', H_BASE, buyEvmJson)]);
     expect(repointed).toHaveLength(1);
-    expect(repointed[0]).toMatchObject({ expected_method: 'eth', method: 'base' });
+    // the re-point itself re-proves the wallet it was found paying
+    expect(repointed[0]).toMatchObject({ expected_method: 'eth', method: 'base', expected_wallet: BUY_EVM });
     expect(JSON.parse(repointed[0].evidence)).toMatchObject({ found_network: 'base', found_wallet: BUY_EVM, found_wallet_source: 'order' });
     expect(repointed[0].note).toContain("paying this order's BASE wallet 0xAbCd…BEEF — the buy's ETH address");
     expect(recorded[0]).toMatchObject({ expected_method: 'base', expected_wallet: BUY_EVM, amount_usd: 55 });
@@ -207,6 +208,13 @@ describe('the auto-reconcile pass', () => {
     expect(repointed).toHaveLength(0);
     expect(recorded).toHaveLength(0);
     expect(summary.needsYou).toBe(1);
+  });
+  test('a re-point the database refuses (the wallet changed under the lock) records nothing', async () => {
+    const { repointed, recorded, summary } = await run([row(6, 'eth', H_BASE, buyEvmJson)], 0);
+    expect(repointed).toHaveLength(1);
+    expect(recorded).toHaveLength(0);
+    expect(summary.skipped).toBe(1);
+    expect(summary.items[0].message).toContain("or the order's wallet there, changed");
   });
   test('a row without wallets is an error for the run: no lookup, nothing written', async () => {
     const { looked, recorded, summary } = await run([row(5, 'eth', H_BUY, undefined)]);

@@ -13,21 +13,31 @@ import { action } from '@uibakery/data';
  *
  * expected_wallet (required, 1790105800) is the address the lookup netted
  * the transaction against. The row is written only while that is STILL the
- * order's receiving wallet on the payment's network
- * (public.order_receiving_wallets): a lookup judged against a wallet the
- * order no longer names — the Settings wallet edited, the storefront order
- * moved to another option — writes nothing. The audit row names it.
+ * order's receiving wallet on the payment's network. After the order lock,
+ * public.lock_order_receiving_wallet locks the rows that wallet depends on
+ * (the order, its storefront order, the Settings wallet row) and reads it
+ * again on a fresh snapshot, so a lookup judged against a wallet the order
+ * no longer names — the Settings wallet edited, the storefront order moved
+ * to another option, even one committing while this statement waits —
+ * writes nothing, and no such change lands until this one has. The audit
+ * row names the wallet and whether it was the order's own or Settings'.
  */
 function recordChainVerification() {
   return action('recordChainVerification', 'SQL', {
     datasourceName: 'SND GB DB',
     query: `
-      WITH lck AS (
-        SELECT pg_advisory_xact_lock(42001, p.order_id::int) AS locked
+      WITH lck AS MATERIALIZED (
+        SELECT p.order_id,
+               COALESCE(NULLIF({{params.expected_method}}::text, ''), p.method::text) AS network,
+               pg_advisory_xact_lock(42001, p.order_id::int) AS locked
         FROM payments p
         WHERE p.id = {{params.payment_id}}::bigint
+      ), wl AS MATERIALIZED (
+        -- after the order lock: the wallet the order names NOW, its rows locked
+        SELECT lck.network, public.lock_order_receiving_wallet(lck.order_id, lck.network) AS w
+        FROM lck
       ), upd AS (
-        UPDATE payments SET
+        UPDATE payments p SET
           amount_usd = {{params.amount_usd}}::numeric,
           native_amount = NULLIF({{params.native_amount}}::text, '')::numeric,
           native_symbol = NULLIF({{params.native_symbol}}::text, ''),
@@ -36,15 +46,17 @@ function recordChainVerification() {
           verify_source = 'auto',
           verified_at = now(),
           notes = NULLIF({{params.notes}}::text, '')
-        FROM lck
-        WHERE id = {{params.payment_id}}::bigint
-          AND status = 'pending'
-          AND (COALESCE({{params.expected_method}}::text, '') = '' OR method = {{params.expected_method}}::text::payment_method)
+        FROM lck, wl
+        WHERE p.id = {{params.payment_id}}::bigint
+          AND p.status = 'pending'
+          AND (COALESCE({{params.expected_method}}::text, '') = '' OR p.method = {{params.expected_method}}::text::payment_method)
+          -- the wallet was locked and read for THIS network
+          AND p.method::text = wl.network
           -- the wallet the lookup netted against is still this order's on
           -- this network; no wallet given = no write
           AND COALESCE({{params.expected_wallet}}::text, '') <> ''
-          AND public.order_receiving_wallets(order_id) -> (method::text) ->> 'address' = {{params.expected_wallet}}::text
-        RETURNING id, order_id, amount_usd, status, method
+          AND wl.w ->> 'address' = {{params.expected_wallet}}::text
+        RETURNING p.id, p.order_id, p.amount_usd, p.status
       ), wo_clear AS (
         -- money (or a real-but-unpriced native tx) just landed: a standing
         -- write-off no longer describes reality — auto-clear it, audited.
@@ -63,9 +75,8 @@ function recordChainVerification() {
       INSERT INTO audit_log (table_name, row_pk, action, actor, new_data)
       SELECT 'payments', upd.id::text, 'chain_verify', {{params.actor}}::text,
              jsonb_build_object('order_id', upd.order_id, 'amount_usd', upd.amount_usd, 'status', upd.status,
-                                'wallet', {{params.expected_wallet}}::text,
-                                'wallet_source', public.order_receiving_wallets(upd.order_id) -> (upd.method::text) ->> 'source')
-      FROM upd
+                                'wallet', wl.w ->> 'address', 'wallet_source', wl.w ->> 'source')
+      FROM upd, wl
       RETURNING row_pk AS id
     `,
   });

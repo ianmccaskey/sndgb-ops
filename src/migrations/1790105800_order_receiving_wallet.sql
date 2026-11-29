@@ -105,6 +105,49 @@ COMMENT ON FUNCTION public.order_receiving_wallets(bigint) IS
 
 REVOKE ALL ON FUNCTION public.order_receiving_wallets(bigint) FROM PUBLIC;
 
+-- The write-time proof (recordChainVerification, repointPendingPaymentNetwork
+-- call it right after the order's 42001 lock). It locks FOR SHARE, each in
+-- its own statement, every row the answer depends on that can change — the
+-- order (its raw_import names the storefront copy), that storefront order
+-- (its payment_option_id), the Settings wallet row for the network — so a
+-- change to any of them waits for this transaction, and this waits for one
+-- already in flight. Then it reads the wallet AGAIN: the function is VOLATILE,
+-- so that read takes a fresh snapshot and sees what such a change committed,
+-- not what the calling statement's older snapshot showed. A payment option's
+-- address cannot change at all (payment_option_identity_fixed below).
+-- Returns the network's entry of order_receiving_wallets, NULL for an
+-- unknown order or network.
+CREATE OR REPLACE FUNCTION public.lock_order_receiving_wallet(p_order_id bigint, p_network text)
+RETURNS jsonb
+LANGUAGE plpgsql VOLATILE
+AS $$
+DECLARE
+  v_source text;
+  v_storefront_id text;
+BEGIN
+  IF p_network IS NULL OR p_network NOT IN ('eth', 'base', 'sol') THEN
+    RETURN NULL;
+  END IF;
+  SELECT o.raw_import->>'source', o.raw_import->>'storefront_order_id'
+    INTO v_source, v_storefront_id
+  FROM public.orders o
+  WHERE o.id = p_order_id
+  FOR SHARE;
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+  IF v_source = 'storefront' AND v_storefront_id ~ '^[0-9]+$' THEN
+    PERFORM 1 FROM storefront.orders so WHERE so.id = v_storefront_id::bigint FOR SHARE;
+  END IF;
+  PERFORM 1 FROM public.app_settings s WHERE s.key = p_network || '_wallet_address' FOR SHARE;
+  RETURN public.order_receiving_wallets(p_order_id) -> p_network;
+END $$;
+
+COMMENT ON FUNCTION public.lock_order_receiving_wallet(bigint, text) IS
+  'Locks (FOR SHARE) the rows an order''s receiving wallet on one network depends on, then returns order_receiving_wallets(order) -> network read on a fresh snapshot. For writers that must re-prove the wallet a lookup used. 1790105800.';
+
+REVOKE ALL ON FUNCTION public.lock_order_receiving_wallet(bigint, text) FROM PUBLIC;
+
 CREATE OR REPLACE FUNCTION storefront.payment_option_identity_fixed() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
