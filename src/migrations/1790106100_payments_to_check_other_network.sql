@@ -1,6 +1,6 @@
--- Payments to check: a claim "not found" on Ethereum / Base no longer says the
--- storefront looks on the order's network only (Ian 2026-11-30, "Yes, fix it
--- here", after p2collective-app be5e954).
+-- Payments to check: a claim still pending on Ethereum / Base no longer says
+-- the storefront looks on the order's network only (Ian 2026-11-30, "Yes, fix
+-- it here", after p2collective-app be5e954).
 --
 -- Since be5e954 (2026-11-16) the storefront reads an EVM store claim on the
 -- OTHER EVM network too, once the order's own network answers that it has no
@@ -14,6 +14,13 @@
 -- network and appends the storefront's latest check line (verify_error, the
 -- storefront's own sentence — never a buyer's email, address or a key), which
 -- names the other network when the hash is there.
+--
+-- And it no longer opens "Not found on <network>": the not_found problem is
+-- every claim still pending 30 minutes on, which includes claims whose
+-- provider could not be reached, so nothing here establishes that a network
+-- answered "no such transaction". The note says the claim is still pending,
+-- after how long and how many checks, and leaves what the checks found to the
+-- check line.
 --
 -- Only that note changes: same signature, same columns, same rows, same
 -- order (CREATE OR REPLACE keeps the owner-only grant; the REVOKE is repeated
@@ -81,11 +88,11 @@ BEGIN
                       CASE s.handled_problem WHEN 'not_found' THEN 'not found on-chain' WHEN 'rejected' THEN 'rejected'
                                              WHEN 'short' THEN 'paid short' ELSE 'arrived after paid or cancelled' END,
                       s.status::text, replace(s.o_status, '_', ' '))
-             WHEN s.prob = 'not_found' THEN format('Not found on %s %s after it was pasted (%s checks). %s%s',
-                                          net.name, storefront.store_age_text(now() - s.created_at), s.verify_attempts,
+             WHEN s.prob = 'not_found' THEN format('Still pending %s after it was pasted (%s checks on %s). %s%s',
+                                          storefront.store_age_text(now() - s.created_at), s.verify_attempts, net.name,
                                           CASE WHEN net.other IS NULL
                                                THEN format('The storefront only looks on %s — the buyer may have paid on another network.', net.name)
-                                               ELSE format('The storefront also reads %s when %s has no such transaction, and flags money that paid the wallet there.', net.other, net.name) END,
+                                               ELSE format('When %s answers that it has no such transaction, the storefront also reads %s and flags money that paid the wallet there.', net.name, net.other) END,
                                           CASE WHEN NULLIF(btrim(s.verify_error), '') IS NOT NULL THEN ' Last check: ' || btrim(s.verify_error) ELSE '' END)
              WHEN s.prob = 'rejected' THEN format('%s: %s. The order is still unpaid.',
                                          CASE WHEN rc.n > 1 THEN rc.n || ' payments rejected' ELSE 'Payment rejected' END,
