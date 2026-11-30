@@ -17,11 +17,13 @@
 --     wallets). app_settings.<chain>_wallet_address mirrors it, written only
 --     by the wallets trigger below; a direct write that disagrees is refused.
 --   * A wallet is one (network, address); EVM addresses compare
---     case-insensitively. Its network never changes. While a payment option
---     points at it its address cannot change (members were told to pay it)
---     and it cannot be retired while an ACTIVE option points at it. A
---     default wallet cannot be retired or removed; another wallet is made
---     the default instead (set_default_wallet).
+--     case-insensitively. Its network never changes, and its address is set
+--     once and never edited or cleared: its snapshots, the payments that
+--     landed in it, the rail cards that name it and the `ours` list belong
+--     to that address, so a new address is a new wallet (made the default
+--     if it should be). It cannot be retired while an ACTIVE option points
+--     at it. A default wallet cannot be retired or removed; another wallet
+--     is made the default instead (set_default_wallet).
 --   * campaign_payment_options.wallet_id: required on a crypto option, NULL
 --     on a cash one, the wallet on the option's own network, active when the
 --     option is. The option's address is copied from it (a writer that
@@ -300,12 +302,14 @@ BEGIN
 
   NEW.ever_default := OLD.ever_default OR NEW.is_default;  -- never cleared
 
-  IF NEW.address IS DISTINCT FROM OLD.address THEN
-    SELECT count(*) INTO v_n FROM storefront.campaign_payment_options c WHERE c.wallet_id = OLD.id;
-    IF v_n > 0 THEN
-      RAISE EXCEPTION 'Wallet "%" is the payment wallet of % buy payment option(s), so its address cannot change: members were told to pay it. Add the new address as a wallet instead.', OLD.name, v_n
-        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:address';
-    END IF;
+  -- A wallet IS its address: its snapshots, the payments that landed in
+  -- it, the rail cards that name it (ever_default) and the `ours` list all
+  -- belong to that address. So an address is set once (a row created
+  -- without one may get one) and never edited or cleared; a new address is
+  -- a new wallet, made the default if it should be.
+  IF NEW.address IS DISTINCT FROM OLD.address AND OLD.address IS NOT NULL THEN
+    RAISE EXCEPTION 'Wallet "%" keeps its address: its balance history and payments belong to it. Add the new address as a wallet, then make it the default if it should be.', OLD.name
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:address';
   END IF;
 
   IF OLD.active AND NOT NEW.active THEN
@@ -492,9 +496,9 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION public.set_wallet_active(bigint, boolean, text) FROM PUBLIC;
 
--- Settings → Receiving wallets edits the address of a DEFAULT wallet in
--- place (what base44 and manual orders verify against); a buy wallet is
--- added fresh instead.
+-- Settings → Receiving wallets gives a DEFAULT wallet that has no address
+-- yet its first one (a fresh setup). An address is never edited or
+-- cleared (wallet_integrity): a new address is a new wallet.
 CREATE OR REPLACE FUNCTION public.set_wallet_address(p_wallet_id bigint, p_address text, p_actor text)
 RETURNS TABLE (id bigint, address text)
 LANGUAGE plpgsql AS $$
@@ -509,15 +513,14 @@ BEGIN
     RAISE EXCEPTION 'That wallet no longer exists.' USING ERRCODE = 'no_data_found';
   END IF;
   IF NOT w.is_default THEN
-    RAISE EXCEPTION 'Only a default wallet''s address is edited here. Add a new wallet instead.'
+    RAISE EXCEPTION 'Only a default wallet with no address is given one here. Add a new wallet instead.'
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
-  IF v_addr IS NOT DISTINCT FROM w.address THEN
-    id := w.id; address := w.address;
-    RETURN NEXT;
-    RETURN;
+  IF w.address IS NOT NULL THEN
+    RAISE EXCEPTION 'Wallet "%" keeps its address. Add the new address as a wallet, then make it the default.', w.name
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:address';
   END IF;
-  IF v_addr IS NOT NULL AND NOT public.wallet_address_ok(w.chain::text, v_addr) THEN
+  IF v_addr IS NULL OR NOT public.wallet_address_ok(w.chain::text, v_addr) THEN
     RAISE EXCEPTION 'That is not a valid % address.', upper(w.chain::text)
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:address';
   END IF;
@@ -533,7 +536,7 @@ BEGIN
   END IF;
   UPDATE public.wallets x SET address = v_addr, updated_at = now() WHERE x.id = w.id;
   INSERT INTO public.audit_log (table_name, row_pk, action, actor, old_data, new_data)
-  VALUES ('wallets', w.id::text, 'wallet_address_changed', p_actor,
+  VALUES ('wallets', w.id::text, 'wallet_address_set', p_actor,
           jsonb_build_object('address', w.address), jsonb_build_object('address', v_addr, 'name', w.name, 'chain', w.chain::text));
   id := w.id; address := v_addr;
   RETURN NEXT;

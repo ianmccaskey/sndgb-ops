@@ -297,8 +297,9 @@ export function SettingsPage() {
     }
   };
 
+  // only a default with no address yet gets one here (1790106000)
   const saveWalletAddress = async (w: WalletRow) => {
-    const address = (walletEdits[w.id] ?? w.address ?? '').trim();
+    const address = (walletEdits[w.id] ?? '').trim();
     const ok = await runWalletWrite(() => doSetWalletAddress({ wallet_id: w.id, address, actor: userName }), `${w.name} saved.`);
     if (ok) setWalletEdits(m => { const n = { ...m }; delete n[w.id]; return n; });
   };
@@ -601,23 +602,32 @@ export function SettingsPage() {
                 <p className="text-xs text-muted-foreground">
                   base44, pasted and manual orders are checked against these, and so is any buy without its own wallet on that network.
                   A payment that did not land in the wallet its order was told to pay is never verified.
+                  A wallet keeps its address, because its balance history and payments belong to it. To move a default, add the new wallet below and make it the default.
                 </p>
               </div>
               {defaultWallets.map(w => (
-                <div key={w.id} className="flex items-end gap-2">
-                  <div className="flex-1 space-y-1">
-                    <Label htmlFor={`wallet-${w.id}`} className="text-xs">{w.name} · {CHAIN_LABEL[w.chain] ?? w.chain}</Label>
-                    <Input
-                      id={`wallet-${w.id}`}
-                      value={walletEdits[w.id] ?? w.address ?? ''}
-                      onChange={e => setWalletEdits(m => ({ ...m, [w.id]: e.target.value }))}
-                      placeholder={w.chain === 'sol' ? 'Solana address' : '0x…'}
-                      className="h-9 font-mono text-xs"
-                    />
+                w.address ? (
+                  <div key={w.id} className="space-y-0.5">
+                    <div className="text-xs text-muted-foreground">{w.name} · {CHAIN_LABEL[w.chain] ?? w.chain}</div>
+                    <div className="font-mono text-xs break-all">{w.address}</div>
                   </div>
-                  <Button size="sm" variant="outline" onClick={() => saveWalletAddress(w)}
-                    disabled={walletBusy || (walletEdits[w.id] ?? w.address ?? '').trim() === (w.address ?? '')}>Save</Button>
-                </div>
+                ) : (
+                  // a fresh setup: the default has no address yet, set it once
+                  <div key={w.id} className="flex items-end gap-2">
+                    <div className="flex-1 space-y-1">
+                      <Label htmlFor={`wallet-${w.id}`} className="text-xs">{w.name} · {CHAIN_LABEL[w.chain] ?? w.chain} (no address yet)</Label>
+                      <Input
+                        id={`wallet-${w.id}`}
+                        value={walletEdits[w.id] ?? ''}
+                        onChange={e => setWalletEdits(m => ({ ...m, [w.id]: e.target.value }))}
+                        placeholder={w.chain === 'sol' ? 'Solana address' : '0x…'}
+                        className="h-9 font-mono text-xs"
+                      />
+                    </div>
+                    <Button size="sm" variant="outline" onClick={() => saveWalletAddress(w)}
+                      disabled={walletBusy || !(walletEdits[w.id] ?? '').trim()}>Set</Button>
+                  </div>
+                )
               ))}
             </section>
 

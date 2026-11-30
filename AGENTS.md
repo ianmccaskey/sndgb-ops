@@ -199,8 +199,10 @@ where the code fails to honour one; do not propose replacing the decision.
   own network, active while the option is; the address is copied from
   it, and a writer passing only an address gets the matching wallet or a
   refusal); it joins the option's fixed identity. A wallet's network
-  never changes, its address cannot change while any option points at
-  it, it cannot be retired while an active option offers it, and a
+  never changes, its address is set once and never edited or cleared (its
+  snapshots, payments, rail-card history and place in `ours` belong to
+  that address: a new address is a new wallet, made the default if it
+  should be), it cannot be retired while an active option offers it, and a
   default cannot be retired or removed (`wallet_integrity`). The app
   writes wallets only through `add_receiving_wallet`,
   `set_default_wallet`, `set_wallet_active`, `set_wallet_address` (lock

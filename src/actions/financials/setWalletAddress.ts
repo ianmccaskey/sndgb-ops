@@ -1,11 +1,12 @@
 import { action } from '@uibakery/data';
 
 /**
- * Edit a DEFAULT wallet's address in place (1790106000) — what base44,
- * pasted and manual orders verify against; Settings' wallet key follows by
- * trigger. Refused for a buy wallet (add a new one), for one a payment
- * option points at (members were told to pay it), and for an address that
- * is already another wallet; audited. Empty clears it.
+ * Give a DEFAULT wallet that has no address yet its first one (a fresh
+ * setup) — 1790106000. Settings' wallet key follows by trigger. An address
+ * is never edited or cleared: its balance history and payments belong to
+ * it, so a new address is added as a new wallet and made the default.
+ * Refused for a buy wallet, a wallet that already has an address, and an
+ * address that is already another wallet; audited.
  */
 function setWalletAddress() {
   return action('setWalletAddress', 'SQL', {
