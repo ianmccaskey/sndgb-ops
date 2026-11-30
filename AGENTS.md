@@ -411,9 +411,11 @@ where the code fails to honour one; do not propose replacing the decision.
   `owed_to_vendor_usd` is 0 and `v_vendor_balances`, the wallet-coverage
   owed query, the Vendors page's kit progress, the Planner and Receiving's
   vendor list leave in-house vendors out. Nothing pays it or buys from it:
-  a vendor payment to it or attributed to its line, an Other item from it
-  and a stock-plan line for it all refuse, and a line moves to it only
-  with no vendor payment, no stock-plan line and no "Mark placed" stamp
+  a vendor payment to it or attributed to its line, an Other item from it,
+  a stock-plan line for it and a PREORDERED at-cost row on its line (whose
+  fall-through reallocation would pay the vendor) all refuse; a plain
+  at-cost row is fine. A line moves to it only with no vendor payment, no
+  stock-plan line, no preordered at-cost row and no "Mark placed" stamp
   (`ordered_from_vendor_at`, which an in-house line never carries: the
   Products page shows "on hand" instead, and the stamp locks at-cost
   adjustments). The payment and plan checks hold the line FOR SHARE; the

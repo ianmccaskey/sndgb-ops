@@ -103,7 +103,12 @@ CREATE TRIGGER vendor_payments_not_in_house
   BEFORE INSERT OR UPDATE OF vendor_id, group_buy_product_id ON public.vendor_payments
   FOR EACH ROW EXECUTE FUNCTION public.vendor_payments_not_in_house();
 
--- 3. An "Other" item is bought from a vendor; in-house stock sells none ---
+-- 3. An "Other" item is bought from a vendor; in-house stock sells none.
+--    A PREORDERED at-cost row says its kits were already bought from the
+--    line's vendor, and reallocateAtCostAdjustment records that money as a
+--    vendor payment if the sale falls through: never on an in-house line
+--    (the payment would refuse and the receivable would be stranded). A
+--    plain at-cost row (a sale at our cost, nothing bought) is fine. ------
 
 CREATE OR REPLACE FUNCTION public.admin_adjustments_not_in_house()
 RETURNS trigger
@@ -120,6 +125,19 @@ BEGIN
       RAISE EXCEPTION '% is in-house stock: an Other item is something bought from a vendor. Pick the vendor it comes from.', v_code
         USING ERRCODE = 'check_violation', HINT = 'field:vendor';
     END IF;
+  ELSIF NEW.group_buy_product_id IS NOT NULL AND NEW.pricing = 'cost' AND NEW.preordered THEN
+    -- hold the line first: its vendor may be changing right now
+    PERFORM 1 FROM public.group_buy_products gbp
+     WHERE gbp.id = NEW.group_buy_product_id
+       FOR SHARE;
+    SELECT v.code INTO v_code
+      FROM public.group_buy_products gbp
+      JOIN public.vendors v ON v.id = gbp.vendor_id
+     WHERE gbp.id = NEW.group_buy_product_id AND v.in_house;
+    IF v_code IS NOT NULL THEN
+      RAISE EXCEPTION 'That product is % (in-house stock): nothing was bought from a vendor, so it can''t be marked preordered.', v_code
+        USING ERRCODE = 'check_violation', HINT = 'field:preordered';
+    END IF;
   END IF;
   RETURN NEW;
 END
@@ -127,7 +145,7 @@ $fn$;
 
 DROP TRIGGER IF EXISTS admin_adjustments_not_in_house ON public.admin_adjustments;
 CREATE TRIGGER admin_adjustments_not_in_house
-  BEFORE INSERT OR UPDATE OF vendor_id, group_buy_product_id ON public.admin_adjustments
+  BEFORE INSERT OR UPDATE OF vendor_id, group_buy_product_id, pricing, preordered ON public.admin_adjustments
   FOR EACH ROW EXECUTE FUNCTION public.admin_adjustments_not_in_house();
 
 -- 4. The stock planner buys kits; on-hand stock is not bought ------------
@@ -198,6 +216,11 @@ BEGIN
     END IF;
     IF EXISTS (SELECT 1 FROM public.stock_plan_items spi WHERE spi.group_buy_product_id = NEW.id) THEN
       RAISE EXCEPTION 'This line is in the stock plan, so it can''t move to % (in-house stock). Remove it from the Planner first.', v_code
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:vendor';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.admin_adjustments a
+                WHERE a.group_buy_product_id = NEW.id AND a.pricing = 'cost' AND a.preordered) THEN
+      RAISE EXCEPTION 'This line has preordered at-cost kits (already bought from its vendor), so it can''t move to % (in-house stock).', v_code
         USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:vendor';
     END IF;
   END IF;
