@@ -80,6 +80,8 @@ type Receivable = { id: number; sku_code: string; qty: string; expected_usd: str
 type CampaignProduct = {
   group_buy_product_id: number; sku_code: string; vendor_code: string;
   unit_cost_usd: string; freight_usd: string; cost_tier_qty: string | null; status: string;
+  /** in-house stock (1790105900): already owned, never bought */
+  vendor_in_house: boolean;
 };
 type Progress = { group_buy_product_id: number; kits_demand: string; kits_paid: string };
 
@@ -348,7 +350,7 @@ export function PlannerPage() {
   const owedTotal = Math.max(owedRaw - committedUnorderedValue, 0);
   const receivableTotal = receivables.reduce((s, r) => s + Number(r.expected_usd), 0);
   const allocatableProducts = products.filter(p =>
-    p.status === 'active' && p.cost_tier_qty == null && !/^coa/i.test(p.sku_code));
+    p.status === 'active' && p.cost_tier_qty == null && !/^coa/i.test(p.sku_code) && !p.vendor_in_house);
   const aChosen = allocatableProducts.find(p => String(p.group_buy_product_id) === aProduct);
   const aPerKit = aChosen ? Number(aChosen.unit_cost_usd) + Number(aChosen.freight_usd) : 0;
 

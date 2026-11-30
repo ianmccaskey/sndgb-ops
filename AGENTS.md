@@ -399,6 +399,26 @@ where the code fails to honour one; do not propose replacing the decision.
   `group_buy_products.unit_cost_usd` to match one batch. Settled with the
   owner 2026-10-28.
 
+- **Stock we already own sells under an in-house vendor** (`1790105900`,
+  Ian 2026-11-30: "since its on hand and we own it there is no specific
+  vendor for it and no cost. We can enter in a cost of good so as to
+  track what our internal cost is for profit tracking"). `vendors.in_house`
+  is set when the vendor is added (Vendors → Add vendor, "In-house stock")
+  and never changes (trigger; `saveVendor` returns no row for the other
+  kind). A line under one keeps its unit cost as the COST OF GOODS:
+  `v_product_profit` still subtracts it (and any testing / freight on the
+  line) from profit, so P&L and payouts read the real margin, while its
+  `owed_to_vendor_usd` is 0 and `v_vendor_balances`, the wallet-coverage
+  owed query, the Vendors page's kit progress, the Planner and Receiving's
+  vendor list leave in-house vendors out. Nothing pays it or buys from it:
+  a vendor payment to it or attributed to its line, an Other item from it
+  and a stock-plan line for it all refuse, and a line moves to it only
+  with no vendor payment and no stock-plan line (the payment and plan
+  checks hold the line FOR SHARE; the line's check is a BEFORE UPDATE
+  trigger). Members see its code on the campaign page like any vendor's.
+  Flag a reader that counts an in-house line's cost as owed, or a writer
+  that pays one; do not propose a NULL vendor for these lines.
+
 - **The store has TWO house shops, each selling from its own app**
   (`1790103800`). `storefront.sellers.house_source` ('p2' | 'prt'; one
   house per source, replacing `sellers_one_house`) names the database a

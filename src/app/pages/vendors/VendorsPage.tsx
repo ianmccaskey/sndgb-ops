@@ -23,7 +23,7 @@ import { Switch } from '@/components/ui/switch';
 import { Store, AlertTriangle } from 'lucide-react';
 import { Field } from '@/components/Field';
 
-type Vendor = { id: number; code: string; name: string; active: boolean };
+type Vendor = { id: number; code: string; name: string; active: boolean; in_house: boolean };
 type Balance = {
   vendor_id: number; vendor_code: string; owed_usd: string; paid_usd: string;
   balance_usd: string; pay_status: string;
@@ -140,6 +140,8 @@ export function VendorsPage() {
 
   const [nvCode, setNvCode] = useState('');
   const [nvError, setNvError] = useState('');
+  // in-house stock (1790105900): set when the vendor is added, never changed
+  const [nvInHouse, setNvInHouse] = useState(false);
 
   const overpaid = balances.filter(b => b.pay_status === 'OVERPAID');
 
@@ -387,8 +389,14 @@ export function VendorsPage() {
     if (!code) { setNvError('Code required'); return; }
     setNvError('');
     try {
-      await doSaveVendor({ code, name: code, notes: '', active: true });
-      setNvCode('');
+      const res = await doSaveVendor({ code, name: code, notes: '', active: true, in_house: nvInHouse }) as unknown[] | null;
+      // no row back: that code already exists as the OTHER kind, which never changes
+      if (Array.isArray(res) && res.length === 0) {
+        const was = vendors.find(v => v.code === code);
+        setNvError(`${code} already exists as ${was?.in_house ? 'in-house stock' : 'a vendor'}, and that never changes. Use another code.`);
+        return;
+      }
+      setNvCode(''); setNvInHouse(false);
       reloadVendors();
     } catch (e: unknown) {
       setNvError(e instanceof Error ? e.message : 'Failed');
@@ -740,7 +748,8 @@ export function VendorsPage() {
                 <Select value={pVendor} disabled={pSaving} onValueChange={v => { setPVendor(v); setPLines([blankLine()]); }}>
                   <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Pick…" /></SelectTrigger>
                   <SelectContent>
-                    {vendors.filter(v => v.active).map(v => <SelectItem key={v.id} value={String(v.id)}>{v.code}</SelectItem>)}
+                    {/* in-house stock is owed nothing and takes no payment (1790105900) */}
+                    {vendors.filter(v => v.active && !v.in_house).map(v => <SelectItem key={v.id} value={String(v.id)}>{v.code}</SelectItem>)}
                   </SelectContent>
                 </Select>
               </Field>
@@ -859,8 +868,12 @@ export function VendorsPage() {
               </Field>
               <Button size="sm" className="h-9 self-end" onClick={addNewVendor}>Add</Button>
             </div>
+            <label className="flex items-start gap-1.5 text-xs text-muted-foreground cursor-pointer">
+              <input type="checkbox" className="mt-0.5" checked={nvInHouse} onChange={e => setNvInHouse(e.target.checked)} />
+              <span>In-house stock: stock we already own. Its lines' unit cost is our cost of goods: it counts against profit, but nothing is owed or paid to anyone. This can't be changed after you add it.</span>
+            </label>
             {nvError && <p className="text-sm text-rose-400">{nvError}</p>}
-            <p className="text-xs text-muted-foreground">Existing: {vendors.map(v => v.code).join(', ')}</p>
+            <p className="text-xs text-muted-foreground">Existing: {vendors.map(v => v.in_house ? `${v.code} (in-house)` : v.code).join(', ')}</p>
           </CardContent>
         </Card>
       </div>

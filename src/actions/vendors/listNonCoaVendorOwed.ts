@@ -69,6 +69,8 @@ function listNonCoaVendorOwed() {
         LEFT JOIN pay ON pay.vendor_code = k.vendor_code AND pay.group_buy_id = k.group_buy_id
         LEFT JOIN dfr ON dfr.vendor_code = k.vendor_code AND dfr.group_buy_id = k.group_buy_id
         LEFT JOIN oth ON oth.vendor_code = k.vendor_code AND oth.group_buy_id = k.group_buy_id
+        -- in-house stock (1790105900): its cost is ours, owed to no one
+        WHERE NOT EXISTS (SELECT 1 FROM vendors iv WHERE iv.code = k.vendor_code AND iv.in_house)
       )
       SELECT vendor_code,
              ROUND(SUM(noncoa_demand_usd), 2) AS demand_usd,

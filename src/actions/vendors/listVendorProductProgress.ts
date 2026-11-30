@@ -72,6 +72,8 @@ function listVendorProductProgress() {
         GROUP BY t.group_buy_product_id
       ) adj ON adj.group_buy_product_id = m.group_buy_product_id
       WHERE m.group_buy_id = {{params.group_buy_id}}::bigint
+        -- in-house stock (1790105900) is never bought, so it has no kit progress
+        AND NOT m.vendor_in_house
       ORDER BY m.vendor_code, m.sku_code
     `,
   });

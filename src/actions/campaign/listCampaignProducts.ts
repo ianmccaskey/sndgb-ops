@@ -10,6 +10,7 @@ function listCampaignProducts() {
              vpp.testing_cost_usd, vpp.freight_usd, vpp.testing_per_unit_usd, vpp.freight_per_unit_usd,
              vpp.net_profit_per_unit_usd, vpp.total_product_profit_usd,
              vpp.owed_to_vendor_usd, vpp.expected_revenue_usd, vpp.ordered_from_vendor_at, vpp.status,
+             vpp.vendor_in_house,
              gbp.qty_cap, gbp.cost_tier_qty, gbp.cost_tier_price,
              gbp.direct_freight_usd, gbp.direct_box_kits, gbp.split_fee_usd
       FROM v_product_profit vpp

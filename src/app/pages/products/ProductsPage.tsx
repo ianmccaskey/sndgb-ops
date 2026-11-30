@@ -34,7 +34,7 @@ import { Package, CheckCircle2, Pencil } from 'lucide-react';
 import { Field } from '@/components/Field';
 
 type Product = { id: number; external_id: string | null; sku_code: string; name: string; mass_label: string | null; unit_weight_oz: string | null; digital: boolean; active: boolean };
-type Vendor = { id: number; code: string; active: boolean };
+type Vendor = { id: number; code: string; active: boolean; in_house: boolean };
 type CampaignProduct = {
   group_buy_product_id: number; sku_code: string; product_name: string; vendor_code: string;
   unit_cost_usd: string; margin_usd: string; gb_price_usd: string; target_moq: string;
@@ -42,6 +42,8 @@ type CampaignProduct = {
   testing_cost_usd: string; freight_usd: string; net_profit_per_unit_usd: string;
   total_product_profit_usd: string; owed_to_vendor_usd: string; expected_revenue_usd: string;
   ordered_from_vendor_at: string | null;
+  /** in-house stock (1790105900): unit cost is our cost of goods, owed to no one */
+  vendor_in_house: boolean;
   qty_cap: string | null;
   cost_tier_qty: string | null; cost_tier_price: string | null;
   direct_freight_usd: string; direct_box_kits: string; split_fee_usd: string;
@@ -223,7 +225,9 @@ export function ProductsPage() {
   // only vendors with a product line in THIS campaign can carry an Other
   // item (the vendor balance row the cost lands on is keyed by those lines)
   const campaignVendorCodes = new Set(campaign.map(c => c.vendor_code));
-  const campaignVendors = vendors.filter(v => v.active && campaignVendorCodes.has(v.code));
+  // in-house stock is never bought, so it carries no Other item (1790105900)
+  const campaignVendors = vendors.filter(v => v.active && !v.in_house && campaignVendorCodes.has(v.code));
+  const cVendorInHouse = vendors.find(v => String(v.id) === cVendor)?.in_house === true;
 
   const saveCampaignProduct = async () => {
     const price = Number(cPrice);
@@ -608,7 +612,10 @@ export function ProductsPage() {
                 {campaign.map(c => (
                   <TableRow key={c.group_buy_product_id}>
                     <TableCell className="font-medium">{c.sku_code}</TableCell>
-                    <TableCell>{c.vendor_code}</TableCell>
+                    <TableCell>
+                      {c.vendor_code}
+                      {c.vendor_in_house && <span className="block text-[10px] text-muted-foreground" title="Stock we already own: the cost is our cost of goods, owed to no one">in-house</span>}
+                    </TableCell>
                     <TableCell className="text-right">
                       {c.cost_tier_price != null
                         ? <span title="Tiered cost">{fmtUSD(c.cost_tier_price)}<span className="text-muted-foreground">/{fmtNum(c.cost_tier_qty)}</span></span>
@@ -639,7 +646,7 @@ export function ProductsPage() {
                         );
                       })()}
                     </TableCell>
-                    <TableCell className="text-right">{fmtUSD(c.owed_to_vendor_usd, { cents: false })}</TableCell>
+                    <TableCell className="text-right">{c.vendor_in_house ? <span className="text-muted-foreground" title="In-house stock: nothing is owed">—</span> : fmtUSD(c.owed_to_vendor_usd, { cents: false })}</TableCell>
                     <TableCell className="text-right text-emerald-300">{fmtUSD(c.total_product_profit_usd, { cents: false })}</TableCell>
                     <TableCell className="text-right text-xs">
                       {c.qty_cap == null
@@ -649,7 +656,9 @@ export function ProductsPage() {
                           : <span>{fmtNum(c.demand_qty)}/{fmtNum(c.qty_cap)}</span>}
                     </TableCell>
                     <TableCell>
-                      {c.ordered_from_vendor_at ? (
+                      {c.vendor_in_house ? (
+                        <span className="text-xs text-muted-foreground" title="In-house stock: nothing to order">on hand</span>
+                      ) : c.ordered_from_vendor_at ? (
                         <button
                           className="text-xs text-emerald-300 flex items-center gap-1"
                           title={fmtDateTime(c.ordered_from_vendor_at)}
@@ -704,12 +713,12 @@ export function ProductsPage() {
                   <Select value={cVendor} onValueChange={setCVendor}>
                     <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Pick…" /></SelectTrigger>
                     <SelectContent>
-                      {vendors.filter(v => v.active).map(v => <SelectItem key={v.id} value={String(v.id)}>{v.code}</SelectItem>)}
+                      {vendors.filter(v => v.active).map(v => <SelectItem key={v.id} value={String(v.id)}>{v.in_house ? `${v.code} · in-house` : v.code}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Unit cost $</p>
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{cVendorInHouse ? "Cost of goods $ · ours" : "Unit cost $"}</p>
                   <Input inputMode="decimal" value={cCost} onChange={e => setCCost(e.target.value)} disabled={cTierQty.trim() !== '' && cTierPrice.trim() !== ''} className="h-9 w-full" />
                 </div>
                 <div className="space-y-1">
@@ -717,6 +726,9 @@ export function ProductsPage() {
                   <Input inputMode="decimal" value={cPrice} onChange={e => setCPrice(e.target.value)} className="h-9 w-full" />
                 </div>
               </div>
+              {cVendorInHouse && (
+                <p className="text-xs text-muted-foreground">In-house stock: this cost counts against the line's profit only. Nothing is owed or paid to anyone, and the line never shows on the Vendors page.</p>
+              )}
               {cTierQty.trim() !== '' && cTierPrice.trim() !== '' && Number(cTierQty) > 0
                 ? <p className="text-xs text-muted-foreground">Tiered vendor cost: ${Number(cTierPrice).toFixed(2)} per {cTierQty} units (unit cost ignored). GB price ${cPrice || '0'} to customer.</p>
                 : (cCost !== '' && cPrice !== '' && Number(cPrice) >= Number(cCost) && (

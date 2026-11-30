@@ -22,6 +22,8 @@ function listShippingVendors() {
         SELECT v.id, v.code, v.active,
                (v.active
                 AND UPPER(v.code) <> 'JM'
+                -- in-house stock (1790105900) is already here: nothing arrives from it
+                AND NOT v.in_house
                 AND EXISTS (
                   SELECT 1
                   FROM group_buy_products gbp
