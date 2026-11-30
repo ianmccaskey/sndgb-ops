@@ -216,10 +216,27 @@ WHERE c.wallet_id IS NULL
             ELSE w.address = btrim(c.address) END);
 
 DO $$
+DECLARE
+  v_bad text;
 BEGIN
   IF EXISTS (SELECT 1 FROM storefront.campaign_payment_options c
              WHERE c.rail::text IN ('eth', 'base', 'sol') AND c.wallet_id IS NULL) THEN
     RAISE EXCEPTION '1790106000: a crypto payment option names an address that is not a wallets row; add it as a wallet first';
+  END IF;
+  -- what the option trigger demands from now on must already hold: an
+  -- ACTIVE option's wallet is active, and an EVM one has an active row on
+  -- the other EVM network too
+  SELECT string_agg(c.id::text, ', ') INTO v_bad
+  FROM storefront.campaign_payment_options c
+  JOIN public.wallets w ON w.id = c.wallet_id
+  WHERE c.active
+    AND (NOT w.active
+         OR (w.chain::text IN ('eth', 'base') AND NOT EXISTS (
+               SELECT 1 FROM public.wallets t
+               WHERE t.chain::text IN ('eth', 'base') AND t.chain <> w.chain AND t.active
+                 AND t.address IS NOT NULL AND lower(t.address) = lower(w.address))));
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION '1790106000: active payment option(s) % point at a retired wallet or one without an active ETH / Base twin; reactivate the wallet rows or retire the options first', v_bad;
   END IF;
 END $$;
 
