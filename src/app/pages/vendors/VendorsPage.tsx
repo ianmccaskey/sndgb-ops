@@ -390,8 +390,11 @@ export function VendorsPage() {
     setNvError('');
     try {
       const res = await doSaveVendor({ code, name: code, notes: '', active: true, in_house: nvInHouse }) as unknown[] | null;
-      // no row back: that code already exists as the OTHER kind, which never changes
-      if (Array.isArray(res) && res.length === 0) {
+      // no row back (empty or absent): that code already exists as the OTHER
+      // kind, which never changes — the same "zero rows = refused" reading
+      // the Products page uses
+      const wrote = Array.isArray(res) ? res.length > 0 : !!res;
+      if (!wrote) {
         const was = vendors.find(v => v.code === code);
         setNvError(`${code} already exists as ${was?.in_house ? 'in-house stock' : 'a vendor'}, and that never changes. Use another code.`);
         return;
