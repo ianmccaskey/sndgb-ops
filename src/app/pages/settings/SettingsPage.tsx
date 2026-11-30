@@ -8,7 +8,11 @@ import saveProfitSplit from '@/actions/financials/saveProfitSplit';
 import deleteProfitSplit from '@/actions/financials/deleteProfitSplit';
 import getPnl from '@/actions/financials/getPnl';
 import listWallets from '@/actions/financials/listWallets';
-import updateWallet from '@/actions/financials/updateWallet';
+import addReceivingWallet from '@/actions/financials/addReceivingWallet';
+import setDefaultWallet from '@/actions/financials/setDefaultWallet';
+import setWalletActive from '@/actions/financials/setWalletActive';
+import setWalletAddress from '@/actions/financials/setWalletAddress';
+import { groupWallets, isWalletAddress, NETWORK_LABEL, type WalletFamily, type WalletGroup } from '@/lib/walletRows';
 import { useApp } from '@/app/AppContext';
 import { rows, firstRow } from '@/lib/rows';
 import { testShippoConnection } from '@/lib/shippo';
@@ -22,7 +26,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Settings as SettingsIcon } from 'lucide-react';
 
-type WalletRow = { id: number; name: string; chain: string; address: string | null; active: boolean };
+type WalletRow = {
+  id: number; name: string; chain: string; address: string | null; active: boolean;
+  is_default: boolean | null; option_count: string | null; active_option_count: string | null;
+};
+const CHAIN_LABEL: Record<string, string> = { eth: 'ETH', base: 'Base', sol: 'Solana' };
 type PnlRow = {
   splits: { party: string; pct: string }[] | null;
   adjustments: { beneficiary: string; value_usd: string; count: string }[] | null;
@@ -40,14 +48,17 @@ function Field({ label, value, onChange, type = 'text', placeholder }: {
 }
 
 export function SettingsPage() {
-  const { groupBuys, groupBuy, groupBuyId, setGroupBuyId, settings, reloadSettings, reloadGroupBuys } = useApp();
+  const { groupBuys, groupBuy, groupBuyId, setGroupBuyId, settings, reloadSettings, reloadGroupBuys, userName } = useApp();
   const location = useLocation();
   const [doSaveSetting] = useMutateAction(saveSetting);
   const [doUpdateGb] = useMutateAction(updateGroupBuy);
   const [doCreateGb] = useMutateAction(createGroupBuy);
   const [doSaveSplit] = useMutateAction(saveProfitSplit);
   const [doDeleteSplit] = useMutateAction(deleteProfitSplit);
-  const [doUpdateWallet] = useMutateAction(updateWallet);
+  const [doSetWalletAddress] = useMutateAction(setWalletAddress);
+  const [doAddWallet] = useMutateAction(addReceivingWallet);
+  const [doSetDefaultWallet] = useMutateAction(setDefaultWallet);
+  const [doSetWalletActive] = useMutateAction(setWalletActive);
 
   const [rawWallets, , , reloadWallets] = useLoadAction(listWallets, [], {});
   const wallets = rows<WalletRow>(rawWallets);
@@ -154,8 +165,16 @@ export function SettingsPage() {
     }
   };
 
-  // wallet addresses
+  // receiving wallets (1790106000): defaults edited in place, buy wallets
+  // added / made default / retired through the audited wallet functions
   const [walletEdits, setWalletEdits] = useState<Record<number, string>>({});
+  const [walletMsg, setWalletMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [walletBusy, setWalletBusy] = useState(false);
+  const [confirmDefault, setConfirmDefault] = useState<string | null>(null);
+  const [nwName, setNwName] = useState('');
+  const [nwNetwork, setNwNetwork] = useState<WalletFamily>('evm');
+  const [nwAddress, setNwAddress] = useState('');
+  const { defaults: defaultWallets, buys: buyWallets } = groupWallets(wallets);
 
   useEffect(() => {
     setMoralisKey(settings.moralis_api_key || '');
@@ -260,14 +279,52 @@ export function SettingsPage() {
     }
   };
 
+  // every wallet write goes through one audited database function; the
+  // Settings wallet keys follow the default wallet by trigger, never from here
+  const runWalletWrite = async (write: () => Promise<unknown>, done: string) => {
+    setWalletBusy(true); setWalletMsg(null);
+    try {
+      const res = await write() as unknown[] | null;
+      if (!Array.isArray(res) || res.length === 0) throw new Error('Nothing was saved. Reload and try again.');
+      setWalletMsg({ ok: true, text: done });
+      return true;
+    } catch (e: unknown) {
+      setWalletMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed to save the wallet.' });
+      return false;
+    } finally {
+      setWalletBusy(false);
+      reloadWallets(); reloadSettings();
+    }
+  };
+
   const saveWalletAddress = async (w: WalletRow) => {
     const address = (walletEdits[w.id] ?? w.address ?? '').trim();
-    await doUpdateWallet({ id: w.id, address, active: w.active });
-    // Keep the settings-table copies in sync — the recon verifier reads these.
-    const settingKey = w.chain === 'eth' ? 'eth_wallet_address' : w.chain === 'sol' ? 'sol_wallet_address' : w.chain === 'base' ? 'base_wallet_address' : null;
-    if (settingKey) await doSaveSetting({ key: settingKey, value: address });
-    reloadWallets(); reloadSettings();
+    const ok = await runWalletWrite(() => doSetWalletAddress({ wallet_id: w.id, address, actor: userName }), `${w.name} saved.`);
+    if (ok) setWalletEdits(m => { const n = { ...m }; delete n[w.id]; return n; });
   };
+
+  const addWallet = async () => {
+    const name = nwName.trim();
+    const address = nwAddress.trim();
+    if (!name) { setWalletMsg({ ok: false, text: 'Give the wallet a name.' }); return; }
+    if (!isWalletAddress(nwNetwork, address)) {
+      setWalletMsg({ ok: false, text: `That is not a valid ${nwNetwork === 'evm' ? 'ETH / Base' : 'Solana'} address.` });
+      return;
+    }
+    const ok = await runWalletWrite(() => doAddWallet({ name, network: nwNetwork, address, actor: userName }),
+      `${name} added${nwNetwork === 'evm' ? ' on ETH and Base' : ' on Solana'}. Pick it in Campaign Setup → Payment options.`);
+    if (ok) { setNwName(''); setNwAddress(''); }
+  };
+
+  const makeDefault = async (g: WalletGroup<WalletRow>) => {
+    const ok = await runWalletWrite(() => doSetDefaultWallet({ wallet_id: g.rows[0].id, actor: userName }),
+      `${g.name} is now the default: base44, pasted and manual orders are checked against it.`);
+    if (ok) setConfirmDefault(null);
+  };
+
+  const setGroupActive = (g: WalletGroup<WalletRow>, active: boolean) =>
+    runWalletWrite(() => doSetWalletActive({ wallet_id: g.rows[0].id, active, actor: userName }),
+      active ? `${g.name} is active again.` : `${g.name} retired: it no longer counts in wallet coverage or the Planner.`);
 
   const saveCampaign = async (confirmed = false) => {
     if (!groupBuy) return;
@@ -537,24 +594,125 @@ export function SettingsPage() {
           </div>
           {keysMsg && <p className="text-sm text-muted-foreground">{keysMsg}</p>}
           <Button size="sm" onClick={saveKeys}>Save keys</Button>
-          <div className="space-y-2 pt-2 border-t">
-            {wallets.filter(w => w.chain !== 'fiat').map(w => (
-              <div key={w.id} className="flex items-end gap-2">
-                <div className="flex-1 space-y-1">
-                  <Label className="text-xs">{w.name} address</Label>
-                  <Input
-                    value={walletEdits[w.id] ?? w.address ?? ''}
-                    onChange={e => setWalletEdits(m => ({ ...m, [w.id]: e.target.value }))}
-                    placeholder={w.chain === 'sol' ? 'Solana address' : '0x…'}
-                    className="h-9 font-mono text-xs"
-                  />
-                </div>
-                <Button size="sm" variant="outline" onClick={() => saveWalletAddress(w)}>Save</Button>
+          <div className="space-y-5 pt-3 border-t">
+            <section className="space-y-2" aria-labelledby="default-wallets-h">
+              <div>
+                <h3 id="default-wallets-h" className="text-sm font-medium">Default wallets</h3>
+                <p className="text-xs text-muted-foreground">
+                  base44, pasted and manual orders are checked against these, and so is any buy without its own wallet on that network.
+                  A payment that did not land in the wallet its order was told to pay is never verified.
+                </p>
               </div>
-            ))}
-            <p className="text-xs text-muted-foreground">
-              Payment verification checks that funds landed in these addresses — without them, amounts are taken from the tx without a recipient check.
-            </p>
+              {defaultWallets.map(w => (
+                <div key={w.id} className="flex items-end gap-2">
+                  <div className="flex-1 space-y-1">
+                    <Label htmlFor={`wallet-${w.id}`} className="text-xs">{w.name} · {CHAIN_LABEL[w.chain] ?? w.chain}</Label>
+                    <Input
+                      id={`wallet-${w.id}`}
+                      value={walletEdits[w.id] ?? w.address ?? ''}
+                      onChange={e => setWalletEdits(m => ({ ...m, [w.id]: e.target.value }))}
+                      placeholder={w.chain === 'sol' ? 'Solana address' : '0x…'}
+                      className="h-9 font-mono text-xs"
+                    />
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => saveWalletAddress(w)}
+                    disabled={walletBusy || (walletEdits[w.id] ?? w.address ?? '').trim() === (w.address ?? '')}>Save</Button>
+                </div>
+              ))}
+            </section>
+
+            <section className="space-y-2" aria-labelledby="buy-wallets-h">
+              <div>
+                <h3 id="buy-wallets-h" className="text-sm font-medium">Buy wallets</h3>
+                <p className="text-xs text-muted-foreground">
+                  A buy's own wallets. Pick one in Campaign Setup → Payment options and that buy's payments are checked against it.
+                  They count in wallet coverage, the Planner and the buy's rail cards, and vendor payments and refunds can be sent from them.
+                  Retire one only once it is empty: a retired wallet drops out of coverage.
+                </p>
+              </div>
+              {buyWallets.length === 0 && <p className="text-xs text-muted-foreground">None yet. Add one below.</p>}
+              {buyWallets.map(g => (
+                <div key={g.key} className="rounded-md border px-3 py-2 space-y-2">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                    <div className={`min-w-0 flex-1 ${g.active ? '' : 'text-muted-foreground'}`}>
+                      <div className="text-sm font-medium">
+                        {g.name}{' '}
+                        <span className="text-xs font-normal text-muted-foreground">
+                          {NETWORK_LABEL[g.family]}{g.active ? '' : ' · retired'}
+                        </span>
+                      </div>
+                      <div className="font-mono text-xs text-muted-foreground break-all">{g.address}</div>
+                      {g.optionCount > 0 && (
+                        <div className="text-[11px] text-muted-foreground">
+                          {g.activeOptionCount > 0 ? `Offered by ${g.activeOptionCount} active payment option${g.activeOptionCount === 1 ? '' : 's'}` : 'No active payment option'}
+                          {g.optionCount > g.activeOptionCount ? ` · ${g.optionCount - g.activeOptionCount} retired` : ''}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      {g.active && confirmDefault !== g.key && (
+                        <Button size="sm" variant="outline" disabled={walletBusy} onClick={() => { setWalletMsg(null); setConfirmDefault(g.key); }}>Make default</Button>
+                      )}
+                      {g.active ? (
+                        <Button size="sm" variant="ghost" disabled={walletBusy || g.activeOptionCount > 0}
+                          title={g.activeOptionCount > 0 ? 'Retire its payment options in Campaign Setup first' : undefined}
+                          onClick={() => setGroupActive(g, false)}>Retire</Button>
+                      ) : (
+                        <Button size="sm" variant="outline" disabled={walletBusy} onClick={() => setGroupActive(g, true)}>Reactivate</Button>
+                      )}
+                    </div>
+                  </div>
+                  {g.active && g.activeOptionCount > 0 && (
+                    <p className="text-[11px] text-muted-foreground">To retire it, retire its payment options in Campaign Setup first.</p>
+                  )}
+                  {confirmDefault === g.key && (
+                    <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs space-y-2">
+                      <p>
+                        base44, pasted and manual orders will be checked against {g.name} on {g.family === 'evm' ? 'ETH and Base' : 'Solana'} instead of the current default.
+                        A payment still pending to the old default will no longer verify. Buys that point at their own wallets are not affected.
+                      </p>
+                      <div className="flex gap-2">
+                        <Button size="sm" disabled={walletBusy} onClick={() => makeDefault(g)}>Make it the default</Button>
+                        <Button size="sm" variant="ghost" onClick={() => setConfirmDefault(null)}>Cancel</Button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </section>
+
+            <section className="space-y-2 rounded-md border p-3" aria-labelledby="add-wallet-h">
+              <h3 id="add-wallet-h" className="text-sm font-medium">Add wallet</h3>
+              <div className="grid gap-2 sm:grid-cols-[1fr_10rem]">
+                <Field label="Name" value={nwName} onChange={setNwName} placeholder="e.g. Buy 14" />
+                <div className="space-y-1">
+                  <Label className="text-xs">Network</Label>
+                  <Select value={nwNetwork} onValueChange={v => setNwNetwork(v as WalletFamily)}>
+                    <SelectTrigger className="h-9"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="evm">ETH + Base</SelectItem>
+                      <SelectItem value="sol">Solana</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <Label htmlFor="new-wallet-address" className="text-xs">Address</Label>
+                <Input id="new-wallet-address" value={nwAddress} onChange={e => setNwAddress(e.target.value)}
+                  placeholder={nwNetwork === 'sol' ? 'Solana address' : '0x…'} className="h-9 font-mono text-xs" />
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {nwNetwork === 'evm'
+                  ? 'One address is the same account on ETH and Base, so it is added on both.'
+                  : 'Added on Solana.'}{' '}
+                Add only a wallet we control: money moving between our own wallets is never counted as a member's payment.
+              </p>
+              <Button size="sm" onClick={addWallet} disabled={walletBusy}>Add wallet</Button>
+            </section>
+
+            {walletMsg && (
+              <p role="status" className={`text-sm ${walletMsg.ok ? 'text-emerald-300' : 'text-rose-400'}`}>{walletMsg.text}</p>
+            )}
           </div>
         </CardContent>
       </Card>

@@ -188,6 +188,32 @@ where the code fails to honour one; do not propose replacing the decision.
   Flag a lookup that nets against the Settings wallet for an order that
   names its own, a verification write without `expected_wallet`, or an
   edit of an option's address.
+  **Every wallet of ours is a `public.wallets` row** (`1790106000`, Ian
+  2026-11-30 "Yes, build it", with his three defaults: count Base,
+  an EVM wallet is added on ETH and Base, an option must pick an added
+  wallet). `wallets.is_default` marks the ONE wallet per network that
+  base44, pasted and manual orders verify against;
+  `app_settings.<chain>_wallet_address` mirrors it, written only by the
+  `wallets_default_to_settings` trigger (a direct write that disagrees is
+  refused). A crypto payment option carries `wallet_id` (required, on its
+  own network, active while the option is; the address is copied from
+  it, and a writer passing only an address gets the matching wallet or a
+  refusal); it joins the option's fixed identity. A wallet's network
+  never changes, its address cannot change while any option points at
+  it, it cannot be retired while an active option offers it, and a
+  default cannot be retired or removed (`wallet_integrity`). The app
+  writes wallets only through `add_receiving_wallet`,
+  `set_default_wallet`, `set_wallet_active`, `set_wallet_address` (lock
+  42005, plain-sentence refusals, audited); an EVM wallet's ETH and Base
+  rows are added, retired and made default together. Readers: a rail
+  card sums only the wallets the CAMPAIGN's money on that rail sits in
+  (what its live orders were told to pay, through
+  `order_receiving_wallets`, plus its vendor-send and refund wallets) —
+  never every wallet on the chain; wallet coverage and the Planner pool
+  every active ETH, Base and Solana wallet (`poolWallets`), each read on
+  its own network. Flag a reader that sums every wallet on a chain for
+  one campaign, a Base row read on Ethereum, a client write of the
+  Settings wallet keys, or a payment option with a typed address.
 
 - **The ordering-app shipments pass acts only on hand marks with nothing
   recorded here.** `src/lib/autoAdopt.ts` (run by `AutoAdoptProvider`

@@ -26,6 +26,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { GitBranch, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Field } from '@/components/Field';
+import { poolWallets } from '@/lib/walletRows';
 
 /*
  * Stock Planner (waterfall model, per Ian's mock):
@@ -335,9 +336,8 @@ export function PlannerPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshMsg, setRefreshMsg] = useState('');
 
-  const cryptoWallets = useMemo(
-    () => wallets.filter(w => w.active && (w.chain === 'eth' || w.chain === 'sol')),
-    [wallets]);
+  // every active ETH, Base and Solana wallet, default and buy (1790106000)
+  const cryptoWallets = useMemo(() => poolWallets(wallets), [wallets]);
   const owedRaw = owedRows.reduce((s, v) => s + Number(v.owed_usd), 0);
   // COMMITTED allocations live inside vendor owed now (their kits are real
   // demand), but this chart draws them from the stock pool on the right —
@@ -407,7 +407,8 @@ export function PlannerPage() {
             breakdown: JSON.stringify({ usdc: b.usdc, usdt: b.usdt, pyusd: b.pyusd, native: b.sol }) });
         } else {
           if (!settings.moralis_api_key) throw new Error('Moralis key missing (Settings).');
-          const b = await getEvmBalances(settings.moralis_api_key, 'eth', w.address);
+          // a Base row is read on Base: the same address holds a separate balance there
+          const b = await getEvmBalances(settings.moralis_api_key, w.chain === 'base' ? 'base' : 'eth', w.address);
           await doSnapshot({ wallet_id: w.id, balance_usd: b.usdc + b.usdt + b.pyusd, native_balance: String(b.native), source: 'auto',
             breakdown: JSON.stringify({ usdc: b.usdc, usdt: b.usdt, pyusd: b.pyusd, native: b.native }) });
         }

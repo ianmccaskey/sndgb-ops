@@ -8,6 +8,8 @@ import addStorefrontPaymentOption from '@/actions/storefront/addStorefrontPaymen
 import setStorefrontPaymentOptionActive from '@/actions/storefront/setStorefrontPaymentOptionActive';
 import setStorefrontCampaignPublished from '@/actions/storefront/setStorefrontCampaignPublished';
 import getStorefrontOrderStats from '@/actions/storefront/getStorefrontOrderStats';
+import listWallets from '@/actions/financials/listWallets';
+import { shortAddress } from '@/lib/receivingWallet';
 import { useApp, platformOf } from '@/app/AppContext';
 import { rows } from '@/lib/rows';
 import { Button } from '@/components/ui/button';
@@ -40,7 +42,8 @@ type CampaignSettingsRow = {
   /** opaque version token (updated_at) handed back on save — a stale page refuses instead of overwriting */
   version: string;
 };
-type OptionRow = { id: number; rail: string; token: string; address: string; label: string | null; active: boolean; sort: number; orders_using: string };
+type OptionRow = { id: number; rail: string; token: string; address: string; label: string | null; active: boolean; sort: number; orders_using: string; wallet_name: string | null };
+type WalletRow = { id: number; name: string; chain: string; address: string | null; active: boolean; is_default: boolean | null };
 type StatsRow = { unpaid: string; payment_submitted: string; paid: string; cancelled: string; not_imported: string; number_collisions: string; last_placed_at: string | null };
 
 const STOREFRONT_ORIGIN = 'https://p2collective.app';
@@ -55,6 +58,8 @@ export function StorefrontPage() {
   const cs = rows<CampaignSettingsRow>(rawCs)[0] ?? null;
   const [rawOpts, , , reloadOpts] = useLoadAction(listStorefrontPaymentOptions, [], { group_buy_id: groupBuyId }, { enabled });
   const options = rows<OptionRow>(rawOpts);
+  const [rawWallets, , , reloadWallets] = useLoadAction(listWallets, [], {});
+  const wallets = rows<WalletRow>(rawWallets);
   const [rawStats, , , reloadStats] = useLoadAction(getStorefrontOrderStats, [], { group_buy_id: groupBuyId }, { enabled: enabled && !!cs });
   const stats = rows<StatsRow>(rawStats)[0] ?? null;
 
@@ -162,38 +167,47 @@ export function StorefrontPage() {
   const [optRail, setOptRail] = useState('eth');
   const [optToken, setOptToken] = useState('USDC');
   const [optAddress, setOptAddress] = useState('');
+  // a crypto option points at one of our wallets (1790106000): picked from
+  // Settings → Receiving wallets, never typed, so a typo can't become "ours"
+  const [optWalletId, setOptWalletId] = useState('');
   const [optLabel, setOptLabel] = useState('');
-  const [optMsg, setOptMsg] = useState('');
-  useEffect(() => { setOptToken(optRail === 'cash' ? 'ZELLE' : 'USDC'); }, [optRail]);
+  const [optMsg, setOptMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  useEffect(() => { setOptToken(optRail === 'cash' ? 'ZELLE' : 'USDC'); setOptWalletId(''); }, [optRail]);
+  const railWallets = wallets.filter(w => w.active && w.address && w.chain === optRail);
 
   const addOption = async () => {
     if (groupBuyId == null || !cs) return;
-    setOptMsg('');
+    setOptMsg(null);
+    const cash = optRail === 'cash';
     try {
-      const res = await doAddOpt({ group_buy_id: groupBuyId, rail: optRail, token: optToken, address: optAddress, label: optLabel, sort: String(options.length) }) as unknown[] | null;
+      const res = await doAddOpt({
+        group_buy_id: groupBuyId, rail: optRail, token: optToken,
+        address: cash ? optAddress : '', wallet_id: cash ? '' : optWalletId,
+        label: optLabel, sort: String(options.length),
+      }) as unknown[] | null;
       const touched = Array.isArray(res) ? res.length > 0 : !!res;
       if (!touched) {
-        setOptMsg(optRail === 'cash' ? 'Refused: enter the handle members pay (email, phone or @username) and a method.' : `Refused: that is not a valid ${RAIL_LABEL[optRail]} address (and the token must be USDC or USDT).`);
+        setOptMsg({ ok: false, text: cash ? 'Refused: enter the handle members pay (email, phone or @username) and a method.' : 'Refused: pick one of our wallets (and the token must be USDC or USDT).' });
         return;
       }
-      setOptAddress(''); setOptLabel(''); setOptMsg('Added.');
-      reloadOpts();
+      setOptAddress(''); setOptWalletId(''); setOptLabel(''); setOptMsg({ ok: true, text: 'Added.' });
+      reloadOpts(); reloadWallets();
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to add';
-      setOptMsg(/unique|duplicate/i.test(msg) ? 'That wallet/handle is already on this campaign (retire and re-add to change its label).' : msg);
+      setOptMsg({ ok: false, text: /unique|duplicate/i.test(msg) ? 'That wallet/handle is already on this campaign (retire and re-add to change its label).' : msg });
     }
   };
 
   const toggleOption = async (o: OptionRow) => {
     if (groupBuyId == null) return;
-    setOptMsg('');
+    setOptMsg(null);
     try {
       const res = await doSetActive({ id: o.id, group_buy_id: groupBuyId, active: String(!o.active) }) as unknown[] | null;
       const touched = Array.isArray(res) ? res.length > 0 : !!res;
-      if (!touched) setOptMsg('Refused: a published campaign must keep one active payment option — add the replacement first, or unpublish.');
-      reloadOpts();
+      if (!touched) setOptMsg({ ok: false, text: 'Refused: a published campaign must keep one active payment option — add the replacement first, or unpublish.' });
+      reloadOpts(); reloadWallets();
     } catch (e: unknown) {
-      setOptMsg(e instanceof Error ? e.message : 'Failed to update');
+      setOptMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed to update' });
     }
   };
 
@@ -315,7 +329,7 @@ export function StorefrontPage() {
         <CardHeader className="pb-2"><CardTitle className="text-base">Payment options</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">
-            Wallets and handles members may pay on. Each order's payment is verified against the wallet it was told to pay, so this buy can use its own wallets rather than the ones in Settings. An address cannot be edited in place — retire it and add the new one, so every order keeps pointing at what it was told to pay. Retired options vanish from unpaid orders and the storefront refuses new claims against them.
+            Wallets and handles members may pay on. Each order's payment is verified against the wallet it was told to pay, so this buy can use its own wallets rather than the defaults. A crypto option is one of our wallets, picked from Settings → Receiving wallets. An option cannot be edited in place — retire it and add the new one, so every order keeps pointing at what it was told to pay. Retired options vanish from unpaid orders and the storefront refuses new claims against them.
           </p>
           {!cs && <p className="text-sm text-amber-300">Set up the storefront (above) before adding payment options.</p>}
           {options.length > 0 && (
@@ -336,7 +350,10 @@ export function StorefrontPage() {
                     <TableRow key={o.id} className={o.active ? '' : 'opacity-60'}>
                       <TableCell>{RAIL_LABEL[o.rail] ?? o.rail}</TableCell>
                       <TableCell className="font-mono text-xs">{o.token}</TableCell>
-                      <TableCell className="font-mono text-xs max-w-[260px] truncate" title={o.address}>{o.address}</TableCell>
+                      <TableCell className="max-w-[260px]" title={o.address}>
+                        {o.wallet_name && <div className="text-xs truncate">{o.wallet_name}</div>}
+                        <div className="font-mono text-xs truncate">{o.address}</div>
+                      </TableCell>
                       <TableCell>{o.label}</TableCell>
                       <TableCell className="text-right font-mono text-xs">{o.orders_using}</TableCell>
                       <TableCell><Switch checked={o.active} onCheckedChange={() => { if (o.active && Number(o.orders_using) > 0) setRetireConfirm(o); else toggleOption(o); }} aria-label={o.active ? 'Retire' : 'Reinstate'} /></TableCell>
@@ -390,17 +407,41 @@ export function StorefrontPage() {
                 </Select>
               )}
             </div>
-            <div className="space-y-1">
-              <Label htmlFor="opt-address">{optRail === 'cash' ? 'Handle (email, phone or @name)' : 'Wallet address'}</Label>
-              <Input id="opt-address" value={optAddress} onChange={e => setOptAddress(e.target.value.trim())} className="font-mono" placeholder={optRail === 'sol' ? 'osS6…' : optRail === 'cash' ? 'pay@…' : '0x…'} />
-            </div>
+            {optRail === 'cash' ? (
+              <div className="space-y-1">
+                <Label htmlFor="opt-address">Handle (email, phone or @name)</Label>
+                <Input id="opt-address" value={optAddress} onChange={e => setOptAddress(e.target.value.trim())} className="font-mono" placeholder="pay@…" />
+              </div>
+            ) : (
+              <div className="space-y-1 min-w-0">
+                <Label htmlFor="opt-wallet">Wallet</Label>
+                <Select value={optWalletId} onValueChange={setOptWalletId} disabled={railWallets.length === 0}>
+                  <SelectTrigger id="opt-wallet" className="min-w-0">
+                    <SelectValue placeholder={railWallets.length === 0 ? `No ${RAIL_LABEL[optRail]} wallets` : 'Pick one of our wallets'} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {railWallets.map(w => (
+                      <SelectItem key={w.id} value={String(w.id)}>
+                        {w.name}{w.is_default ? ' (default)' : ''} · <span className="font-mono">{shortAddress(w.address!)}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="space-y-1">
               <Label htmlFor="opt-label">Label (optional)</Label>
               <Input id="opt-label" value={optLabel} onChange={e => setOptLabel(e.target.value)} placeholder="Main wallet" />
             </div>
-            <Button onClick={addOption} disabled={!cs || !optAddress || !optToken}>Add</Button>
+            <Button onClick={addOption} disabled={!cs || !optToken || (optRail === 'cash' ? !optAddress : !optWalletId)}>Add</Button>
           </div>
-          {optMsg && <p className={`text-sm ${/refused|failed|already/i.test(optMsg) ? 'text-rose-400' : 'text-emerald-300'}`}>{optMsg}</p>}
+          {optRail !== 'cash' && (
+            <p className="text-xs text-muted-foreground">
+              A buy's own wallet is added once in <Link to="/settings" className="underline underline-offset-2 hover:text-foreground">Settings → Receiving wallets</Link>, then picked here.
+              An ETH wallet is added on Base too, so either rail can use it.
+            </p>
+          )}
+          {optMsg && <p role="status" className={`text-sm ${optMsg.ok ? 'text-emerald-300' : 'text-rose-400'}`}>{optMsg.text}</p>}
         </CardContent>
       </Card>}
 

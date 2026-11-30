@@ -16,6 +16,7 @@ import { equalPct, partyPayouts } from '@/lib/payout';
 import { getEvmBalances, getEvmBalancesAt, type WalletBalances } from '@/lib/moralis';
 import getCampaignFirstOrder from '@/actions/financials/getCampaignFirstOrder';
 import { getSolBalances } from '@/lib/helius';
+import { poolWallets } from '@/lib/walletRows';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -137,9 +138,11 @@ export function FinancialsPage() {
     }
   };
 
-  // wallet-coverage check: live ETH+SOL stablecoin holdings vs non-COA vendor
-  // owed. Both sides are fetched in the SAME run and rendered only together,
-  // so the verdict can never pair fresh balances with stale owed figures.
+  // wallet-coverage check: live ETH, Base and Solana stablecoin holdings of
+  // every active wallet (default and buy wallets, 1790106000) vs non-COA
+  // vendor owed. Both sides are fetched in the SAME run and rendered only
+  // together, so the verdict can never pair fresh balances with stale owed
+  // figures.
   const [covRunning, setCovRunning] = useState(false);
   const [covError, setCovError] = useState('');
   const [covBalances, setCovBalances] = useState<CovBalance[] | null>(null);
@@ -152,8 +155,8 @@ export function FinancialsPage() {
   const runCoverage = async () => {
     setCovRunning(true); setCovError(''); setCovBalances(null); setCovOwedRows(null);
     try {
-      const targets = wallets.filter(w => w.active && (w.chain === 'eth' || w.chain === 'sol') && w.address);
-      if (targets.length === 0) throw new Error('No active ETH/SOL wallets with addresses (Settings).');
+      const targets = poolWallets(wallets);
+      if (targets.length === 0) throw new Error('No active ETH, Base or Solana wallets with addresses (Settings).');
       const owed = rows<OwedRow>(await fetchOwed({}));
       const balances: CovBalance[] = [];
       // sequential on purpose — the same providers rate-limit bursts
@@ -164,7 +167,8 @@ export function FinancialsPage() {
           balances.push({ name: w.name, chain: w.chain, usd: b.usdc + b.usdt + b.pyusd });
         } else {
           if (!settings.moralis_api_key) throw new Error('Moralis key missing (Settings).');
-          const b = await getEvmBalances(settings.moralis_api_key, 'eth', w.address!);
+          // a Base row is read on Base: the same address holds a separate balance there
+          const b = await getEvmBalances(settings.moralis_api_key, w.chain === 'base' ? 'base' : 'eth', w.address!);
           balances.push({ name: w.name, chain: w.chain, usd: b.usdc + b.usdt + b.pyusd });
         }
       }
@@ -412,7 +416,10 @@ export function FinancialsPage() {
             {wallets.map(w => (
               <div key={w.id} className="flex items-center justify-between gap-2 border-b last:border-0 pb-2">
                 <div className="min-w-0">
-                  <div className="font-medium text-sm">{w.name} <span className="text-xs text-muted-foreground uppercase">({w.chain})</span></div>
+                  <div className="font-medium text-sm">
+                    {w.name} <span className="text-xs text-muted-foreground uppercase">({w.chain})</span>
+                    {!w.active && <span className="ml-1.5 text-[11px] font-normal text-muted-foreground">retired · not in coverage</span>}
+                  </div>
                   <div className="text-xs text-muted-foreground">
                     {w.latest_snapshot_at
                       ? <>{fmtUSD(w.latest_balance_usd)} stable{Number(w.latest_native_balance) > 0 && !walletBreakdown(w) ? ` + ${Number(w.latest_native_balance).toFixed(4)} native` : ''} · {fmtDateTime(w.latest_snapshot_at)} ({w.latest_source})</>
@@ -491,7 +498,7 @@ export function FinancialsPage() {
             <Button size="sm" onClick={runCoverage} disabled={covRunning}>
               <RefreshCw className={`w-3.5 h-3.5 mr-1 ${covRunning ? 'animate-spin' : ''}`} /> Compare now
             </Button>
-            <span className="text-xs text-muted-foreground">Live ETH + SOL wallet stablecoins vs what non-COA products still owe vendors (all campaigns).</span>
+            <span className="text-xs text-muted-foreground">Live ETH, Base and Solana wallet stablecoins vs what non-COA products still owe vendors (all campaigns).</span>
           </div>
           {covError && <p className="text-sm text-rose-400">{covError}</p>}
           {covBalances && (
@@ -528,7 +535,7 @@ export function FinancialsPage() {
             </div>
           )}
           <p className="text-xs text-muted-foreground">
-            Counts USDC/USDT/PYUSD in active ETH and SOL wallets (native ETH/SOL excluded — no live USD pricing).
+            Counts USDC/USDT/PYUSD in every active ETH, Base and Solana wallet — the default wallets and each buy's own — each read on its own network (native ETH/SOL excluded — no live USD pricing).
             Owed = non-COA product cost + those products' freight, minus vendor payments (COA-attributed payments excluded),
             clamped per vendor and summed across ALL campaigns — the wallets are one pool, so they're compared to everything the pool must cover.
           </p>

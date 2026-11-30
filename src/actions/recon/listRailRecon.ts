@@ -6,6 +6,11 @@ import { action } from '@uibakery/data';
  * left from (1790102100 — a payment made as SOL + ETH on a SOL-only
  * campaign still shows its ETH outflow and wallet). A rail with no orders
  * reports zero orders/billed/received/gap and its outflows.
+ *
+ * A card's wallet figures cover only the wallets the campaign's money on
+ * that rail sits in (1790106000): those its orders were told to pay, plus
+ * those its vendor sends and refunds left from — not every wallet on the
+ * chain, so another buy's own wallet never lands on this card.
  */
 function listRailRecon() {
   return action('listRailRecon', 'SQL', {
@@ -26,6 +31,41 @@ function listRailRecon() {
         FROM order_refunds orf
         JOIN orders o ON o.id = orf.order_id AND o.group_buy_id = {{params.group_buy_id}}::bigint
         JOIN wallets w ON w.id = orf.wallet_id
+      ),
+      -- what each live order on a crypto rail was told to pay, worked out
+      -- ONCE per order (1790105800's one rule: the buy's payment option,
+      -- else the default wallet) before any wallet is joined
+      told AS MATERIALIZED (
+        SELECT DISTINCT o.payment_rail::text AS rail,
+               public.order_receiving_wallets(o.id) -> o.payment_rail::text ->> 'address' AS address
+        FROM orders o
+        WHERE o.group_buy_id = {{params.group_buy_id}}::bigint
+          AND o.status NOT IN ('cancelled', 'refunded')
+          AND o.payment_rail::text IN ('eth', 'base', 'sol')
+      ),
+      -- the wallets THIS campaign's money on each rail sits in (1790106000):
+      -- the ones its orders were told to pay, every wallet its vendor sends
+      -- and refunds left from, and the fiat wallet(s) for cash. Another
+      -- buy's own wallet never joins this card, so a buy with its own wallet
+      -- gets a one-wallet card whose drift line is its own money.
+      scope AS (
+        SELECT told.rail, w.id AS wallet_id
+        FROM told
+        JOIN wallets w ON w.chain::text = told.rail AND w.address IS NOT NULL
+         AND (CASE WHEN w.chain IN ('eth', 'base') THEN lower(w.address) = lower(told.address)
+                   ELSE w.address = told.address END)
+        UNION
+        SELECT CASE WHEN w.chain = 'fiat' THEN 'cash' ELSE w.chain::text END, w.id
+        FROM v_vendor_outflows vo
+        JOIN wallets w ON w.id = vo.wallet_id
+        WHERE vo.group_buy_id = {{params.group_buy_id}}::bigint
+        UNION
+        SELECT CASE WHEN w.chain = 'fiat' THEN 'cash' ELSE w.chain::text END, w.id
+        FROM order_refunds orf
+        JOIN orders o ON o.id = orf.order_id AND o.group_buy_id = {{params.group_buy_id}}::bigint
+        JOIN wallets w ON w.id = orf.wallet_id
+        UNION
+        SELECT 'cash', w.id FROM wallets w WHERE w.chain = 'fiat'
       )
       SELECT rails.rail AS payment_rail,
              COALESCE(rr.order_count, 0) AS order_count,
@@ -41,9 +81,9 @@ function listRailRecon() {
       LEFT JOIN v_rail_reconciliation rr
         ON rr.group_buy_id = {{params.group_buy_id}}::bigint
        AND rr.payment_rail::text IS NOT DISTINCT FROM rails.rail
-      -- ALL wallets on the rail, each at its latest snapshot, summed — the
-      -- same scope as the payout sum below, so expected-vs-snapshot drift
-      -- compares like with like even with multiple wallets per chain.
+      -- the campaign's wallets on the rail (scope above), each at its latest
+      -- snapshot, summed — the same wallets as the payout sum below, so
+      -- expected-vs-snapshot drift compares like with like.
       -- taken_at reports the OLDEST of the latest snapshots (the staleness
       -- bound of the combined figure).
       LEFT JOIN LATERAL (
@@ -68,8 +108,7 @@ function listRailRecon() {
             ORDER BY s.taken_at DESC
             LIMIT 1
           ) ls ON true
-          WHERE w.chain::text = rails.rail
-             OR (rails.rail = 'cash' AND w.chain = 'fiat')
+          WHERE w.id IN (SELECT sc.wallet_id FROM scope sc WHERE sc.rail = rails.rail)
         ) x
       ) ws ON true
       -- money paid OUT of this rail's wallet(s) to vendors for this campaign:
