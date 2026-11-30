@@ -413,9 +413,11 @@ where the code fails to honour one; do not propose replacing the decision.
   vendor list leave in-house vendors out. Nothing pays it or buys from it:
   a vendor payment to it or attributed to its line, an Other item from it
   and a stock-plan line for it all refuse, and a line moves to it only
-  with no vendor payment and no stock-plan line (the payment and plan
-  checks hold the line FOR SHARE; the line's check is a BEFORE UPDATE
-  trigger). Members see its code on the campaign page like any vendor's.
+  with no vendor payment, no stock-plan line and no "Mark placed" stamp
+  (`ordered_from_vendor_at`, which an in-house line never carries: the
+  Products page shows "on hand" instead, and the stamp locks at-cost
+  adjustments). The payment and plan checks hold the line FOR SHARE; the
+  line's check is a BEFORE UPDATE trigger. Members see its code on the campaign page like any vendor's.
   Flag a reader that counts an in-house line's cost as owed, or a writer
   that pays one; do not propose a NULL vendor for these lines.
 

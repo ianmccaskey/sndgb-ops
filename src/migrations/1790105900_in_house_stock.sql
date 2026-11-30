@@ -160,6 +160,13 @@ CREATE TRIGGER stock_plan_items_not_in_house
   FOR EACH ROW EXECUTE FUNCTION public.stock_plan_items_not_in_house();
 
 -- 5. A line moves to in-house stock only with nothing bought for it -----
+--
+-- ...and an in-house line never carries ordered_from_vendor_at ("Mark
+-- placed"): there is no vendor order to place, the Products page shows
+-- "on hand" instead of that control, and deleteAdjustment refuses to remove
+-- an unreceived at-cost row while the flag is set — a flag nobody can see
+-- or clear would lock those rows. So moving a line that is marked placed
+-- refuses (clear it first), and stamping an in-house line refuses.
 
 CREATE OR REPLACE FUNCTION public.group_buy_products_in_house_move()
 RETURNS trigger
@@ -168,19 +175,30 @@ AS $fn$
 DECLARE
   v_code text;
 BEGIN
+  SELECT v.code INTO v_code
+    FROM public.vendors v
+   WHERE v.id = NEW.vendor_id AND v.in_house;
+  IF v_code IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.ordered_from_vendor_at IS NOT NULL THEN
+    IF NEW.vendor_id IS DISTINCT FROM OLD.vendor_id THEN
+      RAISE EXCEPTION 'This line is marked placed with its vendor, so it can''t move to % (in-house stock). Click "placed" on its row to clear that first.', v_code
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:vendor';
+    END IF;
+    RAISE EXCEPTION '% is in-house stock: there is no vendor order to mark placed.', v_code
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+
   IF NEW.vendor_id IS DISTINCT FROM OLD.vendor_id THEN
-    SELECT v.code INTO v_code
-      FROM public.vendors v
-     WHERE v.id = NEW.vendor_id AND v.in_house;
-    IF v_code IS NOT NULL THEN
-      IF EXISTS (SELECT 1 FROM public.vendor_payments vp WHERE vp.group_buy_product_id = NEW.id) THEN
-        RAISE EXCEPTION 'This line has vendor payments, so it can''t move to % (in-house stock). Remove the payments on the Vendors page first.', v_code
-          USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:vendor';
-      END IF;
-      IF EXISTS (SELECT 1 FROM public.stock_plan_items spi WHERE spi.group_buy_product_id = NEW.id) THEN
-        RAISE EXCEPTION 'This line is in the stock plan, so it can''t move to % (in-house stock). Remove it from the Planner first.', v_code
-          USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:vendor';
-      END IF;
+    IF EXISTS (SELECT 1 FROM public.vendor_payments vp WHERE vp.group_buy_product_id = NEW.id) THEN
+      RAISE EXCEPTION 'This line has vendor payments, so it can''t move to % (in-house stock). Remove the payments on the Vendors page first.', v_code
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:vendor';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.stock_plan_items spi WHERE spi.group_buy_product_id = NEW.id) THEN
+      RAISE EXCEPTION 'This line is in the stock plan, so it can''t move to % (in-house stock). Remove it from the Planner first.', v_code
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:vendor';
     END IF;
   END IF;
   RETURN NEW;
@@ -189,7 +207,7 @@ $fn$;
 
 DROP TRIGGER IF EXISTS group_buy_products_in_house_move ON public.group_buy_products;
 CREATE TRIGGER group_buy_products_in_house_move
-  BEFORE UPDATE OF vendor_id ON public.group_buy_products
+  BEFORE UPDATE OF vendor_id, ordered_from_vendor_at ON public.group_buy_products
   FOR EACH ROW EXECUTE FUNCTION public.group_buy_products_in_house_move();
 
 -- 6. Views: the flag rides along; in-house cost is never owed -----------
