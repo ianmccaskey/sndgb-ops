@@ -202,8 +202,12 @@ where the code fails to honour one; do not propose replacing the decision.
   never changes, its address is set once and never edited or cleared (its
   snapshots, payments, rail-card history and place in `ours` belong to
   that address: a new address is a new wallet, made the default if it
-  should be), it cannot be retired while an active option offers it, and a
-  default cannot be retired or removed (`wallet_integrity`). The app
+  should be), it cannot be retired while an active option offers it (or
+  its EVM twin), an on-chain wallet is never deleted (retired instead:
+  default-checked payments reach it through Settings, not a key), and a
+  default cannot be retired (`wallet_integrity`). Every EVM wallet has a
+  row on ETH AND Base (the migration creates missing twins; an EVM option,
+  Make default and retire/reactivate refuse without both). The app
   writes wallets only through `add_receiving_wallet`,
   `set_default_wallet`, `set_wallet_active`, `set_wallet_address` (lock
   42005, plain-sentence refusals, audited); an EVM wallet's ETH and Base

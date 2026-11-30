@@ -98,6 +98,21 @@ ON CONFLICT (key) DO UPDATE
 
 CREATE UNIQUE INDEX IF NOT EXISTS wallets_one_default_per_chain ON public.wallets (chain) WHERE is_default;
 
+-- One EVM address is one account on ETH and on Base (the order rule in
+-- 1790105800 checks an EVM option's address on both), so every EVM wallet
+-- has a row on each network: create the missing twin of any existing one.
+INSERT INTO public.wallets (name, chain, address, active, is_default)
+SELECT w.name || ' · ' || CASE WHEN t.chain = 'eth' THEN 'ETH' ELSE 'Base' END
+         || CASE WHEN EXISTS (SELECT 1 FROM public.wallets n
+                              WHERE n.name = w.name || ' · ' || CASE WHEN t.chain = 'eth' THEN 'ETH' ELSE 'Base' END)
+                 THEN ' #' || w.id ELSE '' END,
+       t.chain::wallet_chain, w.address, w.active, false
+FROM public.wallets w
+CROSS JOIN LATERAL (SELECT CASE WHEN w.chain::text = 'eth' THEN 'base' ELSE 'eth' END AS chain) t
+WHERE w.chain::text IN ('eth', 'base') AND w.address IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM public.wallets x
+                  WHERE x.chain::text = t.chain AND x.address IS NOT NULL AND lower(x.address) = lower(w.address));
+
 -- Sticky: a wallet that was EVER the default. An order checked against
 -- "the default" may have paid an earlier one, so a rail card shows every
 -- wallet that has been the default for such orders (wallet_integrity keeps
@@ -220,6 +235,7 @@ CREATE OR REPLACE FUNCTION storefront.payment_option_wallet() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE
   w public.wallets%ROWTYPE;
+  tw public.wallets%ROWTYPE;
   v_typed text := NULLIF(btrim(COALESCE(NEW.address, '')), '');
 BEGIN
   IF NEW.rail::text = 'cash' THEN
@@ -275,6 +291,24 @@ BEGIN
       USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:wallet_id';
   END IF;
 
+  -- an EVM option is paid on ETH or Base (1790105800), so its address must
+  -- be a wallet of ours on BOTH networks, live while the option is
+  IF w.chain::text IN ('eth', 'base') THEN
+    SELECT * INTO tw
+    FROM public.wallets t
+    WHERE t.chain::text IN ('eth', 'base') AND t.chain <> w.chain
+      AND t.address IS NOT NULL AND lower(t.address) = lower(w.address)
+    FOR SHARE;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Wallet "%" has no row on the other EVM network. Members may pay an ETH or Base option on either, so add the address as an ETH + Base wallet in Settings → Receiving wallets.', w.name
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:wallet_id';
+    END IF;
+    IF NEW.active AND NOT tw.active THEN
+      RAISE EXCEPTION 'Wallet "%" is retired on %. Reactivate it in Settings → Receiving wallets, or pick another.', tw.name, upper(tw.chain::text)
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:wallet_id';
+    END IF;
+  END IF;
+
   IF TG_OP = 'INSERT' THEN
     NEW.wallet_id := w.id;
     NEW.address := w.address;
@@ -324,11 +358,14 @@ BEGIN
   END IF;
 
   IF TG_OP = 'DELETE' THEN
-    IF OLD.is_default THEN
-      RAISE EXCEPTION 'Wallet "%" is the default % wallet for base44 and manual orders and cannot be removed. Make another wallet the default first.', OLD.name, upper(OLD.chain::text)
+    -- an on-chain wallet is never removed: payments checked against the
+    -- default reach it through Settings, not a foreign key, and its address
+    -- stays one of `ours` and on the rail cards (ever_default) for good
+    IF OLD.chain::text IN ('eth', 'base', 'sol') THEN
+      RAISE EXCEPTION 'Wallet "%" cannot be removed: its payments and balance history belong to it. Retire it instead.', OLD.name
         USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
-    RETURN OLD;  -- a wallet with history or an option is kept by its foreign keys
+    RETURN OLD;  -- a fiat wallet with history is kept by its foreign keys
   END IF;
 
   IF NEW.chain IS DISTINCT FROM OLD.chain THEN
@@ -353,7 +390,10 @@ BEGIN
       RAISE EXCEPTION 'Wallet "%" is the default % wallet for base44 and manual orders. Make another wallet the default before retiring it.', OLD.name, upper(OLD.chain::text)
         USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
-    SELECT count(*) INTO v_n FROM storefront.campaign_payment_options c WHERE c.wallet_id = OLD.id AND c.active;
+    -- an option on this row OR its EVM twin (an EVM option is paid on both)
+    SELECT count(*) INTO v_n
+    FROM storefront.campaign_payment_options c
+    WHERE c.active AND c.wallet_id IN (SELECT public.wallet_with_twin(OLD.id));
     IF v_n > 0 THEN
       RAISE EXCEPTION 'Wallet "%" is still offered to members by % active payment option(s). Retire those in Campaign Setup first.', OLD.name, v_n
         USING ERRCODE = 'object_not_in_prerequisite_state';
@@ -479,10 +519,19 @@ BEGIN
     RAISE EXCEPTION 'Wallet "%" is retired or has no address, so it cannot be the default.', w.name
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
+  -- the ETH and Base defaults move together, or not at all
+  IF w.chain::text IN ('eth', 'base') AND (SELECT count(*) FROM public.wallet_with_twin(p_wallet_id)) < 2 THEN
+    RAISE EXCEPTION 'Wallet "%" has no row on the other EVM network, so it cannot be the default on both. Add the address as an ETH + Base wallet.', w.name
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
 
   FOR v_target IN SELECT t FROM public.wallet_with_twin(p_wallet_id) t ORDER BY t LOOP
     SELECT * INTO w FROM public.wallets x WHERE x.id = v_target FOR UPDATE;
-    IF w.is_default OR NOT w.active THEN
+    IF NOT w.active THEN
+      RAISE EXCEPTION 'Wallet "%" is retired on %. Reactivate it first.', w.name, upper(w.chain::text)
+        USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+    IF w.is_default THEN
       CONTINUE;
     END IF;
     SELECT * INTO v_old FROM public.wallets x WHERE x.chain = w.chain AND x.is_default FOR UPDATE;
@@ -512,8 +561,13 @@ BEGIN
   IF p_active IS NULL THEN
     RAISE EXCEPTION 'Say whether to retire or reactivate the wallet.' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  IF NOT EXISTS (SELECT 1 FROM public.wallets x WHERE x.id = p_wallet_id) THEN
+  SELECT * INTO w FROM public.wallets x WHERE x.id = p_wallet_id;
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'That wallet no longer exists.' USING ERRCODE = 'no_data_found';
+  END IF;
+  IF w.chain::text IN ('eth', 'base') AND (SELECT count(*) FROM public.wallet_with_twin(p_wallet_id)) < 2 THEN
+    RAISE EXCEPTION 'Wallet "%" has no row on the other EVM network; its ETH and Base rows retire and return together.', w.name
+      USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
   -- an EVM wallet's ETH and Base rows retire and return together; the
   -- wallets trigger refuses a default, or one an active option still offers
