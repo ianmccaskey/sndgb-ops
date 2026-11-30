@@ -206,10 +206,13 @@ where the code fails to honour one; do not propose replacing the decision.
   `set_default_wallet`, `set_wallet_active`, `set_wallet_address` (lock
   42005, plain-sentence refusals, audited); an EVM wallet's ETH and Base
   rows are added, retired and made default together. Readers: a rail
-  card sums only the wallets the CAMPAIGN's money on that rail sits in
-  (what its live orders were told to pay, through
-  `order_receiving_wallets`, plus its vendor-send and refund wallets) —
-  never every wallet on the chain; wallet coverage and the Planner pool
+  card sums only the wallets the CAMPAIGN's money on that network sits in
+  (what its live orders were told to pay there, through
+  `order_receiving_wallets`, for each order's rail AND every network it
+  holds a live payment on; for orders checked against the default, every
+  wallet with `ever_default` — sticky, never cleared — since their money
+  may sit in an earlier default; plus its vendor-send and refund
+  wallets) — never every wallet on the chain; wallet coverage and the Planner pool
   every active ETH, Base and Solana wallet (`poolWallets`), each read on
   its own network. Flag a reader that sums every wallet on a chain for
   one campaign, a Base row read on Ethereum, a client write of the

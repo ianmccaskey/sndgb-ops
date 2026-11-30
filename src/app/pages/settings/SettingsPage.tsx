@@ -669,7 +669,8 @@ export function SettingsPage() {
                     <div className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs space-y-2">
                       <p>
                         base44, pasted and manual orders will be checked against {g.name} on {g.family === 'evm' ? 'ETH and Base' : 'Solana'} instead of the current default.
-                        A payment still pending to the old default will no longer verify. Buys that point at their own wallets are not affected.
+                        A payment still pending to the old default will no longer verify. Rail cards of buys checked against the default show both wallets from now on, since their money may sit in either.
+                        Buys that point at their own wallets are not affected.
                       </p>
                       <div className="flex gap-2">
                         <Button size="sm" disabled={walletBusy} onClick={() => makeDefault(g)}>Make it the default</Button>

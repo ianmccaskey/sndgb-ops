@@ -66,6 +66,13 @@ END $$;
 
 CREATE UNIQUE INDEX IF NOT EXISTS wallets_one_default_per_chain ON public.wallets (chain) WHERE is_default;
 
+-- Sticky: a wallet that was EVER the default. An order checked against
+-- "the default" may have paid an earlier one, so a rail card shows every
+-- wallet that has been the default for such orders (wallet_integrity keeps
+-- it set; nothing clears it).
+ALTER TABLE public.wallets ADD COLUMN IF NOT EXISTS ever_default boolean NOT NULL DEFAULT false;
+UPDATE public.wallets SET ever_default = true WHERE is_default AND NOT ever_default;
+
 ALTER TABLE public.wallets
   ADD CONSTRAINT wallets_default_shape
   CHECK (NOT is_default OR (chain::text IN ('eth', 'base', 'sol') AND active));
@@ -273,6 +280,11 @@ LANGUAGE plpgsql AS $$
 DECLARE
   v_n int;
 BEGIN
+  IF TG_OP = 'INSERT' THEN
+    NEW.ever_default := NEW.ever_default OR NEW.is_default;
+    RETURN NEW;
+  END IF;
+
   IF TG_OP = 'DELETE' THEN
     IF OLD.is_default THEN
       RAISE EXCEPTION 'Wallet "%" is the default % wallet for base44 and manual orders and cannot be removed. Make another wallet the default first.', OLD.name, upper(OLD.chain::text)
@@ -285,6 +297,8 @@ BEGIN
     RAISE EXCEPTION 'A wallet''s network cannot change. Add the wallet on the other network instead.'
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
+
+  NEW.ever_default := OLD.ever_default OR NEW.is_default;  -- never cleared
 
   IF NEW.address IS DISTINCT FROM OLD.address THEN
     SELECT count(*) INTO v_n FROM storefront.campaign_payment_options c WHERE c.wallet_id = OLD.id;
@@ -311,7 +325,7 @@ REVOKE ALL ON FUNCTION public.wallet_integrity() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS wallet_integrity ON public.wallets;
 CREATE TRIGGER wallet_integrity
-  BEFORE UPDATE OR DELETE ON public.wallets
+  BEFORE INSERT OR UPDATE OR DELETE ON public.wallets
   FOR EACH ROW EXECUTE FUNCTION public.wallet_integrity();
 
 -- ---------------------------------------------------------------------------
@@ -528,5 +542,7 @@ REVOKE ALL ON FUNCTION public.set_wallet_address(bigint, text, text) FROM PUBLIC
 
 COMMENT ON COLUMN public.wallets.is_default IS
   'The ONE wallet per network (eth, base, sol) that base44, pasted and manual orders are verified against; app_settings.<chain>_wallet_address mirrors it (trigger). 1790106000.';
+COMMENT ON COLUMN public.wallets.ever_default IS
+  'True once the wallet has been the default on its network; never cleared. A rail card counts every such wallet for orders checked against the default, since their money may sit in an earlier one. 1790106000.';
 COMMENT ON COLUMN storefront.campaign_payment_options.wallet_id IS
   'The wallet of ours a crypto option tells members to pay (NULL for cash); the option''s address is copied from it. Immutable. 1790106000.';

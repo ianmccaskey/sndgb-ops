@@ -8,9 +8,12 @@ import { action } from '@uibakery/data';
  * reports zero orders/billed/received/gap and its outflows.
  *
  * A card's wallet figures cover only the wallets the campaign's money on
- * that rail sits in (1790106000): those its orders were told to pay, plus
- * those its vendor sends and refunds left from — not every wallet on the
- * chain, so another buy's own wallet never lands on this card.
+ * that network sits in (1790106000): those its orders were told to pay on
+ * it (for each order's rail AND every network it holds a live payment on;
+ * for orders checked against the default, every wallet that has ever been
+ * the default), plus those its vendor sends and refunds left from — not
+ * every wallet on the chain, so another buy's own wallet never lands on
+ * this card.
  */
 function listRailRecon() {
   return action('listRailRecon', 'SQL', {
@@ -32,28 +35,51 @@ function listRailRecon() {
         JOIN orders o ON o.id = orf.order_id AND o.group_buy_id = {{params.group_buy_id}}::bigint
         JOIN wallets w ON w.id = orf.wallet_id
       ),
-      -- what each live order on a crypto rail was told to pay, worked out
-      -- ONCE per order (1790105800's one rule: the buy's payment option,
-      -- else the default wallet) before any wallet is joined
-      told AS MATERIALIZED (
-        SELECT DISTINCT o.payment_rail::text AS rail,
-               public.order_receiving_wallets(o.id) -> o.payment_rail::text ->> 'address' AS address
+      -- every network each live order touches: its rail, and every network
+      -- it holds a live payment on (an EVM option is paid on ETH or Base, and
+      -- a storefront order's rail is not corrected here, so an ETH order can
+      -- hold Base money)
+      order_nets AS (
+        SELECT o.id AS order_id, o.payment_rail::text AS network
         FROM orders o
         WHERE o.group_buy_id = {{params.group_buy_id}}::bigint
           AND o.status NOT IN ('cancelled', 'refunded')
-          AND o.payment_rail::text IN ('eth', 'base', 'sol')
+        UNION
+        SELECT o.id, p.method::text
+        FROM orders o
+        JOIN payments p ON p.order_id = o.id AND p.status <> 'rejected'
+        WHERE o.group_buy_id = {{params.group_buy_id}}::bigint
+          AND o.status NOT IN ('cancelled', 'refunded')
+      ),
+      -- what each of those orders was told to pay, worked out ONCE per order
+      -- (1790105800's one rule: the buy's payment option, else the default
+      -- wallet) before any wallet is joined
+      told_raw AS MATERIALIZED (
+        SELECT q.order_id, public.order_receiving_wallets(q.order_id) AS rw
+        FROM (SELECT DISTINCT order_id FROM order_nets WHERE network IN ('eth', 'base', 'sol')) q
+      ),
+      told AS (
+        SELECT DISTINCT n.network AS rail,
+               t.rw -> n.network ->> 'address' AS address,
+               t.rw -> n.network ->> 'source' AS source
+        FROM order_nets n
+        JOIN told_raw t ON t.order_id = n.order_id
+        WHERE n.network IN ('eth', 'base', 'sol')
       ),
       -- the wallets THIS campaign's money on each rail sits in (1790106000):
-      -- the ones its orders were told to pay, every wallet its vendor sends
-      -- and refunds left from, and the fiat wallet(s) for cash. Another
-      -- buy's own wallet never joins this card, so a buy with its own wallet
-      -- gets a one-wallet card whose drift line is its own money.
+      -- the ones its orders were told to pay on that network — for an order
+      -- checked against the default, every wallet that has EVER been the
+      -- default there (its money may sit in an earlier one) — every wallet
+      -- its vendor sends and refunds left from, and the fiat wallet(s) for
+      -- cash. Another buy's own wallet never joins this card, so a buy with
+      -- its own wallet gets a one-wallet card whose drift line is its money.
       scope AS (
         SELECT told.rail, w.id AS wallet_id
         FROM told
         JOIN wallets w ON w.chain::text = told.rail AND w.address IS NOT NULL
-         AND (CASE WHEN w.chain IN ('eth', 'base') THEN lower(w.address) = lower(told.address)
-                   ELSE w.address = told.address END)
+         AND CASE WHEN told.source = 'settings' THEN w.ever_default
+                  WHEN w.chain IN ('eth', 'base') THEN lower(w.address) = lower(told.address)
+                  ELSE w.address = told.address END
         UNION
         SELECT CASE WHEN w.chain = 'fiat' THEN 'cash' ELSE w.chain::text END, w.id
         FROM v_vendor_outflows vo
