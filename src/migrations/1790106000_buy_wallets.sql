@@ -43,28 +43,58 @@
 
 ALTER TABLE public.wallets ADD COLUMN IF NOT EXISTS is_default boolean NOT NULL DEFAULT false;
 
--- The default on each network is the row whose address Settings holds (today
--- the one row on that chain).
-UPDATE public.wallets w
-SET is_default = true
-FROM public.app_settings s
-WHERE s.key = w.chain::text || '_wallet_address'
-  AND w.chain::text IN ('eth', 'base', 'sol')
-  AND w.address IS NOT NULL
-  AND btrim(w.address) = btrim(s.value)
-  AND NOT w.is_default;
-
+-- The default on each network: the row whose address Settings holds (today
+-- the one row on that chain); else the ONLY row on that chain (a fresh
+-- setup, address NULL or adopted from Settings); else a new empty row when
+-- the chain has none. Anything ambiguous aborts the migration.
 DO $$
 DECLARE
-  v_missing text;
+  c text;
+  v_set text;
+  v_n int;
+  v_id bigint;
+  v_addr text;
 BEGIN
-  SELECT string_agg(c.chain, ', ') INTO v_missing
-  FROM (VALUES ('eth'), ('base'), ('sol')) c(chain)
-  WHERE (SELECT count(*) FROM public.wallets w WHERE w.chain::text = c.chain AND w.is_default) <> 1;
-  IF v_missing IS NOT NULL THEN
-    RAISE EXCEPTION '1790106000: no single wallet row matches the Settings wallet on %; fix wallets / app_settings first', v_missing;
-  END IF;
+  FOREACH c IN ARRAY ARRAY['eth', 'base', 'sol'] LOOP
+    IF EXISTS (SELECT 1 FROM public.wallets w WHERE w.chain::text = c AND w.is_default) THEN
+      CONTINUE;
+    END IF;
+    SELECT NULLIF(btrim(s.value), '') INTO v_set FROM public.app_settings s WHERE s.key = c || '_wallet_address';
+    IF v_set IS NOT NULL THEN
+      SELECT w.id INTO v_id
+      FROM public.wallets w
+      WHERE w.chain::text = c AND w.address IS NOT NULL
+        AND (CASE WHEN c IN ('eth', 'base') THEN lower(btrim(w.address)) = lower(v_set) ELSE btrim(w.address) = v_set END)
+      ORDER BY w.id LIMIT 1;
+      IF FOUND THEN
+        UPDATE public.wallets w SET is_default = true, active = true WHERE w.id = v_id;
+        CONTINUE;
+      END IF;
+    END IF;
+    SELECT count(*) INTO v_n FROM public.wallets w WHERE w.chain::text = c;
+    IF v_n = 0 THEN
+      INSERT INTO public.wallets (name, chain, address, active, is_default)
+      VALUES (upper(c) || ' Wallet', c::wallet_chain, v_set, true, true);
+    ELSIF v_n = 1 THEN
+      SELECT w.id, w.address INTO v_id, v_addr FROM public.wallets w WHERE w.chain::text = c;
+      IF v_addr IS NOT NULL AND v_set IS NOT NULL THEN
+        RAISE EXCEPTION '1790106000: the % wallet row and the Settings % wallet disagree; fix one first', c, c;
+      END IF;
+      UPDATE public.wallets w SET is_default = true, active = true, address = COALESCE(w.address, v_set) WHERE w.id = v_id;
+    ELSE
+      RAISE EXCEPTION '1790106000: several % wallet rows and none is the Settings % wallet; mark one is_default by hand first', c, c;
+    END IF;
+  END LOOP;
 END $$;
+
+-- From here Settings mirrors the defaults exactly (the guard below holds it).
+INSERT INTO public.app_settings (key, value, updated_at)
+SELECT w.chain::text || '_wallet_address', COALESCE(w.address, ''), now()
+FROM public.wallets w
+WHERE w.is_default
+ON CONFLICT (key) DO UPDATE
+  SET value = EXCLUDED.value, updated_at = now()
+  WHERE public.app_settings.value IS DISTINCT FROM EXCLUDED.value;
 
 CREATE UNIQUE INDEX IF NOT EXISTS wallets_one_default_per_chain ON public.wallets (chain) WHERE is_default;
 
@@ -125,6 +155,12 @@ BEGIN
         USING ERRCODE = 'object_not_in_prerequisite_state';
     END IF;
     RETURN OLD;
+  END IF;
+  -- renaming a wallet key away would remove the setting as surely as a delete
+  IF TG_OP = 'UPDATE' AND NEW.key IS DISTINCT FROM OLD.key
+     AND OLD.key IN ('eth_wallet_address', 'base_wallet_address', 'sol_wallet_address') THEN
+    RAISE EXCEPTION 'The % receiving wallet setting mirrors the default wallet and cannot be renamed.', upper(split_part(OLD.key, '_', 1))
+      USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
   IF NEW.key NOT IN ('eth_wallet_address', 'base_wallet_address', 'sol_wallet_address') THEN
     RETURN NEW;
