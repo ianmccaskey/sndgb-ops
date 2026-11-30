@@ -596,6 +596,10 @@ DECLARE
   w public.wallets%ROWTYPE;
   v_addr text := NULLIF(btrim(COALESCE(p_address, '')), '');
   v_clash text;
+  v_other text;
+  o public.wallets%ROWTYPE;
+  v_twin_name text;
+  v_twin_id bigint;
 BEGIN
   PERFORM pg_advisory_xact_lock(42005, 0);
   SELECT * INTO w FROM public.wallets x WHERE x.id = p_wallet_id FOR UPDATE;
@@ -630,6 +634,38 @@ BEGIN
           jsonb_build_object('address', w.address), jsonb_build_object('address', v_addr, 'name', w.name, 'chain', w.chain::text));
   id := w.id; address := v_addr;
   RETURN NEXT;
+
+  -- an EVM address is one account on ETH and Base: give it its row on the
+  -- other network in the same call — the other default if that one has no
+  -- address yet (both defaults then share it, as they do today), else a
+  -- new non-default row
+  IF w.chain::text IN ('eth', 'base') THEN
+    v_other := CASE WHEN w.chain::text = 'eth' THEN 'base' ELSE 'eth' END;
+    IF NOT EXISTS (SELECT 1 FROM public.wallets x
+                   WHERE x.chain::text = v_other AND x.address IS NOT NULL AND lower(x.address) = lower(v_addr)) THEN
+      SELECT * INTO o FROM public.wallets x WHERE x.chain::text = v_other AND x.is_default FOR UPDATE;
+      IF FOUND AND o.address IS NULL THEN
+        UPDATE public.wallets x SET address = v_addr, updated_at = now() WHERE x.id = o.id;
+        INSERT INTO public.audit_log (table_name, row_pk, action, actor, old_data, new_data)
+        VALUES ('wallets', o.id::text, 'wallet_address_set', p_actor,
+                jsonb_build_object('address', NULL), jsonb_build_object('address', v_addr, 'name', o.name, 'chain', v_other));
+        id := o.id; address := v_addr;
+      ELSE
+        v_twin_name := w.name || ' · ' || CASE WHEN v_other = 'eth' THEN 'ETH' ELSE 'Base' END;
+        IF EXISTS (SELECT 1 FROM public.wallets x WHERE lower(x.name) = lower(v_twin_name)) THEN
+          v_twin_name := v_twin_name || ' #' || w.id;
+        END IF;
+        INSERT INTO public.wallets (name, chain, address, active, is_default)
+        VALUES (v_twin_name, v_other::wallet_chain, v_addr, true, false)
+        RETURNING wallets.id INTO v_twin_id;
+        INSERT INTO public.audit_log (table_name, row_pk, action, actor, new_data)
+        VALUES ('wallets', v_twin_id::text, 'wallet_added', p_actor,
+                jsonb_build_object('name', v_twin_name, 'chain', v_other, 'address', v_addr, 'twin_of', w.id));
+        id := v_twin_id; address := v_addr;
+      END IF;
+      RETURN NEXT;
+    END IF;
+  END IF;
 END $$;
 REVOKE ALL ON FUNCTION public.set_wallet_address(bigint, text, text) FROM PUBLIC;
 
