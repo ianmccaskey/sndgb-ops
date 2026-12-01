@@ -102,6 +102,28 @@ where the code fails to honour one; do not propose replacing the decision.
   (`1790103600`). Selling is by invitation: the organizers create sellers in
   P2 Collective Orders, nobody applies. Settled with the owner 2026-10-08 and
   2026-11-08; do not add store pages here.
+- **A campaign can be shown to testers only, and that state is NOT
+  published** (`1790106300`, Ian 2026-12-01: a group buy "only myself and
+  Paige can see", then "Yes, build it"). A campaign is hidden, in tester
+  preview (`campaign_settings.tester_preview`) or published, never two at
+  once (CHECK `campaign_settings_preview_unpublished`), so every reader
+  that knows only `published` — the public landing page, the COA library,
+  anything written later — keeps hiding a campaign in preview.
+  `storefront.set_campaign_visibility(group buy, hidden | testers |
+  members, actor)` is the ONLY writer of both flags (Campaign Setup's three
+  buttons through `setStorefrontCampaignVisibility`; row lock, plain-sentence
+  refusals, audited `campaign_visibility`): testers and members need an
+  active payment option, testers needs someone on the list.
+  `storefront.campaign_testers` is one list for every campaign, written
+  only by `add_campaign_tester(email)` / `remove_campaign_tester` (audited
+  by member id, never email). On p2collective.app only the member campaign
+  reads and order placement look at the preview flag, and only for a member
+  on the list (`campaignVisibleTo`, re-read under the campaign lock at
+  placement). Being a tester grants nothing else, and orders placed in a
+  preview are real orders: they take numbers, import and count. Flag a
+  writer of either flag other than the function, a reader that treats
+  preview as published, or a preview read that reaches a member who is not
+  on the list; do not propose reusing `published` plus a member filter.
 - **A campaign runs on ONE ordering platform** (`1790101100`): the database
   refuses storefront settings on a base44-linked campaign or one with other-
   source orders, refuses linking a storefront campaign to base44, and refuses

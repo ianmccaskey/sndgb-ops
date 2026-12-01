@@ -13,7 +13,7 @@ import { action } from '@uibakery/data';
  *
  * This action never touches `published`: a new row starts unpublished and an
  * update keeps whatever the flag is, so a stale page cannot unpublish (or
- * publish) by saving copy. setStorefrontCampaignPublished is the flag's only
+ * publish) by saving copy. setStorefrontCampaignVisibility is the flag's only
  * writer. An update is version-checked: `expected_version` is the row's
  * updated_at as the page loaded it (getStorefrontCampaign's `version`); when
  * the row has moved on since, nothing is written and the page says to
@@ -75,7 +75,7 @@ function upsertStorefrontCampaign() {
       FROM guard g, taken t
       ON CONFLICT (group_buy_id) DO UPDATE SET
         code = EXCLUDED.code,
-        -- published is NOT in this list: setStorefrontCampaignPublished owns it
+        -- published and tester_preview are NOT in this list: setStorefrontCampaignVisibility owns them
         description_md = EXCLUDED.description_md,
         payment_instructions_md = EXCLUDED.payment_instructions_md,
         near_default_rail = EXCLUDED.near_default_rail,
