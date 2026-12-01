@@ -16,10 +16,12 @@
 --     duplicated a pending receipt: importPayments clears and re-inserts
 --     pending receipts from a statement snapshot taken before its 42001
 --     lock). claim_order_import() hands out a token; the run renews it
---     (renewOrderImport, every 30 s, before the next order) and gives it
---     back through finish_order_import(). A lease not renewed for
---     5 minutes is a dead tab's and may be taken over; a run whose renewal
---     fails stops before its next order. All five columns or none (CHECK).
+--     (renewOrderImport) and gives it back through finish_order_import().
+--     A lease not renewed for 5 minutes is a dead tab's and may be taken
+--     over. The run FENCES every write: it is sent only within 30 s of a
+--     proven claim or renewal (renewing first), never after a renewal
+--     fails — so a run that stalled past a takeover stops at its next
+--     write. All five lease columns or none (CHECK).
 --   * the last run that wrote anything (imported_*), button or pass;
 --   * the pass's last full look (checked_at) and what it left for a person
 --     (needs_you: [{order, reason}], replaced by every look);

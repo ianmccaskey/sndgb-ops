@@ -78,6 +78,27 @@ describe('the import lease', () => {
     expect(f.calls.find(c => c.name === 'finishRun')?.p.token).toBe('tok-2');
   });
 
+  test('a run that stalls mid-order past the takeover writes nothing more once it wakes', async () => {
+    let clock = 0;
+    let takenOver = false;
+    const f = fakeEnv({
+      // the first item write is where the tab falls asleep for 6 minutes,
+      // and another tab takes the lease meanwhile
+      upsertItem: async () => { clock += 6 * 60_000; takenOver = true; return [{ id: 1 }]; },
+      renewLease: async () => (takenOver ? [] : [{ group_buy_id: 14 }]),
+    });
+    const out = await runOrderImport(14, f.env, hooks({
+      orders: [order('2026-T-001', { items: [{ sku: 'SKU1', qty: 1 }, { sku: 'SKU2', qty: 1 }], payments: [{ kind: 'receipt', value: 'zelle-123', method: 'zelle' }] }), order('2026-T-002')],
+      cancellations: [],
+    }, { now: () => clock }));
+    const n = f.names();
+    // after the stall: one renewal attempt, refused — no second item, no prune, no payment, no next order
+    expect(n.slice(n.indexOf('upsertItem') + 1)).toEqual(['renewLease', 'finishRun']);
+    expect(f.calls.find(c => c.name === 'finishRun')!.p.checked).toBe('false');
+    expect(out.results.some(r => r.message.startsWith('Stopped: this run lost its turn'))).toBe(true);
+    expect(out.results.find(r => r.orderNumber === '2026-T-001')?.ok).toBe(false);
+  });
+
   test('a lease lost mid-run stops before the next order and leaves the look unrecorded', async () => {
     let clock = 0;
     const f = fakeEnv({

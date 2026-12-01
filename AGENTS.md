@@ -262,10 +262,12 @@ where the code fails to honour one; do not propose replacing the decision.
   open, and when Campaign Setup opens or "Check now" is pressed, through
   `runQuiet`) call it; never copy its steps. Every run of a campaign —
   button or pass, any tab, any operator — holds the campaign's import
-  lease (`claim_order_import`, renewed every 30 s before the next order,
-  taken over 5 minutes after a dead tab's last renewal, given back by
-  `finish_order_import`): two imports side by side duplicated a pending
-  receipt. One run per tab as well: a click during the pass waits for it,
+  lease (`claim_order_import`, taken over 5 minutes after a dead tab's
+  last renewal, given back by `finish_order_import`): two imports side by
+  side duplicated a pending receipt. Every write of a run is fenced: it is
+  sent only within 30 s of a proven claim or renewal (renewing first) and
+  never after a renewal fails, so a run that stalls past the takeover
+  stops at its next write instead of writing beside the new holder. One run per tab as well: a click during the pass waits for it,
   the pass skips a look while anything imports. The pass imports only
   rows DUE in `v_storefront_import_rows` (the row's md5 moved since it
   last imported clean — `storefront_import_digests`, written for rows

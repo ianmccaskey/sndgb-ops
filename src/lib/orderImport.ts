@@ -236,6 +236,11 @@ export type ImportOutcome = {
 export const LEASE_RENEW_MS = 30_000;
 const LEASE_POLL_MS = 2_000;
 
+/** A write refused by the fence: this run no longer holds the campaign's lease. */
+export class LeaseLostError extends Error {
+  constructor() { super('this run lost its turn at the campaign'); this.name = 'LeaseLostError'; }
+}
+
 export function holderText(h: LeaseHolder): string {
   const since = h.claimedAt ? new Date(h.claimedAt) : null;
   const at = since && !isNaN(since.getTime()) ? ` since ${since.toLocaleTimeString()}` : '';
@@ -257,15 +262,20 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
 
   // 1. the lease — waited for while another run holds it (the button), or refused
   let token: string | null = null;
+  // when the last proven claim or renewal was SENT: the database stamped
+  // it no earlier, so a write sent within LEASE_RENEW_MS of this runs well
+  // inside the 5 minutes before anyone may take the lease over
+  let renewedAt = now();
   const deadline = now() + Math.max(0, hooks.waitForLeaseMs ?? 0);
   for (;;) {
     let row: Record<string, unknown> | undefined;
+    const sentAt = now();
     try {
       row = rows<Record<string, unknown>>(await withRetry(() => env().claimLease({ group_buy_id: groupBuyId, holder: env().actor, trigger: hooks.trigger })))[0];
     } catch (e: unknown) {
       return empty(`Couldn't take this campaign's import turn: ${e instanceof Error ? e.message : 'the request failed'} — nothing was imported.`);
     }
-    if (row && typeof row.token === 'string' && row.token !== '') { token = row.token; break; }
+    if (row && typeof row.token === 'string' && row.token !== '') { token = row.token; renewedAt = sentAt; break; }
     const holder: LeaseHolder = {
       holder: String(row?.holder ?? 'someone'), trigger: String(row?.trigger ?? 'an import'),
       claimedAt: row?.claimed_at == null ? null : String(row.claimed_at), renewedAt: row?.renewed_at == null ? null : String(row.renewed_at),
@@ -276,17 +286,44 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     hooks.onWaiting?.(holder);
     await sleep(LEASE_POLL_MS);
   }
-  let renewedAt = now();
   let leaseLost = false;
   const ensureLease = async (): Promise<boolean> => {
     if (leaseLost) return false;
     if (now() - renewedAt < LEASE_RENEW_MS) return true;
+    const sentAt = now();
     try {
       const res = rows(await withRetry(() => env().renewLease({ group_buy_id: groupBuyId, token })));
-      if (res.length > 0) { renewedAt = now(); return true; }
+      if (res.length > 0) { renewedAt = sentAt; return true; }
     } catch { /* a renewal that cannot be proven is a lost lease: stop writing */ }
     leaseLost = true;
     return false;
+  };
+  // THE FENCE: every write of the run (each attempt of each retry) is sent
+  // only within LEASE_RENEW_MS of a proven claim or renewal — renewing
+  // first when that is older — and never once the lease is lost. A run
+  // that stalls (a sleeping laptop, a frozen tab) past the 5-minute
+  // takeover therefore cannot resume mid-order and write beside the run
+  // that took over: its next write renews first, the renewal finds another
+  // token, and the run stops (Codex review).
+  const fenced = (): ImportEnv => {
+    const e = env();
+    const guard = (fn: Act): Act => async p => {
+      if (!(await ensureLease())) throw new LeaseLostError();
+      return fn(p);
+    };
+    return {
+      ...e,
+      upsertOrder: guard(e.upsertOrder),
+      upsertItem: guard(e.upsertItem),
+      pruneItems: guard(e.pruneItems),
+      importPayments: guard(e.importPayments),
+      noteClaimConflict: guard(e.noteClaimConflict),
+      syncRejectedClaims: guard(e.syncRejectedClaims),
+      releaseCancelled: guard(e.releaseCancelled),
+      syncStatus: guard(e.syncStatus),
+      autoResolve: guard(e.autoResolve),
+      recordDigests: guard(e.recordDigests),
+    };
   };
 
   // Durable failure basin: every failed row is recorded the moment it
@@ -375,7 +412,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     };
     const lostLease = () => stop('—',
       'Stopped: this run lost its turn at the campaign (it stalled for over 5 minutes and another import took over) — nothing more was written.',
-      'Not imported: this run lost its turn at the campaign before reaching this order. The next import picks it up.');
+      'Not imported (or only partly): this run lost its turn at the campaign — another import took over after it stalled. The next import brings it in whole.');
 
     // 3. FIRST: every claim the source has rejected — on live orders, on
     // cancelled ones, and on rows the validator skipped (the mapper collects
@@ -392,13 +429,13 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     // says so, and the next pull retries from scratch.
     const releaseAborted = 'Not imported: releasing a stale storefront claim failed earlier in this run, so no order or payment was touched. Fix the cause and pull again.';
     for (const r of releases) {
-      if (!(await ensureLease())) { lostLease(); return await finish(null); }
       try {
-        const res = await withRetry(() => env().syncRejectedClaims({ order_number: r.orderNumber, group_buy_id: groupBuyId, rejected: JSON.stringify(r.rejected), actor: env().actor })) as unknown[] | null;
+        const res = await withRetry(() => fenced().syncRejectedClaims({ order_number: r.orderNumber, group_buy_id: groupBuyId, rejected: JSON.stringify(r.rejected), actor: env().actor })) as unknown[] | null;
         const n = Array.isArray(res) ? res.length : (res ? 1 : 0);
         if (n > 0) { wrote = true; counts.released += n; noteResult({ orderNumber: r.orderNumber, ok: true, message: `${n} stale local payment(s) rejected to match the storefront` }); }
         progress();
       } catch (e: unknown) {
+        if (e instanceof LeaseLostError) { lostLease(); return await finish(null); }
         stop(r.orderNumber, `${e instanceof Error ? e.message : 'Failed to release rejected claims'} — import aborted before any order or payment was touched`, releaseAborted);
         return await finish(null);
       }
@@ -410,9 +447,8 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     // app saw land and is never moved by a pull — importPayments then names
     // it as the holder and the live order's row turns red.
     for (const rel of cancelledRel) {
-      if (!(await ensureLease())) { lostLease(); return await finish(null); }
       try {
-        const res = await withRetry(() => env().releaseCancelled({ order_number: rel.orderNumber, group_buy_id: groupBuyId, hashes: JSON.stringify(rel.hashes), actor: env().actor })) as { hash: string; outcome: string; status: string }[] | null;
+        const res = await withRetry(() => fenced().releaseCancelled({ order_number: rel.orderNumber, group_buy_id: groupBuyId, hashes: JSON.stringify(rel.hashes), actor: env().actor })) as { hash: string; outcome: string; status: string }[] | null;
         const got = Array.isArray(res) ? res : [];
         const released = got.filter(x => x.outcome === 'released').length;
         const held = got.filter(x => x.outcome === 'held');
@@ -429,6 +465,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
         }
         progress();
       } catch (e: unknown) {
+        if (e instanceof LeaseLostError) { lostLease(); return await finish(null); }
         stop(rel.orderNumber, `${e instanceof Error ? e.message : "Failed to release a cancelled order's claims"} — import aborted before any order or payment was touched`, releaseAborted);
         return await finish(null);
       }
@@ -456,10 +493,11 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
           needsYou.push({ orderNumber: o.orderNumber, reason });
           rr = { orderNumber: o.orderNumber, ok: false, held: true, message: `left for you: ${reason}` };
         } else {
-          rr = await importOne(o, groupBuyId, env, cancelledOnStorefront, () => { wrote = true; });
+          rr = await importOne(o, groupBuyId, fenced, cancelledOnStorefront, () => { wrote = true; });
           if (rr.ok) counts.imported++; else counts.failed++;
         }
       } catch (e: unknown) {
+        if (e instanceof LeaseLostError) { lostLease(); return await finish(null); }
         counts.failed++;
         rr = { orderNumber: o.orderNumber, ok: false, message: e instanceof Error ? e.message : 'Import failed' };
       }
@@ -477,7 +515,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
           needsYou.push({ orderNumber: c.orderNumber, reason });
           rr = { orderNumber: c.orderNumber, ok: false, held: true, message: `left for you: ${reason}` };
         } else {
-          const res = await withRetry(() => env().syncStatus({ order_number: c.orderNumber, group_buy_id: groupBuyId, status: c.status, source: c.source ?? '' })) as { id: number }[] | { id: number } | null;
+          const res = await withRetry(() => fenced().syncStatus({ order_number: c.orderNumber, group_buy_id: groupBuyId, status: c.status, source: c.source ?? '' })) as { id: number }[] | { id: number } | null;
           const touched = Array.isArray(res) ? res.length > 0 : !!res;
           if (touched) { wrote = true; counts.cancelled++; }
           rr = {
@@ -487,6 +525,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
           };
         }
       } catch (e: unknown) {
+        if (e instanceof LeaseLostError) { lostLease(); return await finish(null); }
         counts.failed++;
         rr = { orderNumber: c.orderNumber, ok: false, message: e instanceof Error ? e.message : `Failed to mark ${c.status}` };
       }
@@ -505,7 +544,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     const clean = [...okSet].filter(n => !failSet.has(n) && !heldSet.has(n));
     if (clean.length > 0) {
       try {
-        const res = await withRetry(() => env().autoResolve({ group_buy_id: groupBuyId, order_numbers: JSON.stringify(clean), actor: env().actor })) as { order_number: string }[] | null;
+        const res = await withRetry(() => fenced().autoResolve({ group_buy_id: groupBuyId, order_numbers: JSON.stringify(clean), actor: env().actor })) as { order_number: string }[] | null;
         const closed = Array.isArray(res) ? res.map(r => r.order_number) : [];
         if (closed.length > 0) {
           const names = closed.slice(0, 5).join(', ') + (closed.length > 5 ? ` and ${closed.length - 5} more` : '');
@@ -529,7 +568,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     }
     if (digests.length > 0 && !leaseLost) {
       try {
-        await withRetry(() => env().recordDigests({ group_buy_id: groupBuyId, rows: JSON.stringify(digests) }));
+        await withRetry(() => fenced().recordDigests({ group_buy_id: groupBuyId, rows: JSON.stringify(digests) }));
       } catch { /* advisory — those rows import again next time, to the same end state */ }
     }
     return await finish(null);
@@ -705,8 +744,10 @@ async function importOne(o: ParsedOrder, gbId: number, env: () => ImportEnv, can
         const res = await withRetry(() => env().noteClaimConflict({ order_id: orderId, tx_hash: c.txHash, others: JSON.stringify(c.others), note: line, actor: env().actor })) as unknown[] | null;
         if (Array.isArray(res) ? res.length > 0 : !!res) conflictNoted++;
       }
-    } catch {
-      // a malformed marker must not fail the import of a valid order
+    } catch (e: unknown) {
+      // a malformed marker must not fail the import of a valid order — but
+      // a write the fence refused ends the run, it is never swallowed
+      if (e instanceof LeaseLostError) throw e;
     }
   }
 
