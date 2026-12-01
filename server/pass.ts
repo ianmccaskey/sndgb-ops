@@ -164,8 +164,31 @@ export function reconcileAllAt(scheduledAt: string | null, now: Date): boolean {
   return t.getUTCMinutes() % RECONCILE_EVERY_MIN < SCHEDULE_EVERY_MIN;
 }
 
+/**
+ * The isolate's memory of the every-campaign reconcile, so a quarter's run
+ * that was skipped (the previous look still running) or failed (the
+ * campaign list or Settings could not be read) is OWED and made up by the
+ * next look, and a look that finds none done for RECONCILE_EVERY_MIN
+ * minutes does one. Lost when Neon evicts the isolate; the quarter-hour
+ * slots alone still bring it back within 15 minutes.
+ */
+export type FullReconState = { lastAt: number | null; owed: boolean; since: number };
+
+export function newFullReconState(since: number): FullReconState {
+  return { lastAt: null, owed: false, since };
+}
+
+/** Whether this look reconciles every storefront campaign. */
+export function fullReconDue(state: FullReconState | undefined, scheduledAt: string | null, now: Date): boolean {
+  if (reconcileAllAt(scheduledAt, now)) return true;
+  if (!state) return false;
+  return state.owed || now.getTime() - (state.lastAt ?? state.since) >= RECONCILE_EVERY_MIN * 60_000;
+}
+
 export type LookDeps = {
   exec: Exec;
+  /** the isolate's every-campaign reconcile memory (server/index.ts keeps one) */
+  fullRecon?: FullReconState;
   /** test seams */
   now?: () => Date;
   log?: (line: string) => void;
@@ -195,13 +218,16 @@ export async function serverLook(deps: LookDeps, opts: { scheduledAt: string | n
     return c;
   };
 
+  const full = fullReconDue(deps.fullRecon, opts.scheduledAt, now());
   let storefrontCampaigns: number[] = [];
+  let listed = false;
   const wrote = new Set<number>();
   try {
     const looks = await runAutoImport({
       listDue: async () => {
         const r = await deps.exec(listStorefrontImportDue, {});
         storefrontCampaigns = rows<DueRow>(r).map(d => Number(d.group_buy_id)).filter(n => Number.isFinite(n));
+        listed = true;
         return r;
       },
       listRows: gb => deps.exec(listStorefrontOrders, { group_buy_id: gb }),
@@ -221,9 +247,9 @@ export async function serverLook(deps: LookDeps, opts: { scheduledAt: string | n
   }
 
   const reconcile = new Set<number>(wrote);
-  if (reconcileAllAt(opts.scheduledAt, now())) for (const gb of storefrontCampaigns) reconcile.add(gb);
+  if (full) for (const gb of storefrontCampaigns) reconcile.add(gb);
+  let settings: Record<string, string> | null = null;
   if (reconcile.size > 0) {
-    let settings: Record<string, string> | null = null;
     try {
       settings = await serverSettings(deps.exec);
     } catch (e: unknown) {
@@ -244,6 +270,15 @@ export async function serverLook(deps: LookDeps, opts: { scheduledAt: string | n
         log(`[auto-reconcile] campaign ${gb}${wrote.has(gb) ? ' (after import)' : ''}: ${c.reconcile}`);
       }
     }
+  }
+  if (full && deps.fullRecon) {
+    // done once every storefront campaign was handed to the pass: the list
+    // was read, and Settings too whenever there was a campaign to reconcile
+    // (a campaign whose own pass failed is in the report and goes again at
+    // the next full one). Otherwise it is owed to the next look.
+    const done = listed && (storefrontCampaigns.length === 0 || settings != null);
+    if (done) { deps.fullRecon.lastAt = now().getTime(); deps.fullRecon.owed = false; }
+    else deps.fullRecon.owed = true;
   }
   report.finishedAt = now().toISOString();
   return report;

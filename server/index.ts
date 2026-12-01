@@ -16,7 +16,7 @@
  */
 import { Pool } from 'pg';
 import { makeExec } from './sql';
-import { serverLook, type LookReport } from './pass';
+import { newFullReconState, reconcileAllAt, serverLook, type FullReconState, type LookReport } from './pass';
 
 /**
  * How long one action may run IN THE DATABASE, lock waits included. The
@@ -97,7 +97,15 @@ export const STUCK_AFTER_MS = 12 * 60 * 1000;
 
 let running: { since: number; look: Promise<LookReport> } | null = null;
 
-export async function handle(request: Request, look: (scheduledAt: string | null) => Promise<LookReport>, now: () => number = Date.now): Promise<Response> {
+/** This isolate's every-campaign reconcile memory (see FullReconState). */
+const fullRecon: FullReconState = newFullReconState(Date.now());
+
+export async function handle(
+  request: Request,
+  look: (scheduledAt: string | null) => Promise<LookReport>,
+  now: () => number = Date.now,
+  recon: FullReconState = fullRecon,
+): Promise<Response> {
   const url = new URL(request.url);
   if (request.method !== 'POST' || url.pathname !== '/') return new Response('not found', { status: 404 });
   if (!request.headers.get('x-neon-trigger-invocation-id')) return new Response('not a trigger call', { status: 401 });
@@ -109,7 +117,10 @@ export async function handle(request: Request, look: (scheduledAt: string | null
   } catch { /* an envelope without a body still runs a look */ }
   if (running && now() - running.since < STUCK_AFTER_MS) {
     // the previous occurrence is still looking in this isolate: this one adds
-    // nothing it would not do, and the lease would refuse its campaigns anyway
+    // nothing it would not do, and the lease would refuse its campaigns
+    // anyway — except a quarter's every-campaign reconcile, which is owed
+    // to the next look instead of lost
+    if (reconcileAllAt(scheduledAt, new Date(now()))) recon.owed = true;
     return Response.json({ skipped: 'the previous look is still running', scheduledAt });
   }
   if (running) console.warn(`[sndgbimport] the look started ${new Date(running.since).toISOString()} is still running — looking again beside it (the campaign leases keep the two apart)`);
@@ -127,6 +138,7 @@ export async function handle(request: Request, look: (scheduledAt: string | null
 const handler = {
   fetch: (request: Request) => handle(request, scheduledAt => serverLook({
     exec: makeExec((text, values) => runAction(() => db().connect(), text, values)),
+    fullRecon,
     log: line => console.log(line),
   }, { scheduledAt })),
 };

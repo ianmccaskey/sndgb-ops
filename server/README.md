@@ -30,7 +30,10 @@ Schedule:
   due. A campaign whose import wrote is reconciled straight after.
 - **Once a quarter hour** (the runs at :00, :16, :30 and :46): it also reconciles
   every storefront campaign, so a hash the chain had not indexed at import time
-  is verified without anyone opening Ops.
+  is verified without anyone opening Ops. If one of those runs is skipped
+  (the previous look is still going) or fails before it reads the campaign
+  list, the next look makes it up; so does any look that finds none done for
+  15 minutes.
 
 ## Files
 

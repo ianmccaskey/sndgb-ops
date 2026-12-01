@@ -5,7 +5,8 @@
 import { describe, expect, test } from 'bun:test';
 import { actionError, compileAction, encodeParam, makeExec, statementCount, type ActionFn } from '../server/sql';
 import {
-  RAIL_REFUSED, SERVER_ACTIONS, SERVER_TRIGGER, reconcileAllAt, serverImportEnv, serverLook, serverReconDeps, serverSettings,
+  RAIL_REFUSED, SERVER_ACTIONS, SERVER_TRIGGER, newFullReconState, reconcileAllAt, serverImportEnv, serverLook, serverReconDeps, serverSettings,
+  type FullReconState,
 } from '../server/pass';
 import { handle, runAction, LOCK_TIMEOUT, STATEMENT_TIMEOUT, STUCK_AFTER_MS, type ActionClient } from '../server/index';
 import { LEASE_RENEW_MS, type ImportHooks, type ImportOutcome } from '../src/lib/orderImport';
@@ -129,6 +130,19 @@ describe('handle (the function URL)', () => {
     expect((await handle(trigger({}), quick, clock)).status).toBe(200);
     expect(ran).toBe(2);
   });
+
+  test("a quarter run skipped behind a running look leaves that quarter's reconcile owed", async () => {
+    const state = newFullReconState(0);
+    let release: () => void = () => {};
+    const slow = () => new Promise<typeof report>(r => { release = () => r(report); });
+    const first = handle(trigger({ data: { scheduled_at: '2026-12-01T10:14:00Z' } }), slow, Date.now, state);
+    await handle(trigger({ data: { scheduled_at: '2026-12-01T10:18:00Z' } }), slow, Date.now, state);
+    expect(state.owed).toBe(false);
+    await handle(trigger({ data: { scheduled_at: '2026-12-01T10:16:00Z' } }), slow, Date.now, state);
+    expect(state.owed).toBe(true);
+    release();
+    await first;
+  });
 });
 
 // a fake database: the action's name picks the answer
@@ -200,6 +214,39 @@ describe('serverLook', () => {
       runRecon: async gb => { recons.push(gb); return summary(gb); },
     }, { scheduledAt: '2026-12-01T10:15:00Z' });
     expect(recons.sort((a, b) => a - b)).toEqual([9, 14, 15]);
+  });
+
+  test('an owed or overdue every-campaign reconcile runs off the quarter slot, and is then cleared', async () => {
+    const run = async (state: FullReconState, at: string) => {
+      const recons: number[] = [];
+      await serverLook({
+        exec: fakeExec(answers).exec, fullRecon: state, now: () => new Date(at),
+        runImport: async () => outcome(false), runRecon: async gb => { recons.push(gb); return summary(gb); },
+      }, { scheduledAt: at });
+      return recons.sort((a, b) => a - b);
+    };
+    const t = (s: string) => new Date(s).getTime();
+    // owed (a skipped or failed quarter run): the next look makes it up
+    const owed: FullReconState = { lastAt: t('2026-12-01T10:00:00Z'), owed: true, since: 0 };
+    expect(await run(owed, '2026-12-01T10:18:00Z')).toEqual([9, 14, 15]);
+    expect(owed).toMatchObject({ owed: false, lastAt: t('2026-12-01T10:18:00Z') });
+    // done 4 minutes ago and nothing owed: off the slot, nothing
+    expect(await run(owed, '2026-12-01T10:22:00Z')).toEqual([]);
+    // none done for 15 minutes (this isolate): overdue
+    const stale: FullReconState = { lastAt: t('2026-12-01T10:03:00Z'), owed: false, since: 0 };
+    expect(await run(stale, '2026-12-01T10:18:00Z')).toEqual([9, 14, 15]);
+    // a fresh isolate counts from its start
+    const fresh = newFullReconState(t('2026-12-01T10:10:00Z'));
+    expect(await run(fresh, '2026-12-01T10:20:00Z')).toEqual([]);
+    expect(await run(fresh, '2026-12-01T10:26:00Z')).toEqual([9, 14, 15]);
+  });
+
+  test('a quarter run that cannot read the campaign list leaves the reconcile owed', async () => {
+    const state: FullReconState = { lastAt: null, owed: false, since: Date.now() };
+    const { exec } = fakeExec({ listStorefrontImportDue: () => { throw new Error('read ECONNRESET'); } });
+    await serverLook({ exec, fullRecon: state, runImport: async () => outcome(false), runRecon: async gb => summary(gb) },
+      { scheduledAt: '2026-12-01T10:30:00Z' });
+    expect(state.owed).toBe(true);
   });
 
   test('a look that cannot read the storefront reports it and reconciles nothing', async () => {
