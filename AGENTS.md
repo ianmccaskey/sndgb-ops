@@ -251,6 +251,41 @@ where the code fails to honour one; do not propose replacing the decision.
   without the second read; do not propose widening it to order-level
   statuses or to linking products. Settled with the owner 2026-11-01.
 
+- **A storefront campaign imports on its own, through the button's
+  import, and leaves every row it would turn red to a person**
+  (`1790106200`; asked for before campaign 14, the first buy on
+  p2collective.app, because members' Paid status and progress bars move
+  only once Ops holds the order). THE import is `src/lib/orderImport.ts`
+  `runOrderImport`: the Import button (`ImportRunnerProvider.startImport`)
+  and the auto-import pass (`src/lib/autoImport.ts`, run by
+  `AutoImportProvider` when Ops opens, every 3 minutes while any page is
+  open, and when Campaign Setup opens or "Check now" is pressed, through
+  `runQuiet`) call it; never copy its steps. Every run of a campaign —
+  button or pass, any tab, any operator — holds the campaign's import
+  lease (`claim_order_import`, renewed every 30 s before the next order,
+  taken over 5 minutes after a dead tab's last renewal, given back by
+  `finish_order_import`): two imports side by side duplicated a pending
+  receipt. One run per tab as well: a click during the pass waits for it,
+  the pass skips a look while anything imports. The pass imports only
+  rows DUE in `v_storefront_import_rows` (the row's md5 moved since it
+  last imported clean — `storefront_import_digests`, written for rows
+  whose every result was ok — or a live order has no copy here) and their
+  rejected claims are released first, as on every pull. It holds, never
+  writes, and lists under "needs you" (Campaign Setup, the Import page):
+  a row the mapper refuses, every due claimant of a shared hash (which
+  order it pays is a person's call; nothing moves a hash between orders),
+  claims on several rails, and — read by `screenStorefrontImport` right
+  before the row would be written — a number Ops holds elsewhere, a SKU
+  the campaign does not sell, a claimed hash live on another order or
+  rejected on this one, and a cancellation of an order Ops holds money
+  for. A screen that cannot answer holds the row. A row still red at run
+  time lands in the failure basin and the list, as from the button. The
+  list is replaced by every full look and emptied once nothing is due.
+  The pass runs only while some Ops tab is open (UI Bakery actions run in
+  the browser); orders placed meanwhile import at the next open. Flag a
+  second import implementation, a run without the lease, a pass path that
+  writes a held row, or a digest recorded for a row that was not clean.
+
 - **A paid order ships even with a pending hash** (`1790102900`). The
   money gate on every pack/ship path (Ready and Direct queues, direct-ship
   candidates, the draft / manual / transfer functions, both purchase

@@ -7,6 +7,7 @@ import { AppProvider } from '@/app/AppContext';
 import { ImportRunnerProvider, ImportProgressWidget } from '@/app/ImportRunner';
 import { AutoReconProvider } from '@/app/AutoRecon';
 import { AutoAdoptProvider } from '@/app/AutoAdopt';
+import { AutoImportProvider } from '@/app/AutoImport';
 import { AppLayout } from '@/app/layout/AppLayout';
 import { HomePage } from '@/app/pages/HomePage';
 import { OrdersPage } from '@/app/pages/orders/OrdersPage';
@@ -30,6 +31,7 @@ function App() {
         <AutoReconProvider>
         <AutoAdoptProvider>
         <ImportRunnerProvider>
+        <AutoImportProvider>
         <AppLayout>
           <Routes>
             <Route path="/" element={<HomePage />} />
@@ -49,6 +51,7 @@ function App() {
           </Routes>
           <ImportProgressWidget />
         </AppLayout>
+        </AutoImportProvider>
         </ImportRunnerProvider>
         </AutoAdoptProvider>
         </AutoReconProvider>

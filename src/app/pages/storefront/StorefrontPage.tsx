@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useLoadAction, useMutateAction } from '@uibakery/data';
 import getStorefrontCampaign from '@/actions/storefront/getStorefrontCampaign';
@@ -11,6 +11,8 @@ import getStorefrontOrderStats from '@/actions/storefront/getStorefrontOrderStat
 import listWallets from '@/actions/financials/listWallets';
 import { shortAddress } from '@/lib/receivingWallet';
 import { useApp, platformOf } from '@/app/AppContext';
+import { useAutoImport } from '@/app/AutoImport';
+import { AutoImportStatus } from '@/components/AutoImportStatus';
 import { rows } from '@/lib/rows';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -26,7 +28,8 @@ import { Globe, ExternalLink } from 'lucide-react';
  * Storefront (p2collective.app) publishing for the selected campaign:
  * the storefront code that prefixes order numbers, the member-facing copy,
  * the wallets/handles members may pay on, and the published switch. Orders
- * placed there come back into this app through Import → "Refresh from
+ * placed there come into this app on their own (the auto-import pass,
+ * every few minutes while Ops is open) or through Import → "Refresh from
  * storefront"; nothing here touches the money views.
  */
 
@@ -62,6 +65,20 @@ export function StorefrontPage() {
   const wallets = rows<WalletRow>(rawWallets);
   const [rawStats, , , reloadStats] = useLoadAction(getStorefrontOrderStats, [], { group_buy_id: groupBuyId }, { enabled: enabled && !!cs });
   const stats = rows<StatsRow>(rawStats)[0] ?? null;
+  // Opening the page asks the auto-import pass for a look at this campaign
+  // (its card then says what is new and what waits); every finished look
+  // re-reads the counts
+  const autoImport = useAutoImport();
+  const hasCs = !!cs;
+  useEffect(() => {
+    if (groupBuyId != null && hasCs) autoImport.runNow(groupBuyId, 'Campaign Setup opened');
+  }, [groupBuyId, hasCs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const lookVersion = useRef(autoImport.state.version);
+  useEffect(() => {
+    if (lookVersion.current === autoImport.state.version) return;
+    lookVersion.current = autoImport.state.version;
+    if (hasCs) reloadStats();
+  }, [autoImport.state.version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [doUpsert] = useMutateAction(upsertStorefrontCampaign);
   const [doAddOpt] = useMutateAction(addStorefrontPaymentOption);
@@ -226,7 +243,7 @@ export function StorefrontPage() {
           {groupBuy && <span className="ml-2 align-middle text-xs rounded border px-1.5 py-0.5 text-muted-foreground">{platformOf(groupBuy)}</span>}
         </p>
         <p className="text-sm text-muted-foreground mt-1">
-          Offers this campaign on p2collective.app: its order-number code, the wallets members pay, and publishing. The campaign comes from the header switcher; a new buy is created under Settings → New campaign. Orders come back through Import → Refresh from storefront. The P² store itself is set up in the P2 Collective Orders app.
+          Offers this campaign on p2collective.app: its order-number code, the wallets members pay, and publishing. The campaign comes from the header switcher; a new buy is created under Settings → New campaign. Orders come into Ops on their own every 3 minutes while Ops is open (Import still imports by hand). The P² store itself is set up in the P2 Collective Orders app.
           {groupBuy && groupBuy.status !== 'open' && (
             <span className="block text-amber-300 mt-0.5">Campaign status is <span className="font-mono">{groupBuy.status}</span> — members can see a published campaign, but only an <span className="font-mono">open</span> one takes orders.</span>
           )}
@@ -458,14 +475,19 @@ export function StorefrontPage() {
                 {stats.number_collisions} storefront order number(s) coincide with ordering-app orders in this campaign — the import refuses them. This should be impossible (the sequence starts above every existing number); tell the organizers before importing.
               </p>
             )}
-            {Number(stats.not_imported) > 0 ? (
-              <p className="text-amber-300">
-                {stats.not_imported} not yet imported here. On <Link to="/import" className="text-cyan-300 hover:underline">Import</Link>, press Refresh from storefront, then Import: until then members&apos; progress bars don&apos;t move and nobody reads as paid.
-              </p>
-            ) : (
+            {Number(stats.not_imported) === 0 && (
               <p className="text-muted-foreground">Every live storefront order is imported.</p>
             )}
             <p className="text-xs text-muted-foreground">Next order number: 2026-{cs.code}-{String(cs.next_order_seq).padStart(3, '0')}</p>
+            {/* Members' Paid status and progress bars move only once Ops
+                holds the order: the auto-import pass brings them in; what
+                it leaves for a person is listed here (1790106200) */}
+            <div className="border-t pt-2 mt-2">
+              <AutoImportStatus groupBuyId={Number(cs.group_buy_id)} notImported={Number(stats.not_imported) || 0} />
+              <p className="text-xs text-muted-foreground mt-1">
+                Members&apos; progress bars and Paid status move only once an order is imported here. <Link to="/import" className="text-cyan-300 hover:underline">Import</Link> still imports by hand.
+              </p>
+            </div>
           </CardContent>
         </Card>
       )}

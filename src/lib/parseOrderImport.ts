@@ -70,6 +70,11 @@ export type ParsedOrder = {
   adminNote: string | null;
   receivedAmount: number | null;
   raw: Record<string, string>;
+  /** storefront rows only: md5 of the source row as read
+   * (v_storefront_import_rows.source_digest). Not persisted on the order;
+   * the shared import records it once the row imported clean, and the
+   * auto-import pass leaves the row alone until it moves. */
+  sourceDigest?: string;
 };
 
 export type ParseResult = {

@@ -45,6 +45,11 @@ export type B44Cancellation = {
    * order — a local copy imported while it was live blocks a live claimant;
    * the runner releases a pending copy and flags a verified one */
   liveClaims?: { hash: string }[];
+  /** storefront rows only: the storefront order id and the digest of its
+   * row as read — recorded once the cancellation applied clean, so the
+   * auto-import pass leaves it alone until it moves */
+  storefrontOrderId?: string;
+  sourceDigest?: string;
 };
 
 /**

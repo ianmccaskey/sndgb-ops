@@ -49,7 +49,19 @@ export type StorefrontOrderRow = {
   updated_at: string | null;
   items: { sku: string | null; qty: string | number; direct_ship: boolean; name: string | null; unit_price_usd?: string | number | null; split_fee_usd?: string | number | null }[] | string;
   payments: { rail: string; method: string; tx_hash: string | null; receipt_ref: string | null; status: string; verified_usd: string | null; verify_error?: string | null }[] | string;
+  /** v_storefront_import_rows (1790106200): the row as it stands, the row as
+   * last imported clean, and whether the two differ (or a live order has no
+   * copy here). The mapper only carries source_digest through; the
+   * auto-import pass reads import_due. */
+  source_digest?: string | null;
+  imported_digest?: string | null;
+  import_due?: boolean | string | null;
 };
+
+/** md5 hex as the view returns it; anything else (a transport re-typing it) is not a digest */
+function digestOf(v: unknown): string | undefined {
+  return typeof v === 'string' && /^[0-9a-f]{32}$/.test(v) ? v : undefined;
+}
 
 const RAILS = new Set(['eth', 'sol', 'base', 'cash']);
 
@@ -208,6 +220,7 @@ function mapOne(r: StorefrontOrderRow, index: number, errors: ParseResult['error
       updated_at: String(r.updated_at || ''),
       ...railNotes,
     },
+    ...(digestOf(r.source_digest) ? { sourceDigest: digestOf(r.source_digest) } : {}),
   };
 }
 
@@ -241,6 +254,8 @@ export function mapStorefrontOrders(rowsIn: StorefrontOrderRow[]): MappedOrders 
           orderNumber, status: 'cancelled', source: 'storefront',
           sourceStatus: r.cancel_reason ? `cancelled — ${r.cancel_reason}` : 'cancelled',
           ...(liveClaims.length > 0 ? { liveClaims } : {}),
+          storefrontOrderId: String(r.id),
+          ...(digestOf(r.source_digest) ? { sourceDigest: digestOf(r.source_digest) } : {}),
         };
         result.cancellations.push(c);
       }

@@ -13,6 +13,8 @@ import { useAutoRecon } from '@/app/AutoRecon';
 import { AutoReconCard } from '@/components/AutoReconCard';
 import { AutoAdoptCard } from '@/components/AutoAdoptCard';
 import { useAutoAdopt } from '@/app/AutoAdopt';
+import { useAutoImport } from '@/app/AutoImport';
+import { AutoImportStatus } from '@/components/AutoImportStatus';
 import { rows } from '@/lib/rows';
 import { fmtUSD, fmtDateTime } from '@/lib/fmt';
 import { parseOrderPaste, ParseResult } from '@/lib/parseOrderImport';
@@ -57,6 +59,8 @@ export function ImportPage() {
   // the pass the runner starts after every finished import
   const autoRecon = useAutoRecon();
   const autoAdopt = useAutoAdopt();
+  // the auto-import pass (storefront campaigns): its imports close failures too
+  const autoImport = useAutoImport();
 
   const enabled = groupBuyId != null;
   // The durable failure basin: open failures recorded by past runs (this
@@ -72,6 +76,13 @@ export function ImportPage() {
   // a finished run has just recorded/auto-resolved rows — refresh the basin
   // and drop any stale resolve confirmation from before the run
   useEffect(() => { if (job.finished) { setFailureMsg(null); reloadFailures(); } }, [job.finished]); // eslint-disable-line react-hooks/exhaustive-deps
+  // ...and so has every look of the auto-import pass
+  const lookVersion = useRef(autoImport.state.version);
+  useEffect(() => {
+    if (lookVersion.current === autoImport.state.version) return;
+    lookVersion.current = autoImport.state.version;
+    reloadFailures();
+  }, [autoImport.state.version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Assistant triage of the failure basin. The evidence (local order and
   // payments, every holder of a named hash, earlier hand resolutions) is
@@ -362,7 +373,7 @@ export function ImportPage() {
         <p className="text-sm text-muted-foreground mt-1">
           {sfMode ? (
             <>Orders for <span className="font-medium">{groupBuy?.name}</span> come only from the storefront (p2collective.app, code <span className="font-mono">{groupBuy?.storefront_code}</span>).
-            Refresh pulls the latest; re-importing the same orders is safe — they update in place, they don't duplicate.</>
+            Ops imports them on its own every 3 minutes while it is open; here you can still pull and import by hand. Re-importing the same orders is safe — they update in place, they don't duplicate.</>
           ) : (
             <>Orders for <span className="font-medium">{groupBuy?.name}</span> pull straight from the ordering app;
             the paste box below stays as a fallback. Re-importing the same orders is safe — they update in place, they don't duplicate.</>
@@ -380,6 +391,14 @@ export function ImportPage() {
       {groupBuyId != null && autoAdopt.state.groupBuyId === groupBuyId && autoAdopt.state.trigger === 'after import'
         && (autoAdopt.state.running || autoAdopt.state.summary != null || autoAdopt.state.error != null) && (
         <AutoAdoptCard state={autoAdopt.state} />
+      )}
+
+      {/* the auto-import pass: last import, and what it left for a person */}
+      {sfMode && groupBuyId != null && (
+        <Card>
+          <CardHeader className="pb-2"><CardTitle className="text-base">Automatic import</CardTitle></CardHeader>
+          <CardContent><AutoImportStatus groupBuyId={groupBuyId} /></CardContent>
+        </Card>
       )}
 
       {(failures.length > 0 || failureMsg || failuresError) && (
@@ -678,9 +697,14 @@ export function ImportPage() {
             </div>
             <Button onClick={runImport} disabled={!canImport}>
               {importing
-                ? `Importing… (${results.filter(r => r.orderNumber !== '—').length}/${job.total})`
+                ? (job.waiting ? 'Waiting…' : `Importing… (${results.filter(r => r.orderNumber !== '—').length}/${job.total})`)
                 : `Import ${parsed.orders.length} orders${cancellations.length > 0 ? ` + apply ${cancellations.length} cancellation(s)` : ''}`}
             </Button>
+            {/* a run waiting for another import of this campaign (this tab's
+                pass, another tab, another operator), or one that never started */}
+            {job.forGroupBuyId === groupBuyId && (job.waiting || job.refused) && (
+              <p className={`text-sm ${job.refused ? 'text-rose-400' : 'text-muted-foreground'}`}>{job.refused ?? job.waiting}</p>
+            )}
           </CardContent>
         </Card>
       )}
