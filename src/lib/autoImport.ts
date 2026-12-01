@@ -145,7 +145,9 @@ export function screenReason(found: ScreenRow[]): string | null {
 
 type Act = (params: Record<string, unknown>) => Promise<unknown>;
 
-/** The pass's screen: ask Ops about one row right before it would be written. */
+/** The pass's screen: ask Ops about one row right before it would be written.
+ * The query ends with a 'checked' row; without it the answer is missing and
+ * the order is held (the engine turns a throw into a hold). */
 export function screenFor(groupBuyId: number, screenAction: Act): NonNullable<ImportHooks['screen']> {
   return async (orderNumber: string, o: ParsedOrder) => {
     const found = rows<ScreenRow>(await withRetry(() => screenAction({
@@ -154,7 +156,8 @@ export function screenFor(groupBuyId: number, screenAction: Act): NonNullable<Im
       hashes: JSON.stringify(o.payments.filter(p => p.kind === 'tx_hash').map(p => p.value)),
       skus: JSON.stringify([...new Set(o.items.map(i => i.sku))]),
     })));
-    return screenReason(found);
+    if (!found.some(r => r.problem === 'checked')) throw new Error('the check came back without an answer');
+    return screenReason(found.filter(r => r.problem !== 'checked'));
   };
 }
 

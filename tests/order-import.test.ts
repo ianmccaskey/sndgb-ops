@@ -175,6 +175,22 @@ describe('one run', () => {
     expect(JSON.parse(String(fin.summary))).toMatchObject({ imported: 1, held: 2 });
   });
 
+  test('a release alone never closes a failure: only an order or cancellation that ran ok does', async () => {
+    const f = fakeEnv({ autoResolve: async () => [] });
+    await runOrderImport(14, f.env, hooks({
+      orders: [order('2026-T-001', { sourceDigest: D1 })],
+      cancellations: [],
+      releases: [
+        { orderNumber: '2026-T-003', rejected: [{ kind: 'tx_hash', value: HASH, reason: 'nope' }] },
+        { orderNumber: '2026-T-009', rejected: [{ kind: 'receipt', value: 'zelle-1', reason: 'nope' }] },
+      ],
+      // held before the run (shared hash) — its release still runs
+      held: [{ orderNumber: '2026-T-003', reason: 'shared hash' }],
+    }));
+    expect(f.calls.filter(c => c.name === 'syncRejectedClaims').map(c => c.p.order_number)).toEqual(['2026-T-003', '2026-T-009']);
+    expect(JSON.parse(String(f.calls.find(c => c.name === 'autoResolve')!.p.order_numbers))).toEqual(['2026-T-001']);
+  });
+
   test('a screen that cannot answer holds the row (fail closed)', async () => {
     const f = fakeEnv();
     const out = await runOrderImport(14, f.env, hooks({ orders: [order('2026-T-001')], cancellations: [] }, { screen: async () => { throw new Error('boom'); } }));

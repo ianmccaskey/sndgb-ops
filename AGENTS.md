@@ -286,7 +286,10 @@ where the code fails to honour one; do not propose replacing the decision.
   for, decided in the same call that would cancel it
   (`cancel_storefront_order_unless_money`: the 42001 lock as its own
   statement, then the payments on a fresh snapshot; the button keeps
-  `syncOrderStatus`). A screen that cannot answer holds the row. A row still red at run
+  `syncOrderStatus`). A screen that cannot answer holds the row (its
+  answer always ends with a `checked` row; without it there is none). Only
+  an order or cancellation that ran ok closes a failure or records a
+  digest — a release alone never does. A row still red at run
   time lands in the failure basin and the list, as from the button. The
   list is replaced by every full look and emptied once nothing is due.
   The pass runs only while some Ops tab is open (UI Bakery actions run in

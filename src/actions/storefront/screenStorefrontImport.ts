@@ -4,7 +4,9 @@ import { action } from '@uibakery/data';
  * The auto-import pass's last check on ONE storefront order, right before
  * the shared import would write it (after the run's release pre-pass): what
  * would turn its import row red, read from what Ops holds now. One row per
- * problem; none = safe to import. The pass words the problems
+ * problem, then ALWAYS a last row with problem 'checked': a response
+ * without it is no answer, and the pass holds the order (an empty or
+ * missing result never reads as safe — Codex review). The pass words the problems
  * (src/lib/autoImport.ts screenReason) and lists the order under "needs
  * you" instead of importing it.
  *
@@ -72,6 +74,9 @@ function screenStorefrontImport() {
         WHERE NOT EXISTS (SELECT 1 FROM pay WHERE pay.order_id = mine.id AND pay.hash = h.hash AND pay.status <> 'rejected')
           AND (el.order_number IS NOT NULL
                OR EXISTS (SELECT 1 FROM pay WHERE pay.order_id = mine.id AND pay.hash = h.hash AND pay.status = 'rejected'))
+        UNION ALL
+        SELECT 99, 'checked', NULL, NULL, NULL, NULL
+        FROM inp
       ) x
       ORDER BY ord, sku, hash
     `,

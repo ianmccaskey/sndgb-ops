@@ -366,6 +366,10 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
   const okSet = new Set<string>();
   const failSet = new Set<string>();
   const heldSet = new Set<string>();
+  // orders and cancellations that actually ran ok this run: only these may
+  // close a failure or record a digest — a release alone proves nothing
+  // about whether the order itself imports (Codex review)
+  const processedOk = new Set<string>();
   const needsYou: NeedsYouItem[] = [];
   let total = 0;
   let wrote = false;
@@ -430,6 +434,8 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     const cancelledRel = cancelledReleases(orders, cancellations);
     total = orders.length + cancellations.length + releases.length + cancelledRel.length;
     counts.held = prepared.held?.length ?? 0;
+    // rows the caller held before the run are held for the whole run
+    for (const h of prepared.held ?? []) heldSet.add(h.orderNumber);
     progress();
 
     // Stops the run before anything more is written: one root row says why,
@@ -534,6 +540,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
         rr = { orderNumber: o.orderNumber, ok: false, message: e instanceof Error ? e.message : 'Import failed' };
       }
       done.add(o.orderNumber);
+      if (rr.ok && !rr.held) processedOk.add(o.orderNumber);
       noteResult(rr);
       progress();
     }
@@ -576,18 +583,20 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
         rr = { orderNumber: c.orderNumber, ok: false, message: e instanceof Error ? e.message : `Failed to mark ${c.status}` };
       }
       done.add(`c:${c.orderNumber}`);
+      if (rr.ok && !rr.held) processedOk.add(c.orderNumber);
       noteResult(rr);
       progress();
     }
 
     // 6. Auto-resolve the basin for every order that ran FULLY CLEAN this run
-    // (at least one ok result, zero failed or held ones — an order can carry
+    // (its import or cancellation ran ok — a release alone is not enough —
+    // and it has zero failed or held results; an order can carry
     // both, e.g. a cancelled order whose status synced but whose verified
     // hash is still held; its open failure must survive). Set-based, one
     // call — and ANNOUNCED in the run output: an open failure the operator
     // was tracking must visibly close, not silently vanish from the card.
     await Promise.allSettled(recordPromises);
-    const clean = [...okSet].filter(n => !failSet.has(n) && !heldSet.has(n));
+    const clean = [...okSet].filter(n => processedOk.has(n) && !failSet.has(n) && !heldSet.has(n));
     if (clean.length > 0) {
       try {
         const res = await withRetry(() => fenced().autoResolve({ group_buy_id: groupBuyId, order_numbers: JSON.stringify(clean), actor: env().actor })) as { order_number: string }[] | null;

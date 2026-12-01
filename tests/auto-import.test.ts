@@ -1,7 +1,7 @@
 // The auto-import pass (src/lib/autoImport.ts): what it hands the shared
 // import, and what it leaves for a person.
 import { describe, expect, test } from 'bun:test';
-import { runAutoImport, screenReason, selectAutoImport } from '../src/lib/autoImport';
+import { runAutoImport, screenFor, screenReason, selectAutoImport } from '../src/lib/autoImport';
 import type { StorefrontOrderRow } from '../src/lib/mapStorefrontOrder';
 import type { ImportHooks, ImportOutcome } from '../src/lib/orderImport';
 
@@ -97,6 +97,25 @@ describe('screenReason', () => {
     ])!;
     expect(r).toContain('is verified on 2026-OH-009');
     expect(r).toContain('TB-500 is not a product of this campaign');
+  });
+});
+
+describe('screenFor', () => {
+  const o = selectAutoImport([row(1, { payments: [claim(H1)] })]).orders[0];
+  test('only an answer that ends with the checked row reads as safe', async () => {
+    expect(await screenFor(14, async () => [{ problem: 'checked' }])(o.orderNumber, o)).toBeNull();
+    expect(await screenFor(14, async () => [{ problem: 'unknown_sku', sku: 'TB-500' }, { problem: 'checked' }])(o.orderNumber, o)).toContain('TB-500');
+  });
+  test('an empty, missing or malformed answer is no answer: it throws, and the engine holds the order', async () => {
+    for (const res of [[], null, undefined, {}, [{ problem: 'unknown_sku', sku: 'X' }]]) {
+      await expect(screenFor(14, async () => res)(o.orderNumber, o)).rejects.toThrow('without an answer');
+    }
+  });
+  test('it sends the order hashes and SKUs', async () => {
+    let sent: Record<string, unknown> = {};
+    await screenFor(14, async p => { sent = p; return [{ problem: 'checked' }]; })(o.orderNumber, o);
+    expect(JSON.parse(String(sent.hashes))).toEqual([H1]);
+    expect(JSON.parse(String(sent.skus))).toEqual(['BPC-10']);
   });
 });
 
