@@ -7,8 +7,8 @@ import { actionError, compileAction, encodeParam, makeExec, statementCount, type
 import {
   RAIL_REFUSED, SERVER_ACTIONS, SERVER_TRIGGER, reconcileAllAt, serverImportEnv, serverLook, serverReconDeps, serverSettings,
 } from '../server/pass';
-import { handle } from '../server/index';
-import type { ImportHooks, ImportOutcome } from '../src/lib/orderImport';
+import { handle, runAction, LOCK_TIMEOUT, STATEMENT_TIMEOUT, STUCK_AFTER_MS, type ActionClient } from '../server/index';
+import { LEASE_RENEW_MS, type ImportHooks, type ImportOutcome } from '../src/lib/orderImport';
 import type { AutoReconDeps, AutoReconSummary } from '../src/lib/autoRecon';
 
 const sql = (name: string, query: string, datasourceName = 'SND GB DB', type = 'SQL'): ActionFn =>
@@ -113,6 +113,22 @@ describe('handle (the function URL)', () => {
     release();
     expect((await first).status).toBe(200);
   });
+
+  test('a look stuck past STUCK_AFTER_MS no longer blocks the next one', async () => {
+    let t = 1_000_000;
+    const clock = () => t;
+    const hung = () => new Promise<typeof report>(() => {});
+    void handle(trigger({}), hung, clock);
+    let ran = 0;
+    const quick = async () => { ran++; return report; };
+    expect(await (await handle(trigger({}), quick, clock)).json()).toMatchObject({ skipped: expect.any(String) });
+    t += STUCK_AFTER_MS;
+    expect((await handle(trigger({}), quick, clock)).status).toBe(200);
+    expect(ran).toBe(1);
+    // the stuck one still holds nothing: the next occurrence runs too
+    expect((await handle(trigger({}), quick, clock)).status).toBe(200);
+    expect(ran).toBe(2);
+  });
 });
 
 // a fake database: the action's name picks the answer
@@ -215,12 +231,64 @@ describe('serverLook', () => {
 });
 
 describe('reconcileAllAt', () => {
-  test('on the quarter hour of the scheduled time (UTC), falling back to now', () => {
+  test('the first occurrence of each quarter hour of the scheduled time (UTC), falling back to now', () => {
     const now = new Date('2026-12-01T10:07:00Z');
     expect(reconcileAllAt('2026-12-01T10:00:00Z', now)).toBe(true);
-    expect(reconcileAllAt('2026-12-01T10:45:00Z', now)).toBe(true);
+    expect(reconcileAllAt('2026-12-01T10:46:00Z', now)).toBe(true);
     expect(reconcileAllAt('2026-12-01T10:44:00Z', now)).toBe(false);
     expect(reconcileAllAt(null, now)).toBe(false);
     expect(reconcileAllAt('garbage', new Date('2026-12-01T10:30:00Z'))).toBe(true);
+  });
+
+  test('the real 2-minute cron reconciles everything four times an hour, about every 15 minutes', () => {
+    const hits: number[] = [];
+    for (let m = 0; m < 60; m += 2) {
+      const at = `2026-12-01T10:${String(m).padStart(2, '0')}:00Z`;
+      if (reconcileAllAt(at, new Date(at))) hits.push(m);
+    }
+    expect(hits).toEqual([0, 16, 30, 46]);
+  });
+});
+
+describe('runAction (one action per transaction, bounded in the database)', () => {
+  function client(fail: { stmt?: boolean; rollback?: boolean } = {}) {
+    const sent: string[] = [];
+    let released: boolean | undefined | 'no' = 'no';
+    const c: ActionClient = {
+      query: async (text: string) => {
+        sent.push(text);
+        if (fail.stmt && text === 'SELECT $1') throw Object.assign(new Error('canceling statement due to lock timeout'), { code: '55P03' });
+        if (fail.rollback && text === 'ROLLBACK') throw new Error('Connection terminated unexpectedly');
+        return { rows: text === 'SELECT $1' ? [{ ok: 1 }] : [] };
+      },
+      release: (destroy?: boolean) => { released = destroy; },
+    };
+    return { c, sent, released: () => released };
+  }
+
+  test('the statement runs between BEGIN + SET LOCAL timeouts and COMMIT, and the client goes back', async () => {
+    const k = client();
+    expect((await runAction(async () => k.c, 'SELECT $1', ['x'])).rows).toEqual([{ ok: 1 }]);
+    expect(k.sent).toEqual([
+      `BEGIN; SET LOCAL statement_timeout = '${STATEMENT_TIMEOUT}'; SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`,
+      'SELECT $1', 'COMMIT',
+    ]);
+    expect(k.released()).toBe(false);
+  });
+
+  test('a failed statement is rolled back and its error surfaces; a client that cannot roll back is destroyed', async () => {
+    const k = client({ stmt: true });
+    await expect(runAction(async () => k.c, 'SELECT $1', ['x'])).rejects.toThrow(/lock timeout/);
+    expect(k.sent.slice(-1)).toEqual(['ROLLBACK']);
+    expect(k.released()).toBe(false);
+    const d = client({ stmt: true, rollback: true });
+    await expect(runAction(async () => d.c, 'SELECT $1', ['x'])).rejects.toThrow(/lock timeout/);
+    expect(d.released()).toBe(true);
+  });
+
+  test('the database bound sits well inside the lease takeover', () => {
+    // a write goes out within LEASE_RENEW_MS of a proven renewal; the
+    // database cancels it STATEMENT_TIMEOUT later at the latest; takeover is 5 minutes
+    expect(LEASE_RENEW_MS / 1000 + parseInt(STATEMENT_TIMEOUT, 10) + 15).toBeLessThan(300);
   });
 });

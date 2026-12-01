@@ -28,8 +28,9 @@ Schedule:
 
 - **Every 2 minutes:** it looks at every storefront campaign and imports what is
   due. A campaign whose import wrote is reconciled straight after.
-- **On the quarter hour:** it also reconciles every storefront campaign, so a hash
-  the chain had not indexed at import time is verified without anyone opening Ops.
+- **Once a quarter hour** (the runs at :00, :16, :30 and :46): it also reconciles
+  every storefront campaign, so a hash the chain had not indexed at import time
+  is verified without anyone opening Ops.
 
 ## Files
 
@@ -37,7 +38,11 @@ Schedule:
   carrying `X-Neon-Trigger-Invocation-Id`, a header Neon strips from every other
   caller. Anything else gets 404/401 before the database is touched. It always
   answers 200 once it ran, so Neon does not re-deliver a failed look. The next
-  occurrence looks again.
+  occurrence looks again. Each action runs in its own transaction under
+  `SET LOCAL statement_timeout = '60s'` and `lock_timeout = '30s'`, so the
+  database cancels a stuck write long before another run may take the
+  campaign's lease over (5 minutes). Chain lookups give up after 30 s, and a
+  look stuck for 12 minutes no longer blocks the next one.
 - `server/pass.ts`: wires the passes to the actions.
 - `server/sql.ts`: compiles an action's `{{params.x}}` into `$n`, one per
   occurrence, binding values as text. It refuses anything else: another

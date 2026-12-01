@@ -323,11 +323,15 @@ where the code fails to honour one; do not propose replacing the decision.
   every 2 minutes, so orders import with no Ops tab open. It runs THE pass
   and THE import (`runAutoImport` → `runOrderImport`, same lease, actor
   `Ops server (auto-import)`), then the reconcile pass `runAutoRecon` for
-  each campaign whose import wrote (as `runQuiet` does) and, on the quarter
+  each campaign whose import wrote (as `runQuiet` does) and, once every quarter
   hour, for every storefront campaign. Its SQL is the `src/actions/**`
   files themselves, each `{{params.x}}` occurrence bound as its own text
   parameter the way UI Bakery binds it (`server/sql.ts`, which refuses any
-  other `{{ }}` form, a second statement or another datasource). It answers
+  other `{{ }}` form, a second statement or another datasource), each in
+  its own transaction under `SET LOCAL statement_timeout` 60 s /
+  `lock_timeout` 30 s, so the DATABASE cancels a write long before the
+  5-minute lease takeover (a client-side timeout alone would leave the
+  statement running). It answers
   only a POST carrying Neon's `X-Neon-Trigger-Invocation-Id` (stripped from
   every other caller), never waits for a held lease, and never writes to
   base44 (no `base44_*` settings; rail writes refused). The browser pass

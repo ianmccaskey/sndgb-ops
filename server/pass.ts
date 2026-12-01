@@ -58,7 +58,9 @@ import type { ActionFn, Exec } from './sql';
 export const SERVER_ACTOR = 'Ops server';
 /** How often the schedule fires (the Neon trigger's cron is every 2 minutes). */
 export const SERVER_TRIGGER = 'server, every 2 minutes';
-/** Every storefront campaign is reconciled on the minutes divisible by this. */
+/** The trigger's cadence in minutes (cron every 2 minutes). */
+export const SCHEDULE_EVERY_MIN = 2;
+/** Every storefront campaign is reconciled once per this many minutes. */
 export const RECONCILE_EVERY_MIN = 15;
 
 /** Every action the server runs — the build checks each one compiles. */
@@ -150,11 +152,16 @@ export function reconLine(s: AutoReconSummary): string {
   return parts.length ? `${s.pendingSeen} pending: ${parts.join(' · ')}` : `${s.pendingSeen} pending, nothing to do`;
 }
 
-/** Whether this occurrence reconciles every storefront campaign (UTC minute). */
+/**
+ * Whether this occurrence reconciles every storefront campaign: the first
+ * occurrence of each quarter hour (UTC). The schedule fires on even minutes,
+ * which :15 and :45 are not, so the quarter is matched by its first
+ * SCHEDULE_EVERY_MIN-minute slot — :00, :16, :30, :46 on the 2-minute cron.
+ */
 export function reconcileAllAt(scheduledAt: string | null, now: Date): boolean {
   const at = scheduledAt ? new Date(scheduledAt) : now;
   const t = isNaN(at.getTime()) ? now : at;
-  return t.getUTCMinutes() % RECONCILE_EVERY_MIN === 0;
+  return t.getUTCMinutes() % RECONCILE_EVERY_MIN < SCHEDULE_EVERY_MIN;
 }
 
 export type LookDeps = {
@@ -169,7 +176,7 @@ export type LookDeps = {
 /**
  * One scheduled look. Imports every storefront campaign with something due
  * (runAutoImport → runOrderImport under the campaign's lease), then
- * reconciles each campaign whose import wrote — and, on the quarter hour,
+ * reconciles each campaign whose import wrote — and, once each quarter hour,
  * every storefront campaign. Never throws: a failure is reported and the
  * next occurrence looks again.
  */
