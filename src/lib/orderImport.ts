@@ -258,8 +258,11 @@ export function holderText(h: LeaseHolder): string {
 }
 
 /** Why a storefront cancellation waits for a person: the local copy holds money. */
-export function moneyHereReason(payments: unknown, statuses: unknown): string {
-  return `cancelled on the storefront, but Ops holds ${Number(payments) || 0} payment(s) on it (${String(statuses ?? '') || 'not rejected'}) — cancelling here would take that money out of reconciliation. Settle the money, then cancel it from Import`;
+export function moneyHereReason(payments: unknown, statuses: unknown, alreadyCancelled = false): string {
+  const held = `${Number(payments) || 0} payment(s) on it (${String(statuses ?? '') || 'not rejected'})`;
+  return alreadyCancelled
+    ? `cancelled on the storefront and here, but Ops still holds ${held} — that money sits outside reconciliation. Settle it (refund, or reject or move the payment), and it clears on the next look`
+    : `cancelled on the storefront, but Ops holds ${held} — cancelling here would take that money out of reconciliation. Settle the money, then cancel it from Import`;
 }
 
 function digestOf(v: unknown): string | null {
@@ -554,8 +557,8 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
           const row = rows<{ outcome?: string; payments?: string | number; statuses?: string | null }>(
             await withRetry(() => fenced().cancelUnlessMoney({ group_buy_id: groupBuyId, order_number: c.orderNumber })))[0];
           const outcome = String(row?.outcome ?? '');
-          if (outcome === 'held') {
-            const reason = moneyHereReason(row?.payments, row?.statuses);
+          if (outcome === 'held' || outcome === 'held_cancelled') {
+            const reason = moneyHereReason(row?.payments, row?.statuses, outcome === 'held_cancelled');
             counts.held++;
             needsYou.push({ orderNumber: c.orderNumber, reason });
             rr = { orderNumber: c.orderNumber, ok: false, held: true, message: `left for you: ${reason}` };

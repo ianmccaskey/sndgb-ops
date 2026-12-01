@@ -199,20 +199,24 @@ describe('one run', () => {
   });
 
   test('the pass cancels through the guarded call; a copy holding money is held, never cancelled', async () => {
-    const f = fakeEnv({ cancelUnlessMoney: async p => (p.order_number === '2026-T-002' ? [{ outcome: 'held', payments: 1, statuses: 'verified' }] : [{ outcome: 'cancelled' }]) });
+    const f = fakeEnv({ cancelUnlessMoney: async p => (p.order_number === '2026-T-002' ? [{ outcome: 'held', payments: 1, statuses: 'verified' }]
+      : p.order_number === '2026-T-004' ? [{ outcome: 'held_cancelled', payments: 1, statuses: 'pending' }] : [{ outcome: 'cancelled' }]) });
     const out = await runOrderImport(14, f.env, hooks({
       orders: [],
       cancellations: [
         { orderNumber: '2026-T-002', status: 'cancelled', sourceStatus: 'cancelled', source: 'storefront', storefrontOrderId: '2', sourceDigest: D2 },
         { orderNumber: '2026-T-003', status: 'cancelled', sourceStatus: 'cancelled', source: 'storefront', storefrontOrderId: '3', sourceDigest: D1 },
+        { orderNumber: '2026-T-004', status: 'cancelled', sourceStatus: 'cancelled', source: 'storefront', storefrontOrderId: '4', sourceDigest: D2 },
       ],
     }, { cancelUnlessMoney: true }));
     expect(f.names()).not.toContain('syncStatus');
-    expect(out.needsYou.map(n => n.orderNumber)).toEqual(['2026-T-002']);
+    expect(out.needsYou.map(n => n.orderNumber)).toEqual(['2026-T-002', '2026-T-004']);
     expect(out.needsYou[0].reason).toContain('1 payment(s) on it (verified)');
+    // already cancelled here yet holding money: never settled as clean
+    expect(out.needsYou[1].reason).toContain('outside reconciliation');
     // only the cancelled one is settled
     expect(JSON.parse(String(f.calls.find(c => c.name === 'recordDigests')!.p.rows))).toEqual([{ id: '3', digest: D1 }]);
-    expect(out.counts).toMatchObject({ cancelled: 1, held: 1 });
+    expect(out.counts).toMatchObject({ cancelled: 1, held: 2 });
   });
 
   test('the button keeps syncOrderStatus for cancellations', async () => {

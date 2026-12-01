@@ -42,7 +42,7 @@
 -- items and payment claims; updated_at left out, timestamps as epochs so a
 -- session's TimeZone never changes it), imported_digest and import_due
 -- (the digests differ; or a live order has no copy here; or a cancelled
--- order's copy here is not cancelled).
+-- order's copy here is not cancelled or still holds money).
 --
 -- Owner-only, like the rest of Ops. The storefront never reads or writes
 -- these; the P2 Seller Portal role has no grant on them.
@@ -86,14 +86,17 @@ SELECT r.*,
               WHERE lo.group_buy_id = r.group_buy_id
                 AND lo.raw_import->>'source' = 'storefront'
                 AND lo.raw_import->>'storefront_order_id' = r.id::text))
-        -- a cancelled order whose copy here is not cancelled (a stale import
-        -- wrote it after the cancellation settled): never left live
+        -- a cancelled order whose copy here is not cancelled, or still holds
+        -- a payment that is not rejected (a stale import wrote it after the
+        -- cancellation settled): never left live, never left unseen
         OR (r.status = 'cancelled' AND EXISTS (
               SELECT 1 FROM public.orders lo
               WHERE lo.group_buy_id = r.group_buy_id
                 AND lo.raw_import->>'source' = 'storefront'
                 AND lo.raw_import->>'storefront_order_id' = r.id::text
-                AND lo.status::text <> 'cancelled'))) AS import_due
+                AND (lo.status::text <> 'cancelled'
+                     OR EXISTS (SELECT 1 FROM public.payments lp
+                                WHERE lp.order_id = lo.id AND lp.status <> 'rejected'))))) AS import_due
 FROM (
   SELECT x.*,
          md5(((to_jsonb(x) - 'updated_at' - 'placed_at' - 'cancelled_at')
@@ -289,10 +292,12 @@ $fn$;
 -- (every payment writer takes it) is its own statement, then the payments
 -- are read on a fresh snapshot, so a payment added or verified a moment
 -- earlier is always seen. Outcomes: absent (no storefront copy here),
--- unchanged (already cancelled), held (the copy holds a payment that is not
--- rejected — cancelling would take that money out of reconciliation, so a
--- person decides; nothing is written), cancelled. The Import button keeps
--- syncOrderStatus.
+-- held (the copy holds a payment that is not rejected — cancelling would
+-- take that money out of reconciliation, so a person decides; nothing is
+-- written), held_cancelled (already cancelled here, yet it holds such a
+-- payment — e.g. a stale import attached it after the cancel: that money is
+-- outside reconciliation, a person decides), unchanged (already cancelled,
+-- no money), cancelled. The Import button keeps syncOrderStatus.
 CREATE OR REPLACE FUNCTION public.cancel_storefront_order_unless_money(p_group_buy_id BIGINT, p_order_number TEXT)
 RETURNS TABLE (o_outcome TEXT, o_payments BIGINT, o_statuses TEXT)
 LANGUAGE plpgsql AS $fn$
@@ -312,15 +317,15 @@ BEGIN
   END IF;
   PERFORM pg_advisory_xact_lock(42001, v_id::int);
   SELECT o.status::text INTO v_status FROM public.orders o WHERE o.id = v_id FOR UPDATE;
-  IF v_status = 'cancelled' THEN
-    RETURN QUERY SELECT 'unchanged'::text, 0::bigint, NULL::text;
-    RETURN;
-  END IF;
   SELECT count(*), string_agg(DISTINCT p.status::text, ', ') INTO v_n, v_st
   FROM public.payments p
   WHERE p.order_id = v_id AND p.status <> 'rejected';
   IF v_n > 0 THEN
-    RETURN QUERY SELECT 'held'::text, v_n, v_st;
+    RETURN QUERY SELECT CASE WHEN v_status = 'cancelled' THEN 'held_cancelled' ELSE 'held' END, v_n, v_st;
+    RETURN;
+  END IF;
+  IF v_status = 'cancelled' THEN
+    RETURN QUERY SELECT 'unchanged'::text, 0::bigint, NULL::text;
     RETURN;
   END IF;
   UPDATE public.orders SET status = 'cancelled' WHERE id = v_id;

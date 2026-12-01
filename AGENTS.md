@@ -273,7 +273,8 @@ where the code fails to honour one; do not propose replacing the decision.
   rows DUE in `v_storefront_import_rows` (the row's md5 moved since it
   last imported clean — `storefront_import_digests`, written for rows
   whose every result was ok — or a live order has no copy here, or a
-  cancelled order's copy here is not cancelled); the rejected claims of
+  cancelled order's copy here is not cancelled or still holds money); the
+  rejected claims of
   EVERY pulled row, due or not, are released first, as on every pull. It
   holds, never
   writes, and lists under "needs you" (Campaign Setup, the Import page):
