@@ -373,7 +373,7 @@ export function ImportPage() {
         <p className="text-sm text-muted-foreground mt-1">
           {sfMode ? (
             <>Orders for <span className="font-medium">{groupBuy?.name}</span> come only from the storefront (p2collective.app, code <span className="font-mono">{groupBuy?.storefront_code}</span>).
-            Ops imports them on its own every 3 minutes while it is open; here you can still pull and import by hand. Re-importing the same orders is safe — they update in place, they don't duplicate.</>
+            Ops imports them on its own every 2 minutes, on the server, whether or not anyone has Ops open; here you can still pull and import by hand. Re-importing the same orders is safe — they update in place, they don't duplicate.</>
           ) : (
             <>Orders for <span className="font-medium">{groupBuy?.name}</span> pull straight from the ordering app;
             the paste box below stays as a fallback. Re-importing the same orders is safe — they update in place, they don't duplicate.</>

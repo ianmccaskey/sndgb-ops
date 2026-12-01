@@ -88,7 +88,7 @@ export function AutoImportStatus({ groupBuyId, notImported }: {
     <div className="space-y-1.5 text-sm">
       <div className="flex items-start justify-between gap-2 flex-wrap">
         <p className="text-xs text-muted-foreground max-w-prose">
-          Ops imports this campaign&apos;s new and changed orders on its own every 3 minutes while it is open in any tab, through the same import as the Import button. Anything it can&apos;t import safely waits for you below.
+          Ops imports this campaign&apos;s new and changed orders on its own: on the server every 2 minutes, whether or not anyone has Ops open, and from every open Ops tab, through the same import as the Import button. Hashes it imports are verified on-chain right after. Anything it can&apos;t import safely waits for you below.
         </p>
         <Button size="sm" variant="outline" className="h-7 text-xs gap-1 shrink-0" disabled={auto.state.running} onClick={() => auto.runNow(groupBuyId, 'Check now')}>
           {busyHere ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}

@@ -14,7 +14,10 @@ import { AUTO_IMPORT_EVERY_MS, runAutoImport, type AutoImportCampaign } from '@/
  * campaign with something new through the runner's quiet run — the same
  * import as the Import button, under the same per-campaign lease, so two
  * tabs or two operators never import one campaign at once. Campaign Setup
- * asks for a look when it opens and on "Check now".
+ * asks for a look when it opens and on "Check now". The server runs the
+ * same pass every 2 minutes (server/pass.ts) under the same lease, so this
+ * tab's look mostly finds nothing due; it stays for "Check now" and as the
+ * fallback if the server stops.
  *
  * One look at a time in this tab; a request that arrives during a look is
  * kept (one, the latest) and runs right after it. Every write is audited

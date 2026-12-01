@@ -31,9 +31,9 @@ import { Globe, ExternalLink } from 'lucide-react';
  * Storefront (p2collective.app) publishing for the selected campaign:
  * the storefront code that prefixes order numbers, the member-facing copy,
  * the wallets/handles members may pay on, and who sees it: nobody, the
- * tester list only (1790106300), or every member. Orders
- * placed there come into this app on their own (the auto-import pass,
- * every few minutes while Ops is open) or through Import → "Refresh from
+ * tester list only (1790106300), or every member. Orders placed there
+ * come into this app on their own (the auto-import pass: the server every
+ * 2 minutes, and every open Ops every 3) or through Import → "Refresh from
  * storefront"; nothing here touches the money views.
  */
 
@@ -291,7 +291,7 @@ export function StorefrontPage() {
           {groupBuy && <span className="ml-2 align-middle text-xs rounded border px-1.5 py-0.5 text-muted-foreground">{platformOf(groupBuy)}</span>}
         </p>
         <p className="text-sm text-muted-foreground mt-1">
-          Offers this campaign on p2collective.app: its order-number code, the wallets members pay, and publishing. The campaign comes from the header switcher; a new buy is created under Settings → New campaign. Orders come into Ops on their own every 3 minutes while Ops is open (Import still imports by hand). The P² store itself is set up in the P2 Collective Orders app.
+          Offers this campaign on p2collective.app: its order-number code, the wallets members pay, and publishing. The campaign comes from the header switcher; a new buy is created under Settings → New campaign. Orders come into Ops on their own every 2 minutes, whether or not Ops is open (Import still imports by hand). The P² store itself is set up in the P2 Collective Orders app.
           {groupBuy && groupBuy.status !== 'open' && (
             <span className="block text-amber-300 mt-0.5">Campaign status is <span className="font-mono">{groupBuy.status}</span> — members can see a published campaign, but only an <span className="font-mono">open</span> one takes orders.</span>
           )}

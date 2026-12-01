@@ -1,0 +1,243 @@
+/**
+ * The server's look: the auto-import pass of src/lib/autoImport.ts and the
+ * auto-reconcile pass of src/lib/autoRecon.ts, run by the Neon Function on a
+ * schedule (server/index.ts) instead of by an open Ops tab. Nothing here
+ * decides what to import or what to verify: it wires THE import
+ * (runOrderImport, via runAutoImport) and THE reconcile pass (runAutoRecon)
+ * to the app's own SQL actions (server/sql.ts), exactly as ImportRunner.tsx,
+ * AutoImport.tsx and AutoRecon.tsx wire them to UI Bakery in the browser.
+ *
+ * The same per-campaign import lease fences it against every Ops tab and
+ * every other invocation, so a tab's pass, the Import button and this run
+ * never import one campaign at once.
+ *
+ * Differences from the browser, all narrowing:
+ *  - it never waits for a held lease (another run of the campaign is on it;
+ *    the next look picks up what is left);
+ *  - it never talks to the ordering app (base44): its settings carry no
+ *    base44 keys, and a rail correction — which the reconcile pass pushes
+ *    upstream for base44 orders — is refused before anything is written.
+ *    A storefront campaign holds only storefront orders (1790101100), whose
+ *    rail the pass only reports, so this refuses nothing it would do;
+ *  - after a campaign's import WROTE, it reconciles that campaign at once
+ *    (as runQuiet does in the browser); every RECONCILE_EVERY_MIN minutes it
+ *    also reconciles every storefront campaign, so a hash the chain had not
+ *    indexed at import time is verified without anyone opening Ops.
+ */
+import { runOrderImport, type ImportEnv, type ImportOutcome } from '../src/lib/orderImport';
+import { runAutoImport, autoImportLine, type DueRow } from '../src/lib/autoImport';
+import { runAutoRecon, type AutoReconDeps, type AutoReconSummary } from '../src/lib/autoRecon';
+import { rows } from '../src/lib/rows';
+import importUpsertOrder from '../src/actions/orders/importUpsertOrder';
+import upsertOrderItem from '../src/actions/orders/upsertOrderItem';
+import deleteOrderItemsNotIn from '../src/actions/orders/deleteOrderItemsNotIn';
+import importPayments from '../src/actions/orders/importPayments';
+import noteStorefrontClaimConflict from '../src/actions/storefront/noteStorefrontClaimConflict';
+import syncStorefrontRejectedClaims from '../src/actions/storefront/syncStorefrontRejectedClaims';
+import releaseCancelledStorefrontClaims from '../src/actions/storefront/releaseCancelledStorefrontClaims';
+import recordStorefrontImportDigests from '../src/actions/storefront/recordStorefrontImportDigests';
+import cancelStorefrontOrderUnlessMoney from '../src/actions/storefront/cancelStorefrontOrderUnlessMoney';
+import syncOrderStatus from '../src/actions/orders/syncOrderStatus';
+import recordImportFailure from '../src/actions/orders/recordImportFailure';
+import resolveImportFailuresForOrders from '../src/actions/orders/resolveImportFailuresForOrders';
+import claimOrderImport from '../src/actions/orders/claimOrderImport';
+import renewOrderImport from '../src/actions/orders/renewOrderImport';
+import finishOrderImport from '../src/actions/orders/finishOrderImport';
+import listStorefrontImportDue from '../src/actions/storefront/listStorefrontImportDue';
+import listStorefrontOrders from '../src/actions/storefront/listStorefrontOrders';
+import screenStorefrontImport from '../src/actions/storefront/screenStorefrontImport';
+import listPendingCryptoPayments from '../src/actions/recon/listPendingCryptoPayments';
+import listRailCandidates from '../src/actions/recon/listRailCandidates';
+import logAutoReconRun from '../src/actions/recon/logAutoReconRun';
+import recordChainVerification from '../src/actions/payments/recordChainVerification';
+import repointPendingPaymentNetwork from '../src/actions/payments/repointPendingPaymentNetwork';
+import getSettings from '../src/actions/settings/getSettings';
+import type { ActionFn, Exec } from './sql';
+
+/** Who the server's audit rows name. */
+export const SERVER_ACTOR = 'Ops server';
+/** How often the schedule fires (the Neon trigger's cron is every 2 minutes). */
+export const SERVER_TRIGGER = 'server, every 2 minutes';
+/** Every storefront campaign is reconciled on the minutes divisible by this. */
+export const RECONCILE_EVERY_MIN = 15;
+
+/** Every action the server runs — the build checks each one compiles. */
+export const SERVER_ACTIONS: ActionFn[] = [
+  importUpsertOrder, upsertOrderItem, deleteOrderItemsNotIn, importPayments,
+  noteStorefrontClaimConflict, syncStorefrontRejectedClaims, releaseCancelledStorefrontClaims,
+  recordStorefrontImportDigests, cancelStorefrontOrderUnlessMoney, syncOrderStatus,
+  recordImportFailure, resolveImportFailuresForOrders, claimOrderImport, renewOrderImport,
+  finishOrderImport, listStorefrontImportDue, listStorefrontOrders, screenStorefrontImport,
+  listPendingCryptoPayments, listRailCandidates, logAutoReconRun, recordChainVerification,
+  repointPendingPaymentNetwork, getSettings,
+];
+
+/** The import's actions, as ImportRunner.tsx's envFor('auto-import') hands them over. */
+export function serverImportEnv(exec: Exec): ImportEnv {
+  const act = (fn: ActionFn) => (p: Record<string, unknown>) => exec(fn, p);
+  return {
+    actor: `${SERVER_ACTOR} (auto-import)`,
+    upsertOrder: act(importUpsertOrder),
+    upsertItem: act(upsertOrderItem),
+    pruneItems: act(deleteOrderItemsNotIn),
+    importPayments: act(importPayments),
+    noteClaimConflict: act(noteStorefrontClaimConflict),
+    syncRejectedClaims: act(syncStorefrontRejectedClaims),
+    releaseCancelled: act(releaseCancelledStorefrontClaims),
+    syncStatus: act(syncOrderStatus),
+    cancelUnlessMoney: act(cancelStorefrontOrderUnlessMoney),
+    recordFailure: act(recordImportFailure),
+    autoResolve: act(resolveImportFailuresForOrders),
+    claimLease: act(claimOrderImport),
+    renewLease: act(renewOrderImport),
+    finishRun: act(finishOrderImport),
+    recordDigests: act(recordStorefrontImportDigests),
+  };
+}
+
+/** app_settings as AppContext maps it, minus the ordering app's keys: the server never talks to base44. */
+export async function serverSettings(exec: Exec): Promise<Record<string, string>> {
+  const map: Record<string, string> = {};
+  for (const r of rows<{ key: string; value: string | null }>(await exec(getSettings, {}))) {
+    if (/^base44_/i.test(r.key)) continue;
+    map[r.key] = r.value || '';
+  }
+  return map;
+}
+
+export const RAIL_REFUSED = 'the server does not correct rails or write to the ordering app — open Ops to correct this one';
+
+/** The reconcile pass's deps, as AutoRecon.tsx builds them, with the rail writes refused. */
+export function serverReconDeps(exec: Exec, settings: Record<string, string>): AutoReconDeps {
+  const refuse = async (): Promise<never> => { throw new Error(RAIL_REFUSED); };
+  return {
+    settings,
+    actor: `${SERVER_ACTOR} (auto-reconcile)`,
+    listPending: gb => exec(listPendingCryptoPayments, { group_buy_id: gb }),
+    recordVerification: p => exec(recordChainVerification, p),
+    repoint: p => exec(repointPendingPaymentNetwork, p),
+    listRailCandidates: gb => exec(listRailCandidates, { group_buy_id: gb }),
+    rail: { updateRail: refuse, appendNote: refuse },
+    logRun: p => exec(logAutoReconRun, p),
+  };
+}
+
+export type CampaignReport = {
+  groupBuyId: number;
+  due: number;
+  import: string | null;
+  needsYou: number;
+  reconcile: string | null;
+};
+
+export type LookReport = {
+  scheduledAt: string | null;
+  startedAt: string;
+  finishedAt: string;
+  campaigns: CampaignReport[];
+  error: string | null;
+};
+
+export function reconLine(s: AutoReconSummary): string {
+  const parts: string[] = [];
+  if (s.verified) parts.push(`${s.verified} verified`);
+  if (s.repointed) parts.push(`${s.repointed} re-pointed`);
+  if (s.mismatch) parts.push(`${s.mismatch} mismatch`);
+  if (s.needsYou) parts.push(`${s.needsYou} need you`);
+  if (s.skipped) parts.push(`${s.skipped} skipped`);
+  if (s.errors) parts.push(`${s.errors} error(s)`);
+  if (s.configMissing.length) parts.push(`no key/wallet for ${s.configMissing.join(', ')}`);
+  return parts.length ? `${s.pendingSeen} pending: ${parts.join(' · ')}` : `${s.pendingSeen} pending, nothing to do`;
+}
+
+/** Whether this occurrence reconciles every storefront campaign (UTC minute). */
+export function reconcileAllAt(scheduledAt: string | null, now: Date): boolean {
+  const at = scheduledAt ? new Date(scheduledAt) : now;
+  const t = isNaN(at.getTime()) ? now : at;
+  return t.getUTCMinutes() % RECONCILE_EVERY_MIN === 0;
+}
+
+export type LookDeps = {
+  exec: Exec;
+  /** test seams */
+  now?: () => Date;
+  log?: (line: string) => void;
+  runImport?: typeof runOrderImport;
+  runRecon?: typeof runAutoRecon;
+};
+
+/**
+ * One scheduled look. Imports every storefront campaign with something due
+ * (runAutoImport → runOrderImport under the campaign's lease), then
+ * reconciles each campaign whose import wrote — and, on the quarter hour,
+ * every storefront campaign. Never throws: a failure is reported and the
+ * next occurrence looks again.
+ */
+export async function serverLook(deps: LookDeps, opts: { scheduledAt: string | null }): Promise<LookReport> {
+  const now = deps.now ?? (() => new Date());
+  const log = deps.log ?? (() => {});
+  const runImport = deps.runImport ?? runOrderImport;
+  const runRecon = deps.runRecon ?? runAutoRecon;
+  const startedAt = now().toISOString();
+  const env = serverImportEnv(deps.exec);
+  const report: LookReport = { scheduledAt: opts.scheduledAt, startedAt, finishedAt: startedAt, campaigns: [], error: null };
+  const byId = new Map<number, CampaignReport>();
+  const entry = (groupBuyId: number, due: number): CampaignReport => {
+    let c = byId.get(groupBuyId);
+    if (!c) { c = { groupBuyId, due, import: null, needsYou: 0, reconcile: null }; byId.set(groupBuyId, c); report.campaigns.push(c); }
+    return c;
+  };
+
+  let storefrontCampaigns: number[] = [];
+  const wrote = new Set<number>();
+  try {
+    const looks = await runAutoImport({
+      listDue: async () => {
+        const r = await deps.exec(listStorefrontImportDue, {});
+        storefrontCampaigns = rows<DueRow>(r).map(d => Number(d.group_buy_id)).filter(n => Number.isFinite(n));
+        return r;
+      },
+      listRows: gb => deps.exec(listStorefrontOrders, { group_buy_id: gb }),
+      screen: p => deps.exec(screenStorefrontImport, p),
+      runImport: (gb, hooks): Promise<ImportOutcome> => runImport(gb, () => env, hooks),
+    }, { trigger: SERVER_TRIGGER });
+    for (const l of looks) {
+      const c = entry(l.groupBuyId, l.due);
+      c.import = autoImportLine(l);
+      c.needsYou = l.outcome?.needsYou.length ?? 0;
+      if (l.outcome?.wrote) wrote.add(l.groupBuyId);
+      log(`[auto-import] campaign ${l.groupBuyId}: ${l.due} due — ${c.import}`);
+    }
+  } catch (e: unknown) {
+    report.error = `the look failed: ${e instanceof Error ? e.message : String(e)}`;
+    log(`[auto-import] ${report.error}`);
+  }
+
+  const reconcile = new Set<number>(wrote);
+  if (reconcileAllAt(opts.scheduledAt, now())) for (const gb of storefrontCampaigns) reconcile.add(gb);
+  if (reconcile.size > 0) {
+    let settings: Record<string, string> | null = null;
+    try {
+      settings = await serverSettings(deps.exec);
+    } catch (e: unknown) {
+      const msg = `couldn't read Settings for the reconcile pass: ${e instanceof Error ? e.message : String(e)}`;
+      report.error = report.error ? `${report.error}; ${msg}` : msg;
+      log(`[auto-reconcile] ${msg}`);
+    }
+    if (settings) {
+      const reconDeps = serverReconDeps(deps.exec, settings);
+      for (const gb of reconcile) {
+        const c = byId.get(gb) ?? entry(gb, 0);
+        try {
+          const s = await runRecon(gb, reconDeps);
+          c.reconcile = reconLine(s);
+        } catch (e: unknown) {
+          c.reconcile = `failed: ${e instanceof Error ? e.message : String(e)}`;
+        }
+        log(`[auto-reconcile] campaign ${gb}${wrote.has(gb) ? ' (after import)' : ''}: ${c.reconcile}`);
+      }
+    }
+  }
+  report.finishedAt = now().toISOString();
+  return report;
+}

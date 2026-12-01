@@ -9,3 +9,6 @@ docs/ui_bakery_prompt.md
 .snapshots/
 graphify-out/
 .serena/
+
+# Server function build output (server/build.ts)
+server/dist/

@@ -317,10 +317,26 @@ where the code fails to honour one; do not propose replacing the decision.
   digest — a release alone never does. A row still red at run
   time lands in the failure basin and the list, as from the button. The
   list is replaced by every full look and emptied once nothing is due.
-  The pass runs only while some Ops tab is open (UI Bakery actions run in
-  the browser); orders placed meanwhile import at the next open. Flag a
-  second import implementation, a run without the lease, a pass path that
-  writes a held row, or a digest recorded for a row that was not clean.
+  The pass ALSO runs on the server (Ian 2026-12-01: "lets build the server
+  side import"): Neon Function `sndgbimport` on the main branch (`server/`,
+  deploy steps in `server/README.md`), fired by a Neon schedule trigger
+  every 2 minutes, so orders import with no Ops tab open. It runs THE pass
+  and THE import (`runAutoImport` → `runOrderImport`, same lease, actor
+  `Ops server (auto-import)`), then the reconcile pass `runAutoRecon` for
+  each campaign whose import wrote (as `runQuiet` does) and, on the quarter
+  hour, for every storefront campaign. Its SQL is the `src/actions/**`
+  files themselves, each `{{params.x}}` occurrence bound as its own text
+  parameter the way UI Bakery binds it (`server/sql.ts`, which refuses any
+  other `{{ }}` form, a second statement or another datasource). It answers
+  only a POST carrying Neon's `X-Neon-Trigger-Invocation-Id` (stripped from
+  every other caller), never waits for a held lease, and never writes to
+  base44 (no `base44_*` settings; rail writes refused). The browser pass
+  stays ("Check now", and the fallback if the trigger is disabled). Flag a
+  second import implementation (server SQL or steps written apart from
+  `src/actions` / `src/lib`), a run without the lease, a pass path that
+  writes a held row, a digest recorded for a row that was not clean, a
+  server route that runs without the trigger header, or a server path that
+  talks to the ordering app.
 
 - **A paid order ships even with a pending hash** (`1790102900`). The
   money gate on every pack/ship path (Ready and Direct queues, direct-ship
@@ -757,7 +773,9 @@ AddOrderDialog does.
 
 ## Verifying changes
 
-Serena's LSP diagnostics are the only type check. SQL actions are probed on
+Serena's LSP diagnostics are the only type check for `src/`; `server/` (the
+Neon Function) has its own `server/tsconfig.json` and `bun server/build.ts`
+refuses to bundle if any action it runs does not compile. SQL actions are probed on
 `snd-gb-ops` main inside a transaction that always rolls back (`BEGIN … ROLLBACK`,
 or a `DO` block that raises); never leave probe rows behind. Every push needs a
 clean Codex adversarial review at HEAD (`.git/codex-review-ok` holds the sha).

@@ -1,10 +1,12 @@
 /**
  * The auto-import pass: a storefront (p2collective.app) campaign's orders
  * come into Ops without anyone pressing Import, so members' Paid status and
- * progress bars move on their own. Run by AutoImportProvider when Ops opens
- * and every few minutes while any tab is open; it imports through THE
- * import (src/lib/orderImport.ts, the same code as the button, under the
- * same per-campaign lease) and decides only WHAT to hand it.
+ * progress bars move on their own. Run by the server every 2 minutes (the
+ * Neon Function in server/, whether or not anyone has Ops open) and by
+ * AutoImportProvider when Ops opens and every few minutes while any tab is
+ * open; it imports through THE import (src/lib/orderImport.ts, the same
+ * code as the button, under the same per-campaign lease) and decides only
+ * WHAT to hand it.
  *
  * What it imports: rows the storefront changed since they last imported
  * clean, live orders with no copy here, and cancellations that have not
