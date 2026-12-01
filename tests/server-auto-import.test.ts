@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import { actionError, compileAction, encodeParam, makeExec, statementCount, type ActionFn } from '../server/sql';
 import {
-  RAIL_REFUSED, SERVER_ACTIONS, SERVER_TRIGGER, newFullReconState, reconcileAllAt, serverImportEnv, serverLook, serverReconDeps, serverSettings,
+  RAIL_REFUSED, SERVER_ACTIONS, SERVER_TRIGGER, newFullReconState, reconFailed, reconcileAllAt, serverImportEnv, serverLook, serverReconDeps, serverSettings,
   type FullReconState,
 } from '../server/pass';
 import { handle, runAction, LOCK_TIMEOUT, STATEMENT_TIMEOUT, STUCK_AFTER_MS, type ActionClient } from '../server/index';
@@ -227,13 +227,13 @@ describe('serverLook', () => {
     };
     const t = (s: string) => new Date(s).getTime();
     // owed (a skipped or failed quarter run): the next look makes it up
-    const owed: FullReconState = { lastAt: t('2026-12-01T10:00:00Z'), owed: true, since: 0 };
+    const owed: FullReconState = { lastAt: t('2026-12-01T10:00:00Z'), owed: true, since: 0, retry: new Map() };
     expect(await run(owed, '2026-12-01T10:18:00Z')).toEqual([9, 14, 15]);
     expect(owed).toMatchObject({ owed: false, lastAt: t('2026-12-01T10:18:00Z') });
     // done 4 minutes ago and nothing owed: off the slot, nothing
     expect(await run(owed, '2026-12-01T10:22:00Z')).toEqual([]);
     // none done for 15 minutes (this isolate): overdue
-    const stale: FullReconState = { lastAt: t('2026-12-01T10:03:00Z'), owed: false, since: 0 };
+    const stale: FullReconState = { lastAt: t('2026-12-01T10:03:00Z'), owed: false, since: 0, retry: new Map() };
     expect(await run(stale, '2026-12-01T10:18:00Z')).toEqual([9, 14, 15]);
     // a fresh isolate counts from its start
     const fresh = newFullReconState(t('2026-12-01T10:10:00Z'));
@@ -242,11 +242,55 @@ describe('serverLook', () => {
   });
 
   test('a quarter run that cannot read the campaign list leaves the reconcile owed', async () => {
-    const state: FullReconState = { lastAt: null, owed: false, since: Date.now() };
+    const state: FullReconState = { lastAt: null, owed: false, since: Date.now(), retry: new Map() };
     const { exec } = fakeExec({ listStorefrontImportDue: () => { throw new Error('read ECONNRESET'); } });
     await serverLook({ exec, fullRecon: state, runImport: async () => outcome(false), runRecon: async gb => summary(gb) },
       { scheduledAt: '2026-12-01T10:30:00Z' });
     expect(state.owed).toBe(true);
+  });
+
+  test('a campaign whose reconcile failed is retried at the next looks, at most RECONCILE_RETRIES in a row', async () => {
+    const state = newFullReconState(Date.now());
+    const withError = (gb: number): AutoReconSummary => ({ ...summary(gb), errors: 1, items: [{ kind: 'error', orderNumber: 'x', orderId: 1, message: 'ETH lookup failed this run — 503' }] });
+    // campaign 14 wrote; its reconcile throws, campaign 15's returns a lookup error
+    const look = async (at: string, recon: (gb: number) => AutoReconSummary) => {
+      const seen: number[] = [];
+      await serverLook({
+        exec: fakeExec(answers).exec, fullRecon: state, now: () => new Date(at),
+        runImport: async gb => outcome(gb === 14 || gb === 15),
+        runRecon: async gb => { seen.push(gb); return recon(gb); },
+      }, { scheduledAt: at });
+      return seen.sort((a, b) => a - b);
+    };
+    const failing = (gb: number) => { if (gb === 14) throw new Error('listPendingCryptoPayments: network error'); return withError(gb); };
+    expect(await look('2026-12-01T10:02:00Z', failing)).toEqual([14, 15]);
+    expect([...state.retry.entries()].sort()).toEqual([[14, 1], [15, 1]]);
+    // the next looks retry them (the import wrote nothing new)
+    const quiet = async (at: string, recon: (gb: number) => AutoReconSummary) => {
+      const seen: number[] = [];
+      await serverLook({
+        exec: fakeExec(answers).exec, fullRecon: state, now: () => new Date(at),
+        runImport: async () => outcome(false),
+        runRecon: async gb => { seen.push(gb); return recon(gb); },
+      }, { scheduledAt: at });
+      return seen.sort((a, b) => a - b);
+    };
+    // 15 recovers; 14 keeps failing
+    const mixed = (gb: number) => (gb === 14 ? failing(gb) : summary(gb));
+    expect(await quiet('2026-12-01T10:04:00Z', mixed)).toEqual([14, 15]);
+    expect([...state.retry.entries()]).toEqual([[14, 2]]);
+    expect(await quiet('2026-12-01T10:06:00Z', mixed)).toEqual([14]);
+    expect(await quiet('2026-12-01T10:08:00Z', mixed)).toEqual([14]);
+    // three retries spent: left to the next every-campaign pass
+    expect(state.retry.size).toBe(0);
+    expect(await quiet('2026-12-01T10:10:00Z', mixed)).toEqual([]);
+  });
+
+  test("the server's own refused rail write is not a failure to retry", () => {
+    const s: AutoReconSummary = { ...summary(1), errors: 1, items: [{ kind: 'error', orderNumber: 'x', orderId: 1, message: `rail correction failed — ${RAIL_REFUSED}` }] };
+    expect(reconFailed(s)).toBe(false);
+    expect(reconFailed(null)).toBe(true);
+    expect(reconFailed(summary(1))).toBe(false);
   });
 
   test('a look that cannot read the storefront reports it and reconciles nothing', async () => {

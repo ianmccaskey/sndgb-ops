@@ -169,13 +169,31 @@ export function reconcileAllAt(scheduledAt: string | null, now: Date): boolean {
  * that was skipped (the previous look still running) or failed (the
  * campaign list or Settings could not be read) is OWED and made up by the
  * next look, and a look that finds none done for RECONCILE_EVERY_MIN
- * minutes does one. Lost when Neon evicts the isolate; the quarter-hour
- * slots alone still bring it back within 15 minutes.
+ * minutes does one. A campaign whose own reconcile failed (it threw, or a
+ * lookup errored this run) is tried again at each of the next
+ * RECONCILE_RETRIES looks, then left to the next every-campaign pass, so a
+ * provider outage costs a few extra lookups, not one every 2 minutes. Lost
+ * when Neon evicts the isolate; the quarter-hour slots alone still bring it
+ * all back within 15 minutes.
  */
-export type FullReconState = { lastAt: number | null; owed: boolean; since: number };
+export type FullReconState = {
+  lastAt: number | null;
+  owed: boolean;
+  since: number;
+  /** campaign → consecutive failed reconciles still to be retried */
+  retry: Map<number, number>;
+};
+
+export const RECONCILE_RETRIES = 3;
 
 export function newFullReconState(since: number): FullReconState {
-  return { lastAt: null, owed: false, since };
+  return { lastAt: null, owed: false, since, retry: new Map() };
+}
+
+/** Whether a campaign's reconcile failed this run: it threw, or a lookup or write errored (the server's refused rail writes aside). */
+export function reconFailed(s: AutoReconSummary | null): boolean {
+  if (!s) return true;
+  return s.items.some(i => i.kind === 'error' && !i.message.includes(RAIL_REFUSED));
 }
 
 /** Whether this look reconciles every storefront campaign. */
@@ -246,8 +264,18 @@ export async function serverLook(deps: LookDeps, opts: { scheduledAt: string | n
     log(`[auto-import] ${report.error}`);
   }
 
+  const retry = deps.fullRecon?.retry;
+  // a failed campaign is tried again at the next looks, up to RECONCILE_RETRIES
+  // in a row; after that the next every-campaign pass picks it up
+  const noteRecon = (gb: number, failed: boolean) => {
+    if (!retry) return;
+    const n = (retry.get(gb) ?? 0) + 1;
+    if (failed && n <= RECONCILE_RETRIES) retry.set(gb, n);
+    else retry.delete(gb);
+  };
   const reconcile = new Set<number>(wrote);
   if (full) for (const gb of storefrontCampaigns) reconcile.add(gb);
+  if (retry) for (const gb of retry.keys()) reconcile.add(gb);
   let settings: Record<string, string> | null = null;
   if (reconcile.size > 0) {
     try {
@@ -256,26 +284,31 @@ export async function serverLook(deps: LookDeps, opts: { scheduledAt: string | n
       const msg = `couldn't read Settings for the reconcile pass: ${e instanceof Error ? e.message : String(e)}`;
       report.error = report.error ? `${report.error}; ${msg}` : msg;
       log(`[auto-reconcile] ${msg}`);
+      for (const gb of reconcile) noteRecon(gb, true);
     }
     if (settings) {
       const reconDeps = serverReconDeps(deps.exec, settings);
       for (const gb of reconcile) {
         const c = byId.get(gb) ?? entry(gb, 0);
+        let s: AutoReconSummary | null = null;
         try {
-          const s = await runRecon(gb, reconDeps);
+          s = await runRecon(gb, reconDeps);
           c.reconcile = reconLine(s);
         } catch (e: unknown) {
           c.reconcile = `failed: ${e instanceof Error ? e.message : String(e)}`;
         }
-        log(`[auto-reconcile] campaign ${gb}${wrote.has(gb) ? ' (after import)' : ''}: ${c.reconcile}`);
+        const failed = reconFailed(s);
+        noteRecon(gb, failed);
+        const again = retry?.has(gb) ? ` — tried again at the next look (${retry.get(gb)}/${RECONCILE_RETRIES})` : '';
+        log(`[auto-reconcile] campaign ${gb}${wrote.has(gb) ? ' (after import)' : ''}: ${c.reconcile}${failed ? again : ''}`);
       }
     }
   }
   if (full && deps.fullRecon) {
     // done once every storefront campaign was handed to the pass: the list
     // was read, and Settings too whenever there was a campaign to reconcile
-    // (a campaign whose own pass failed is in the report and goes again at
-    // the next full one). Otherwise it is owed to the next look.
+    // (a campaign whose own pass failed is retried through `retry`).
+    // Otherwise it is owed to the next look.
     const done = listed && (storefrontCampaigns.length === 0 || settings != null);
     if (done) { deps.fullRecon.lastAt = now().getTime(); deps.fullRecon.owed = false; }
     else deps.fullRecon.owed = true;

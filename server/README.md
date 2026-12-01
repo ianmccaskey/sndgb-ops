@@ -33,7 +33,9 @@ Schedule:
   is verified without anyone opening Ops. If one of those runs is skipped
   (the previous look is still going) or fails before it reads the campaign
   list, the next look makes it up; so does any look that finds none done for
-  15 minutes.
+  15 minutes. A campaign whose own reconcile failed (a lookup or the database
+  errored) is tried again at each of the next three looks, then left to the
+  next quarter-hour pass, so a provider outage costs a few extra lookups.
 
 ## Files
 
@@ -56,7 +58,7 @@ Schedule:
 
 ## Deploy (from the repo root, PowerShell)
 
-The Neon CLI needs a one-time browser sign-in (`neon auth`).
+The Neon CLI needs a one-time browser sign-in (`neon login`).
 
 ```powershell
 bun install --cwd server
@@ -67,7 +69,7 @@ bun server/build.ts
 ```
 
 ```powershell
-npx -y neon@latest auth
+npx -y neon@latest login
 ```
 
 ```powershell
