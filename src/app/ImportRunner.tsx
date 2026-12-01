@@ -9,6 +9,7 @@ import noteStorefrontClaimConflict from '@/actions/storefront/noteStorefrontClai
 import syncStorefrontRejectedClaims from '@/actions/storefront/syncStorefrontRejectedClaims';
 import releaseCancelledStorefrontClaims from '@/actions/storefront/releaseCancelledStorefrontClaims';
 import recordStorefrontImportDigests from '@/actions/storefront/recordStorefrontImportDigests';
+import cancelStorefrontOrderUnlessMoney from '@/actions/storefront/cancelStorefrontOrderUnlessMoney';
 import syncOrderStatus from '@/actions/orders/syncOrderStatus';
 import recordImportFailure from '@/actions/orders/recordImportFailure';
 import resolveImportFailuresForOrders from '@/actions/orders/resolveImportFailuresForOrders';
@@ -100,6 +101,7 @@ export function ImportRunnerProvider({ children }: { children: React.ReactNode }
   const [doRenewLease] = useMutateAction(renewOrderImport);
   const [doFinishRun] = useMutateAction(finishOrderImport);
   const [doRecordDigests] = useMutateAction(recordStorefrontImportDigests);
+  const [doCancelUnlessMoney] = useMutateAction(cancelStorefrontOrderUnlessMoney);
   // the auto-reconcile pass follows every finished run (new hashes just
   // imported pending; stale claims released) — app-level, one at a time
   const autoRecon = useAutoRecon();
@@ -116,8 +118,8 @@ export function ImportRunnerProvider({ children }: { children: React.ReactNode }
   // The long-running loop must read the CURRENT user and mutate functions
   // at execution time — a first-render closure would freeze 'Admin'
   // (useUser resolves late) into audit rows.
-  const envRef = useRef({ userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, autoRecon, autoAdopt });
-  envRef.current = { userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, autoRecon, autoAdopt };
+  const envRef = useRef({ userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, doCancelUnlessMoney, autoRecon, autoAdopt });
+  envRef.current = { userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, doCancelUnlessMoney, autoRecon, autoAdopt };
 
   /** the import's actions, read at every call; `label` marks the pass's audit rows */
   const envFor = useCallback((label?: string) => (): ImportEnv => {
@@ -132,6 +134,7 @@ export function ImportRunnerProvider({ children }: { children: React.ReactNode }
       syncRejectedClaims: p => e.doRejectedClaims(p),
       releaseCancelled: p => e.doReleaseCancelled(p),
       syncStatus: p => e.doSyncStatus(p),
+      cancelUnlessMoney: p => e.doCancelUnlessMoney(p),
       recordFailure: p => e.doRecordFailure(p),
       autoResolve: p => e.doAutoResolve(p),
       claimLease: p => e.doClaimLease(p),

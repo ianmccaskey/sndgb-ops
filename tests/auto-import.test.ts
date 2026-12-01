@@ -94,7 +94,6 @@ describe('screenReason', () => {
     ])!;
     expect(r).toContain('is verified on 2026-OH-009');
     expect(r).toContain('TB-500 is not a product of this campaign');
-    expect(screenReason([{ problem: 'money_here', payments: 1, statuses: 'verified' }])).toContain('take that money out of reconciliation');
   });
 });
 
@@ -112,7 +111,7 @@ describe('runAutoImport', () => {
         ran.push(gb);
         const prepared = await hooks.prepare();
         expect(prepared.orders).toHaveLength(1);
-        expect(hooks).toMatchObject({ checked: true, audit: true, trigger: 'every 3 minutes' });
+        expect(hooks).toMatchObject({ checked: true, audit: true, cancelUnlessMoney: true, trigger: 'every 3 minutes' });
         return outcome;
       },
     }, { trigger: 'every 3 minutes' });

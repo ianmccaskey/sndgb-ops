@@ -42,6 +42,7 @@ function fakeEnv(over: Partial<Record<keyof ImportEnv, (p: Record<string, unknow
     syncRejectedClaims: act('syncRejectedClaims', async () => [{ id: 9 }]),
     releaseCancelled: act('releaseCancelled', async () => []),
     syncStatus: act('syncStatus', async () => [{ id: 7 }]),
+    cancelUnlessMoney: act('cancelUnlessMoney', async () => [{ outcome: 'cancelled', payments: 0, statuses: null }]),
     recordFailure: act('recordFailure', async () => []),
     autoResolve: act('autoResolve', async () => []),
   };
@@ -163,7 +164,7 @@ describe('one run', () => {
       orders: [order('2026-T-001', { sourceDigest: D1 }), order('2026-T-002', { sourceDigest: D2 })],
       cancellations: [],
       held: [{ orderNumber: '2026-T-003', reason: 'claims on several rails' }],
-    }, { screen: async (_k, n) => (n === '2026-T-001' ? 'tx is pending on 2026-T-007 here' : null) }));
+    }, { screen: async n => (n === '2026-T-001' ? 'tx is pending on 2026-T-007 here' : null) }));
     expect(f.calls.filter(c => c.name === 'upsertOrder').map(c => c.p.order_number)).toEqual(['2026-T-002']);
     expect(f.names()).not.toContain('recordFailure');
     const dig = JSON.parse(String(f.calls.find(c => c.name === 'recordDigests')!.p.rows));
@@ -181,14 +182,45 @@ describe('one run', () => {
     expect(out.needsYou[0].reason).toContain("couldn't check it");
   });
 
-  test('a held cancellation is not applied', async () => {
+  test('the pass cancels through the guarded call; a copy holding money is held, never cancelled', async () => {
+    const f = fakeEnv({ cancelUnlessMoney: async p => (p.order_number === '2026-T-002' ? [{ outcome: 'held', payments: 1, statuses: 'verified' }] : [{ outcome: 'cancelled' }]) });
+    const out = await runOrderImport(14, f.env, hooks({
+      orders: [],
+      cancellations: [
+        { orderNumber: '2026-T-002', status: 'cancelled', sourceStatus: 'cancelled', source: 'storefront', storefrontOrderId: '2', sourceDigest: D2 },
+        { orderNumber: '2026-T-003', status: 'cancelled', sourceStatus: 'cancelled', source: 'storefront', storefrontOrderId: '3', sourceDigest: D1 },
+      ],
+    }, { cancelUnlessMoney: true }));
+    expect(f.names()).not.toContain('syncStatus');
+    expect(out.needsYou.map(n => n.orderNumber)).toEqual(['2026-T-002']);
+    expect(out.needsYou[0].reason).toContain('1 payment(s) on it (verified)');
+    // only the cancelled one is settled
+    expect(JSON.parse(String(f.calls.find(c => c.name === 'recordDigests')!.p.rows))).toEqual([{ id: '3', digest: D1 }]);
+    expect(out.counts).toMatchObject({ cancelled: 1, held: 1 });
+  });
+
+  test('the button keeps syncOrderStatus for cancellations', async () => {
     const f = fakeEnv();
     await runOrderImport(14, f.env, hooks({
       orders: [],
       cancellations: [{ orderNumber: '2026-T-002', status: 'cancelled', sourceStatus: 'cancelled', source: 'storefront', storefrontOrderId: '2', sourceDigest: D2 }],
-    }, { screen: async k => (k === 'cancellation' ? 'Ops holds 1 payment(s) on it (verified)' : null) }));
-    expect(f.names()).not.toContain('syncStatus');
-    expect(f.names()).not.toContain('recordDigests');
+    }, { checked: false, audit: false }));
+    expect(f.names()).toContain('syncStatus');
+    expect(f.names()).not.toContain('cancelUnlessMoney');
+  });
+
+  test('a renewal that answers late proves nothing: it is renewed again before the write', async () => {
+    let clock = 0;
+    let renewals = 0;
+    const f = fakeEnv({
+      // the first renewal's answer arrives 6 minutes after it was sent
+      renewLease: async () => { renewals++; if (renewals === 1) clock += 6 * 60_000; return renewals === 1 ? [{ group_buy_id: 14 }] : []; },
+      upsertOrder: async () => { clock += 40_000; return [{ id: 1 }]; },
+    });
+    await runOrderImport(14, f.env, hooks({ orders: [order('2026-T-001')], cancellations: [] }, { now: () => clock }));
+    // the item write waited for a second renewal, which found the lease taken over
+    expect(renewals).toBe(2);
+    expect(f.names()).not.toContain('upsertItem');
   });
 
   test('a row the import turns red is in the failure basin and "needs you", with no digest', async () => {

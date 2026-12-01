@@ -21,8 +21,9 @@
  *  - and, read from Ops right before the row would be written (the
  *    screen): a number Ops holds in another campaign or from another
  *    source, a SKU the campaign does not sell, a claimed hash live on
- *    another order here or rejected on this one, and a cancellation of an
- *    order Ops holds money for.
+ *    another order here or rejected on this one;
+ *  - a cancellation of an order Ops holds money for (decided in the same
+ *    database call that would cancel it, under the order's lock).
  * A row the import still turns red is listed too (and kept in the failure
  * basin, as from the button). A held or red row records no digest, so the
  * next look tries it again; the list on Campaign Setup is replaced by every
@@ -117,8 +118,6 @@ export type ScreenRow = {
   hash?: string | null;
   holder?: string | null;
   holder_status?: string | null;
-  payments?: string | number | null;
-  statuses?: string | null;
 };
 
 /** The screen's findings as one sentence; null when the row is safe to write. */
@@ -133,8 +132,6 @@ export function screenReason(found: ScreenRow[]): string | null {
         return `tx ${shortHash(r.hash)} is ${r.holder_status} on ${r.holder} here and Ops holds a hash on ONE order, so this order would import short. If it is ${r.holder}'s payment, have the member correct this claim; if it is this order's, reject it on ${r.holder}`;
       case 'hash_rejected_here':
         return `tx ${shortHash(r.hash)} was rejected on this order here, but the member's claim of it is still live on the storefront. If the rejection was right, have the member correct or withdraw the claim; if it was a mistake, use Undo rejection under that payment`;
-      case 'money_here':
-        return `cancelled on the storefront, but Ops holds ${r.payments} payment(s) on it (${r.statuses}) — cancelling here would take that money out of reconciliation. Settle the money, then cancel it from Import`;
       default:
         return `Ops found a problem it does not know (${r.problem})`;
     }
@@ -146,13 +143,12 @@ type Act = (params: Record<string, unknown>) => Promise<unknown>;
 
 /** The pass's screen: ask Ops about one row right before it would be written. */
 export function screenFor(groupBuyId: number, screenAction: Act): NonNullable<ImportHooks['screen']> {
-  return async (kind, orderNumber, o: ParsedOrder | null) => {
+  return async (orderNumber: string, o: ParsedOrder) => {
     const found = rows<ScreenRow>(await withRetry(() => screenAction({
       group_buy_id: groupBuyId,
       order_number: orderNumber,
-      kind,
-      hashes: JSON.stringify(o ? o.payments.filter(p => p.kind === 'tx_hash').map(p => p.value) : []),
-      skus: JSON.stringify(o ? [...new Set(o.items.map(i => i.sku))] : []),
+      hashes: JSON.stringify(o.payments.filter(p => p.kind === 'tx_hash').map(p => p.value)),
+      skus: JSON.stringify([...new Set(o.items.map(i => i.sku))]),
     })));
     return screenReason(found);
   };
@@ -199,6 +195,7 @@ export async function runAutoImport(deps: AutoImportDeps, opts: { trigger: strin
       trigger: opts.trigger,
       checked: true,
       audit: true,
+      cancelUnlessMoney: true,
       prepare: async () => {
         const sel = selectAutoImport(rows<StorefrontOrderRow>(await withRetry(() => deps.listRows(groupBuyId))));
         return { orders: sel.orders, cancellations: sel.cancellations, releases: sel.releases, held: sel.held };

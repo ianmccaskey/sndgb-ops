@@ -20,8 +20,10 @@
  *  4. releases a cancelled storefront order's PENDING copy of a hash a live
  *     order in this run claims;
  *  5. imports each order (header, items, prune, payments, conflict notes),
- *     then applies each cancellation; before each one the lease is renewed
- *     (every 30 s) and the pass's screen() may hold it back for a person;
+ *     then applies each cancellation; the pass's screen() may hold an
+ *     order back for a person, and its cancellations go through one call
+ *     that cancels only an order holding no money. EVERY write is fenced by
+ *     the lease (see fenced());
  *  6. closes open import failures of every order that ran fully clean,
  *     records the source digest of every storefront row that ran clean,
  *     and gives the lease back with what the run did.
@@ -182,6 +184,8 @@ export type ImportEnv = {
   syncRejectedClaims: Act;
   releaseCancelled: Act;
   syncStatus: Act;
+  /** the pass: cancel a storefront order only while it holds no money (cancelStorefrontOrderUnlessMoney) */
+  cancelUnlessMoney: Act;
   recordFailure: Act;
   autoResolve: Act;
   claimLease: Act;
@@ -201,7 +205,13 @@ export type ImportHooks = {
    * the pass's last look at one row right before it would be written (after
    * the release pre-pass): a sentence = leave it for a person, null = import
    */
-  screen?: (kind: 'order' | 'cancellation', orderNumber: string, order: ParsedOrder | null) => Promise<string | null>;
+  screen?: (orderNumber: string, order: ParsedOrder) => Promise<string | null>;
+  /**
+   * the pass: a storefront cancellation goes through one database call that
+   * cancels the local copy only while it holds no payment that is not
+   * rejected (under the order's 42001 lock), else holds it for a person
+   */
+  cancelUnlessMoney?: boolean;
   /** every time the result list grows */
   onProgress?: (results: ImportRowResult[], total: number) => void;
   /** while another run holds the lease and this one waits for it */
@@ -247,6 +257,11 @@ export function holderText(h: LeaseHolder): string {
   return `${h.trigger} by ${h.holder}${at}`;
 }
 
+/** Why a storefront cancellation waits for a person: the local copy holds money. */
+export function moneyHereReason(payments: unknown, statuses: unknown): string {
+  return `cancelled on the storefront, but Ops holds ${Number(payments) || 0} payment(s) on it (${String(statuses ?? '') || 'not rejected'}) — cancelling here would take that money out of reconciliation. Settle the money, then cancel it from Import`;
+}
+
 function digestOf(v: unknown): string | null {
   const s = typeof v === 'string' ? v : '';
   return /^[0-9a-f]{32}$/.test(s) ? s : null;
@@ -288,13 +303,23 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
   }
   let leaseLost = false;
   const ensureLease = async (): Promise<boolean> => {
-    if (leaseLost) return false;
-    if (now() - renewedAt < LEASE_RENEW_MS) return true;
-    const sentAt = now();
-    try {
-      const res = rows(await withRetry(() => env().renewLease({ group_buy_id: groupBuyId, token })));
-      if (res.length > 0) { renewedAt = sentAt; return true; }
-    } catch { /* a renewal that cannot be proven is a lost lease: stop writing */ }
+    // A renewal proves the lease as of when it was SENT. One that answered
+    // late (a slow or frozen connection) proves nothing about now: its age
+    // is checked again before any write goes, and after three renewals too
+    // slow to prove anything the run gives up (Codex review).
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (leaseLost) return false;
+      if (now() - renewedAt < LEASE_RENEW_MS) return true;
+      const sentAt = now();
+      let ok = false;
+      try {
+        ok = rows(await withRetry(() => env().renewLease({ group_buy_id: groupBuyId, token }))).length > 0;
+      } catch { /* a renewal that cannot be proven is a lost lease: stop writing */ }
+      // another write of this run may have found the lease lost meanwhile
+      if (leaseLost) return false;
+      if (!ok) break;
+      renewedAt = Math.max(renewedAt, sentAt);
+    }
     leaseLost = true;
     return false;
   };
@@ -321,6 +346,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
       syncRejectedClaims: guard(e.syncRejectedClaims),
       releaseCancelled: guard(e.releaseCancelled),
       syncStatus: guard(e.syncStatus),
+      cancelUnlessMoney: guard(e.cancelUnlessMoney),
       // the failure basin too: a stalled recorder retry must never reopen a
       // failure the run that took over has since closed (Codex review)
       recordFailure: guard(e.recordFailure),
@@ -478,12 +504,12 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     }
 
     // 5. the orders, then the cancellations. The pass's screen looks at
-    // each one right before it would be written; a screen that cannot
+    // each order right before it would be written; a screen that cannot
     // answer holds the row too (fail closed — the next look tries again).
-    const screened = async (kind: 'order' | 'cancellation', orderNumber: string, o: ParsedOrder | null): Promise<string | null> => {
+    const screened = async (o: ParsedOrder): Promise<string | null> => {
       if (!hooks.screen) return null;
       try {
-        return await hooks.screen(kind, orderNumber, o);
+        return await hooks.screen(o.orderNumber, o);
       } catch (e: unknown) {
         return `couldn't check it before importing (${e instanceof Error ? e.message : 'the request failed'}) — it is tried again on the next look`;
       }
@@ -493,7 +519,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
       if (!(await ensureLease())) { lostLease(); return await finish(null); }
       let rr: ImportRowResult;
       try {
-        const reason = await screened('order', o.orderNumber, o);
+        const reason = await screened(o);
         if (reason) {
           counts.held++;
           needsYou.push({ orderNumber: o.orderNumber, reason });
@@ -515,11 +541,25 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
       if (!(await ensureLease())) { lostLease(); return await finish(null); }
       let rr: ImportRowResult;
       try {
-        const reason = await screened('cancellation', c.orderNumber, null);
-        if (reason) {
-          counts.held++;
-          needsYou.push({ orderNumber: c.orderNumber, reason });
-          rr = { orderNumber: c.orderNumber, ok: false, held: true, message: `left for you: ${reason}` };
+        if (hooks.cancelUnlessMoney && c.source === 'storefront') {
+          // the check and the cancel in ONE call, under the order's lock: a
+          // payment landing a moment earlier is always seen (Codex review)
+          const row = rows<{ outcome?: string; payments?: string | number; statuses?: string | null }>(
+            await withRetry(() => fenced().cancelUnlessMoney({ group_buy_id: groupBuyId, order_number: c.orderNumber })))[0];
+          const outcome = String(row?.outcome ?? '');
+          if (outcome === 'held') {
+            const reason = moneyHereReason(row?.payments, row?.statuses);
+            counts.held++;
+            needsYou.push({ orderNumber: c.orderNumber, reason });
+            rr = { orderNumber: c.orderNumber, ok: false, held: true, message: `left for you: ${reason}` };
+          } else if (outcome === 'cancelled') {
+            wrote = true; counts.cancelled++;
+            rr = { orderNumber: c.orderNumber, ok: true, message: `marked ${c.status} (source: ${c.sourceStatus})` };
+          } else if (outcome === 'absent' || outcome === 'unchanged') {
+            rr = { orderNumber: c.orderNumber, ok: true, message: `${c.sourceStatus} upstream — ${outcome === 'absent' ? 'not present locally' : 'already cancelled here'}, nothing to do` };
+          } else {
+            throw new Error(`The cancellation came back without an answer (${outcome || 'no row'}) — nothing is assumed; the next import tries again`);
+          }
         } else {
           const res = await withRetry(() => fenced().syncStatus({ order_number: c.orderNumber, group_buy_id: groupBuyId, status: c.status, source: c.source ?? '' })) as { id: number }[] | { id: number } | null;
           const touched = Array.isArray(res) ? res.length > 0 : !!res;

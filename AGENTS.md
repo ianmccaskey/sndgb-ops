@@ -265,8 +265,9 @@ where the code fails to honour one; do not propose replacing the decision.
   lease (`claim_order_import`, taken over 5 minutes after a dead tab's
   last renewal, given back by `finish_order_import`): two imports side by
   side duplicated a pending receipt. Every write of a run is fenced: it is
-  sent only within 30 s of a proven claim or renewal (renewing first) and
-  never after a renewal fails, so a run that stalls past the takeover
+  sent only within 30 s of when a proven claim or renewal was SENT
+  (renewing first, and checking a late-answering renewal's age again)
+  and never after a renewal fails, so a run that stalls past the takeover
   stops at its next write instead of writing beside the new holder. One run per tab as well: a click during the pass waits for it,
   the pass skips a look while anything imports. The pass imports only
   rows DUE in `v_storefront_import_rows` (the row's md5 moved since it
@@ -279,8 +280,11 @@ where the code fails to honour one; do not propose replacing the decision.
   claims on several rails, and — read by `screenStorefrontImport` right
   before the row would be written — a number Ops holds elsewhere, a SKU
   the campaign does not sell, a claimed hash live on another order or
-  rejected on this one, and a cancellation of an order Ops holds money
-  for. A screen that cannot answer holds the row. A row still red at run
+  rejected on this one — and a cancellation of an order Ops holds money
+  for, decided in the same call that would cancel it
+  (`cancel_storefront_order_unless_money`: the 42001 lock as its own
+  statement, then the payments on a fresh snapshot; the button keeps
+  `syncOrderStatus`). A screen that cannot answer holds the row. A row still red at run
   time lands in the failure basin and the list, as from the button. The
   list is replaced by every full look and emptied once nothing is due.
   The pass runs only while some Ops tab is open (UI Bakery actions run in

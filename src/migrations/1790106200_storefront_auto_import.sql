@@ -271,9 +271,55 @@ BEGIN
 END
 $fn$;
 
+-- cancel_storefront_order_unless_money(campaign, order number): the
+-- auto-import pass's cancellation of a storefront order the storefront
+-- cancelled. The check and the cancel are ONE call: the order's 42001 lock
+-- (every payment writer takes it) is its own statement, then the payments
+-- are read on a fresh snapshot, so a payment added or verified a moment
+-- earlier is always seen. Outcomes: absent (no storefront copy here),
+-- unchanged (already cancelled), held (the copy holds a payment that is not
+-- rejected — cancelling would take that money out of reconciliation, so a
+-- person decides; nothing is written), cancelled. The Import button keeps
+-- syncOrderStatus.
+CREATE OR REPLACE FUNCTION public.cancel_storefront_order_unless_money(p_group_buy_id BIGINT, p_order_number TEXT)
+RETURNS TABLE (o_outcome TEXT, o_payments BIGINT, o_statuses TEXT)
+LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_id     BIGINT;
+  v_status TEXT;
+  v_n      BIGINT;
+  v_st     TEXT;
+BEGIN
+  SELECT o.id INTO v_id
+  FROM public.orders o
+  WHERE o.order_number = btrim(p_order_number) AND o.group_buy_id = p_group_buy_id
+    AND COALESCE(o.raw_import->>'source', '') = 'storefront';
+  IF v_id IS NULL THEN
+    RETURN QUERY SELECT 'absent'::text, 0::bigint, NULL::text;
+    RETURN;
+  END IF;
+  PERFORM pg_advisory_xact_lock(42001, v_id::int);
+  SELECT o.status::text INTO v_status FROM public.orders o WHERE o.id = v_id FOR UPDATE;
+  IF v_status = 'cancelled' THEN
+    RETURN QUERY SELECT 'unchanged'::text, 0::bigint, NULL::text;
+    RETURN;
+  END IF;
+  SELECT count(*), string_agg(DISTINCT p.status::text, ', ') INTO v_n, v_st
+  FROM public.payments p
+  WHERE p.order_id = v_id AND p.status <> 'rejected';
+  IF v_n > 0 THEN
+    RETURN QUERY SELECT 'held'::text, v_n, v_st;
+    RETURN;
+  END IF;
+  UPDATE public.orders SET status = 'cancelled' WHERE id = v_id;
+  RETURN QUERY SELECT 'cancelled'::text, 0::bigint, NULL::text;
+END
+$fn$;
+
 -- Owner-only, like every Ops function: no role but the owner executes these
 -- (the P2 Seller Portal role gets nothing new).
 REVOKE ALL ON FUNCTION public.claim_order_import(BIGINT, TEXT, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.finish_order_import(BIGINT, UUID, TEXT, TEXT, BOOLEAN, JSONB, BOOLEAN, JSONB, BOOLEAN) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.record_storefront_import_digests(BIGINT, JSONB) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.storefront_import_due() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.cancel_storefront_order_unless_money(BIGINT, TEXT) FROM PUBLIC;
