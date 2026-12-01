@@ -113,7 +113,9 @@ where the code fails to honour one; do not propose replacing the decision.
   members, actor)` is the ONLY writer of both flags (Campaign Setup's three
   buttons through `setStorefrontCampaignVisibility`; row lock, plain-sentence
   refusals, audited `campaign_visibility`): testers and members need an
-  active payment option, testers needs someone on the list.
+  active payment option (and a campaign in either state keeps one: the
+  1790100900 trigger and `setStorefrontPaymentOptionActive` protect
+  preview like published), testers needs someone on the list.
   `storefront.campaign_testers` is one list for every campaign, written
   only by `add_campaign_tester(email)` / `remove_campaign_tester` (audited
   by member id, never email). On p2collective.app only the member campaign

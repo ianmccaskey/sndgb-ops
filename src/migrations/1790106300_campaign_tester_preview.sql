@@ -32,9 +32,13 @@
 -- set_campaign_visibility(group buy, state, actor) is the ONLY writer of both
 -- flags (it replaces the Campaign Setup action that flipped `published`):
 --   * the settings row is read FOR UPDATE, so two clicks queue;
---   * 'testers' and 'members' need an active payment option (as publishing
---     always did; trigger 1790100900 still binds `published` for every
---     writer), and 'testers' needs someone on the tester list;
+--   * 'testers' and 'members' need an active payment option, as publishing
+--     always did, and the campaign KEEPS one while it is shown to anyone:
+--     the constraint trigger of 1790100900 now protects a campaign in
+--     tester preview exactly as a published one, for every writer (it
+--     locks the settings row first, so a retirement and a visibility
+--     change queue behind each other); 'testers' also needs someone on
+--     the tester list;
 --   * every refusal RAISEs a plain sentence; a move to the state the campaign
 --     is already in writes nothing and answers changed = false;
 --   * a change is audited (`campaign_visibility`, old → new state).
@@ -68,6 +72,34 @@ $do$;
 
 COMMENT ON COLUMN storefront.campaign_settings.tester_preview IS
   'True: shown on p2collective.app to storefront.campaign_testers only. Never true together with published. Written only by storefront.set_campaign_visibility().';
+
+-- A campaign shown to ANYONE keeps an active payment option (1790100900
+-- covered `published` only): testers would otherwise be shown a campaign
+-- they cannot pay. Same function, same lock on the settings row; the
+-- settings trigger now also fires when tester_preview is written.
+CREATE OR REPLACE FUNCTION storefront.assert_published_has_active_option() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+  gb BIGINT := COALESCE(NEW.group_buy_id, OLD.group_buy_id);
+  pub BOOLEAN;
+  pre BOOLEAN;
+BEGIN
+  SELECT cs.published, cs.tester_preview INTO pub, pre
+  FROM storefront.campaign_settings cs WHERE cs.group_buy_id = gb FOR UPDATE;
+  IF (COALESCE(pub, false) OR COALESCE(pre, false))
+     AND NOT EXISTS (SELECT 1 FROM storefront.campaign_payment_options o WHERE o.group_buy_id = gb AND o.active) THEN
+    RAISE EXCEPTION 'campaign % is % and would be left with no active payment option', gb,
+      CASE WHEN COALESCE(pub, false) THEN 'published' ELSE 'shown to testers' END
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'campaign_published_needs_active_option';
+  END IF;
+  RETURN NULL;
+END $$;
+
+DROP TRIGGER IF EXISTS published_needs_active_option ON storefront.campaign_settings;
+CREATE CONSTRAINT TRIGGER published_needs_active_option
+  AFTER INSERT OR UPDATE OF published, tester_preview ON storefront.campaign_settings
+  DEFERRABLE INITIALLY IMMEDIATE
+  FOR EACH ROW EXECUTE FUNCTION storefront.assert_published_has_active_option();
 
 CREATE TABLE IF NOT EXISTS storefront.campaign_testers (
   auth_user_id UUID PRIMARY KEY,

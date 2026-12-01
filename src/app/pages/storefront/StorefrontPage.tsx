@@ -269,7 +269,7 @@ export function StorefrontPage() {
     try {
       const res = await doSetActive({ id: o.id, group_buy_id: groupBuyId, active: String(!o.active) }) as unknown[] | null;
       const touched = Array.isArray(res) ? res.length > 0 : !!res;
-      if (!touched) setOptMsg({ ok: false, text: 'Refused: a published campaign must keep one active payment option — add the replacement first, or unpublish.' });
+      if (!touched) setOptMsg({ ok: false, text: 'Refused: a campaign that is published or shown to testers must keep one active payment option — add the replacement first, or hide the campaign.' });
       reloadOpts(); reloadWallets();
     } catch (e: unknown) {
       setOptMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed to update' });
