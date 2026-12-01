@@ -272,7 +272,8 @@ where the code fails to honour one; do not propose replacing the decision.
   the pass skips a look while anything imports. The pass imports only
   rows DUE in `v_storefront_import_rows` (the row's md5 moved since it
   last imported clean — `storefront_import_digests`, written for rows
-  whose every result was ok — or a live order has no copy here) and their
+  whose every result was ok — or a live order has no copy here, or a
+  cancelled order's copy here is not cancelled) and their
   rejected claims are released first, as on every pull. It holds, never
   writes, and lists under "needs you" (Campaign Setup, the Import page):
   a row the mapper refuses, every due claimant of a shared hash (which

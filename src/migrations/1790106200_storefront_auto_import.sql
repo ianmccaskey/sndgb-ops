@@ -32,14 +32,17 @@
 -- public.storefront_import_digests — per storefront order, the digest of
 -- the source row as last imported CLEAN (written by the shared import after
 -- a run, only for rows whose every result was ok). The pass imports only
--- rows whose digest moved, or whose live order has no copy here; a red or
+-- rows whose digest moved, whose live order has no copy here, or whose
+-- cancellation has not reached the copy here; a red or
 -- held row records nothing, so it is looked at again next time.
 --
 -- public.v_storefront_import_rows — the one read of storefront orders for
 -- import (listStorefrontOrders, the button's preview and the pass): the
 -- columns the mapper consumes, plus source_digest (md5 of the row with its
 -- items and payment claims; updated_at left out, timestamps as epochs so a
--- session's TimeZone never changes it), imported_digest and import_due.
+-- session's TimeZone never changes it), imported_digest and import_due
+-- (the digests differ; or a live order has no copy here; or a cancelled
+-- order's copy here is not cancelled).
 --
 -- Owner-only, like the rest of Ops. The storefront never reads or writes
 -- these; the P2 Seller Portal role has no grant on them.
@@ -77,11 +80,20 @@ CREATE OR REPLACE VIEW public.v_storefront_import_rows AS
 SELECT r.*,
        d.digest AS imported_digest,
        (d.digest IS DISTINCT FROM r.source_digest
+        -- a live order with no copy here
         OR (r.status <> 'cancelled' AND NOT EXISTS (
               SELECT 1 FROM public.orders lo
               WHERE lo.group_buy_id = r.group_buy_id
                 AND lo.raw_import->>'source' = 'storefront'
-                AND lo.raw_import->>'storefront_order_id' = r.id::text))) AS import_due
+                AND lo.raw_import->>'storefront_order_id' = r.id::text))
+        -- a cancelled order whose copy here is not cancelled (a stale import
+        -- wrote it after the cancellation settled): never left live
+        OR (r.status = 'cancelled' AND EXISTS (
+              SELECT 1 FROM public.orders lo
+              WHERE lo.group_buy_id = r.group_buy_id
+                AND lo.raw_import->>'source' = 'storefront'
+                AND lo.raw_import->>'storefront_order_id' = r.id::text
+                AND lo.status::text <> 'cancelled'))) AS import_due
 FROM (
   SELECT x.*,
          md5(((to_jsonb(x) - 'updated_at' - 'placed_at' - 'cancelled_at')

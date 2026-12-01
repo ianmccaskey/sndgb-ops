@@ -50,8 +50,9 @@ export type StorefrontOrderRow = {
   items: { sku: string | null; qty: string | number; direct_ship: boolean; name: string | null; unit_price_usd?: string | number | null; split_fee_usd?: string | number | null }[] | string;
   payments: { rail: string; method: string; tx_hash: string | null; receipt_ref: string | null; status: string; verified_usd: string | null; verify_error?: string | null }[] | string;
   /** v_storefront_import_rows (1790106200): the row as it stands, the row as
-   * last imported clean, and whether the two differ (or a live order has no
-   * copy here). The mapper only carries source_digest through; the
+   * last imported clean, and whether the row is due (they differ, a live
+   * order has no copy here, or a cancelled order's copy is not cancelled).
+   * The mapper only carries source_digest through; the
    * auto-import pass reads import_due. */
   source_digest?: string | null;
   imported_digest?: string | null;

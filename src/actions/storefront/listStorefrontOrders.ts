@@ -11,7 +11,8 @@ import { action } from '@uibakery/data';
  * The row comes from v_storefront_import_rows (1790106200), the one read
  * the Import button and the auto-import pass share: it adds source_digest
  * (the row as it stands), imported_digest (the row as last imported clean)
- * and import_due (the two differ, or a live order has no copy here). The
+ * and import_due (the two differ, a live order has no copy here, or a
+ * cancelled order's copy here is not cancelled). The
  * mapper ignores the three; the shared import records source_digest for the
  * rows that imported clean, and the pass imports only rows still due.
  */
