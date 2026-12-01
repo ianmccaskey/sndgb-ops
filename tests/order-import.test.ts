@@ -99,6 +99,26 @@ describe('the import lease', () => {
     expect(out.results.find(r => r.orderNumber === '2026-T-001')?.ok).toBe(false);
   });
 
+  test('a failure-recorder retry after a stall past the takeover never reaches the basin', async () => {
+    let clock = 0;
+    let takenOver = false;
+    let recorded = 0;
+    const f = fakeEnv({
+      importPayments: async () => [{ hashes_added: 0, skipped: JSON.stringify([{ hash: HASH, order_number: '2026-T-007', status: 'verified', same_order: false }]) }],
+      // the first attempt fails in transit and the tab sleeps 6 minutes before the retry
+      recordFailure: async () => { recorded++; clock += 6 * 60_000; takenOver = true; throw new Error('network error'); },
+      renewLease: async () => (takenOver ? [] : [{ group_buy_id: 14 }]),
+    });
+    await runOrderImport(14, f.env, hooks({
+      orders: [order('2026-T-001', { payments: [{ kind: 'tx_hash', value: HASH, method: 'eth' }] }), order('2026-T-002')],
+      cancellations: [],
+    }, { now: () => clock }));
+    expect(recorded).toBe(1);
+    // and the next order is never written
+    expect(f.calls.filter(c => c.name === 'upsertOrder').map(c => c.p.order_number)).toEqual(['2026-T-001']);
+    expect(f.calls.find(c => c.name === 'finishRun')!.p.checked).toBe('false');
+  });
+
   test('a lease lost mid-run stops before the next order and leaves the look unrecorded', async () => {
     let clock = 0;
     const f = fakeEnv({

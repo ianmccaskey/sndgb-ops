@@ -321,6 +321,9 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
       syncRejectedClaims: guard(e.syncRejectedClaims),
       releaseCancelled: guard(e.releaseCancelled),
       syncStatus: guard(e.syncStatus),
+      // the failure basin too: a stalled recorder retry must never reopen a
+      // failure the run that took over has since closed (Codex review)
+      recordFailure: guard(e.recordFailure),
       autoResolve: guard(e.autoResolve),
       recordDigests: guard(e.recordDigests),
     };
@@ -354,8 +357,11 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
     if (broadcast || r.orderNumber === '—') return;
     needsYou.push({ orderNumber: r.orderNumber, reason: r.message });
     recordPromises.push(
-      withRetry(() => env().recordFailure({ group_buy_id: groupBuyId, order_number: r.orderNumber, message: r.message }))
-        .catch(() => { /* advisory — the in-memory row still shows the failure */ }),
+      withRetry(() => fenced().recordFailure({ group_buy_id: groupBuyId, order_number: r.orderNumber, message: r.message }))
+        // advisory — the in-memory row still shows the failure; a write the
+        // fence refused has already marked the lease lost, so the run stops
+        // at its next write
+        .catch(() => {}),
     );
   };
 
