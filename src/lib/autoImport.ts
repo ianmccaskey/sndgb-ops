@@ -7,9 +7,11 @@
  * same per-campaign lease) and decides only WHAT to hand it.
  *
  * What it imports: rows the storefront changed since they last imported
- * clean, and live orders with no copy here (import_due, from
- * v_storefront_import_rows). Their rejected claims are released first, as
- * on every pull.
+ * clean, live orders with no copy here, and cancellations that have not
+ * reached their copy here (import_due, from v_storefront_import_rows).
+ * Before any of it, the rejected claims of EVERY pulled row are released,
+ * exactly as on a button pull — due or not: a stale copy a button import
+ * left on an unchanged row must never keep blocking another claimant.
  *
  * What it leaves for a person ("needs you"), never written:
  *  - a row the mapper refuses (no SKU, bad quantity, a hash that does not
@@ -102,9 +104,11 @@ export function selectAutoImport(rowsIn: StorefrontOrderRow[]): AutoImportSelect
   return {
     orders: mapped.orders.filter(o => due.has(o.orderNumber) && !heldNums.has(o.orderNumber)),
     cancellations: mapped.cancellations.filter(c => due.has(c.orderNumber) && !heldNums.has(c.orderNumber)),
-    // released for every due row, held ones included: a rejected claim's
-    // local pending copy must never keep blocking another claimant
-    releases: (mapped.releases ?? []).filter(r => due.has(r.orderNumber)),
+    // released for EVERY pulled row, due or not, held or not — the rule of
+    // every pull: a rejected claim's local pending copy must never keep
+    // blocking another claimant (Codex review). Idempotent: an unchanged
+    // row whose copy is already rejected writes nothing.
+    releases: mapped.releases ?? [],
     held,
     rowCount: rowsIn.length,
     dueCount: due.size,

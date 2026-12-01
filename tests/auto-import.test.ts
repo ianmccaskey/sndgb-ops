@@ -68,12 +68,15 @@ describe('selectAutoImport', () => {
     expect(sel.held[0].reason).toContain('no catalog SKU');
   });
 
-  test('rejected claims are released for due rows, held ones included', () => {
+  test('rejected claims are released for every pulled row: due, held, or unchanged', () => {
     const sel = selectAutoImport([
       row(1, { payments: [claim(H1, 'eth', 'rejected'), claim(H2, 'eth'), claim(H2, 'base')] }),
       row(2, { import_due: false, payments: [claim(H1, 'eth', 'rejected')] }),
     ]);
-    expect(sel.releases?.map(r => r.orderNumber)).toEqual(['2026-OH-001']);
+    // row 1 is held (claims on two rails), row 2 imported clean earlier —
+    // a stale copy of the rejected hash on either must still be released
+    expect(sel.releases?.map(r => r.orderNumber)).toEqual(['2026-OH-001', '2026-OH-002']);
+    expect(sel.orders).toEqual([]);
   });
 
   test('a due cancellation carries its storefront id and digest', () => {
