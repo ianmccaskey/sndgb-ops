@@ -18,19 +18,23 @@
 - The header comment says what the file changes and why, with the owner's ask and its date when there is one
 - A rule a settled decision states is enforced here for every writer (CHECK, trigger, SECURITY DEFINER function), not only in an action or a page
 - Grants: `p2_seller_portal` gets EXECUTE on `storefront.portal_*` wrappers only; the `storefront.shop_*` core functions stay owner-only
-- Advisory lock classes, `pg_advisory_xact_lock(class, key)`, as this repo uses them:
+- Advisory locks come in two key spaces that never serialize with each other: the two-int form `pg_advisory_xact_lock(class, key)` and the one-bigint form `pg_advisory_xact_lock(hashtextextended('<prefix>' || key, seed))`. A writer joins a domain only with the exact form and expression below, taken from the latest function that defines it:
 
-| Class | Key | Serializes |
-| - | - | - |
-| 42001 | order id | an order's money, payments, shipments and import writes |
-| 42002 | `hashtext(vendor:campaign)` | vendor payment batches, Other items |
-| 42003 | `hashtext(member id)` | member access and the store grant |
-| 42004 | ship-from address id | transfer drafts |
-| 42005 | direct-ship order item id; key `0` = wallet writes (`1790106000`) | transfer reservations; `add_receiving_wallet` & co |
-| 42022 | `hashtext(canonical tx hash)` | storefront payment claims (the storefront's class, shared) |
-| 42040 | `hashtext(giveaway id)` | giveaways: entries shared, draw / claim / admin writes exclusive |
+| Form | Class / seed | Key | Serializes |
+| - | - | - | - |
+| two-int | 42001 | order id | an order's money, payments, shipments and import writes |
+| two-int | 42002 | `hashtext(vendor_id || ':' || group_buy_id)` | vendor payment batches, Other items |
+| two-int | 42003 | `hashtext(member id)` | member access and the store grant |
+| two-int | 42004 | ship-from address id | transfer drafts |
+| two-int | 42005 | `0` | wallet writes (`add_receiving_wallet` & co, `1790106000`) |
+| one-bigint | 42005 | `'direct_line_' || order_item_id` | direct-ship line reservations (since `1786472300`; the two-int `(42005, item id)` of `1786472200` is gone) |
+| one-bigint | 42006 | `'track_' || regexp_replace(UPPER(tracking), '[^A-Z0-9]', '', 'g')` | finalized tracking numbers across every writer: the manual shipment / transfer functions (`1786473800`) and the `finalizeShipment` / `finalizeTransfer` actions |
+| one-bigint | 42007 | `'prod_digital_' || product_id`, taken per product in ascending id | the digital flag against shipment drafts (`1786474000`) |
+| two-int | 42022 | `hashtext(canonical tx hash)` | storefront payment claims (the storefront's class, shared) |
+| two-int | 42040 | `hashtext(giveaway id)` | giveaways: entries shared, draw / claim / admin writes exclusive |
 
-- p2collective-app takes its own classes in this same database (42010 order placement per campaign and others): grep its `lib/` for `pg_advisory_xact_lock` too. A new lock domain takes a new class and a row in the table above
+- Lock order where several are taken: 42001 (order) → 42007 (products, ascending) → 42006 (tracking)
+- p2collective-app takes its own classes in this same database (42010 order placement per campaign and others): grep its `lib/` for `pg_advisory_xact_lock` too. A new lock domain takes an unused class and a row in the table above
 
 ## Work Guidance
 
