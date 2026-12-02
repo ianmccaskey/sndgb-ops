@@ -95,20 +95,28 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
   // Leaving "open" ends ordering for members: confirmed inline, never a bare save.
   const [confirmStatus, setConfirmStatus] = useState(false);
 
-  // The form mirrors the stored row and is re-seeded when the campaign or
-  // any stored value changes (the Tester preview step's "Open for orders"
-  // writes the status too), the same rule the storefront details follow.
+  // The form mirrors the stored row. A different campaign re-seeds all of
+  // it; on the SAME campaign only a field whose stored value changed is
+  // re-seeded (the Tester preview step's "Open for orders" writes the
+  // status), so an edit typed here and not yet saved is never discarded by
+  // a write made elsewhere on the page.
+  const seeded = useRef<{ id: number; v: Record<string, string> } | null>(null);
   useEffect(() => {
     setConfirmStatus(false);
-    if (!groupBuy) return;
-    setGbName(groupBuy.name);
-    setGbStatus(groupBuy.status);
-    setGbStart(dateOf(groupBuy.starts_on));
-    setGbEnd(dateOf(groupBuy.ends_on));
-    setGbAdminFee(numOf(groupBuy.admin_fee_usd));
-    setGbShipFee(numOf(groupBuy.shipping_fee_usd));
-    setGbCashPct(numOf(groupBuy.cash_processor_fee_pct));
-    setGbTolerance(numOf(groupBuy.reconcile_tolerance_usd));
+    if (!groupBuy) { seeded.current = null; return; }
+    const stored: Record<string, string> = {
+      name: groupBuy.name, status: groupBuy.status,
+      start: dateOf(groupBuy.starts_on), end: dateOf(groupBuy.ends_on),
+      admin: numOf(groupBuy.admin_fee_usd), ship: numOf(groupBuy.shipping_fee_usd),
+      cash: numOf(groupBuy.cash_processor_fee_pct), tolerance: numOf(groupBuy.reconcile_tolerance_usd),
+    };
+    const setters: Record<string, (v: string) => void> = {
+      name: setGbName, status: setGbStatus, start: setGbStart, end: setGbEnd,
+      admin: setGbAdminFee, ship: setGbShipFee, cash: setGbCashPct, tolerance: setGbTolerance,
+    };
+    const prev = seeded.current && seeded.current.id === Number(groupBuy.id) ? seeded.current.v : null;
+    for (const k of Object.keys(stored)) if (!prev || prev[k] !== stored[k]) setters[k](stored[k]);
+    seeded.current = { id: Number(groupBuy.id), v: stored };
   }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setGbMsg(null); }, [groupBuy?.id]);
 

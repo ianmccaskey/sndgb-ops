@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutateAction } from '@uibakery/data';
 import upsertStorefrontCampaign from '@/actions/storefront/upsertStorefrontCampaign';
 import { Button } from '@/components/ui/button';
@@ -39,13 +39,25 @@ export function StorefrontDetailsStep({ groupBuyId, cs, csLoading, hasOrders, ba
   const [insuranceRatePct, setInsuranceRatePct] = useState('1.27');
   const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
+  // A different campaign re-seeds the whole form; on the SAME campaign only
+  // a field whose stored value changed is re-seeded, and a row that is
+  // merely being re-read (null while loading) changes nothing, so an edit
+  // typed here and not yet saved survives a write made elsewhere on the page.
+  const seeded = useRef<{ id: number; v: Record<string, string> } | null>(null);
   useEffect(() => {
-    setCode(cs?.code ?? '');
-    setDescriptionMd(cs?.description_md ?? '');
-    setPaymentInstructionsMd(cs?.payment_instructions_md ?? '');
-    setNearDefaultRail(cs?.near_default_rail ?? 'base');
-    setInsuranceRatePct(insOf(cs));
-  }, [groupBuyId, cs?.group_buy_id, cs?.code, cs?.description_md, cs?.payment_instructions_md, cs?.near_default_rail, cs?.insurance_rate_pct]); // eslint-disable-line react-hooks/exhaustive-deps
+    const sameCampaign = seeded.current?.id === groupBuyId;
+    if (!cs && csLoading && sameCampaign) return;
+    const stored: Record<string, string> = {
+      code: cs?.code ?? '', desc: cs?.description_md ?? '', pay: cs?.payment_instructions_md ?? '',
+      near: cs?.near_default_rail ?? 'base', ins: insOf(cs),
+    };
+    const setters: Record<string, (v: string) => void> = {
+      code: setCode, desc: setDescriptionMd, pay: setPaymentInstructionsMd, near: setNearDefaultRail, ins: setInsuranceRatePct,
+    };
+    const prev = sameCampaign ? seeded.current!.v : null;
+    for (const k of Object.keys(stored)) if (!prev || prev[k] !== stored[k]) setters[k](stored[k]);
+    seeded.current = { id: groupBuyId, v: stored };
+  }, [groupBuyId, csLoading, cs?.group_buy_id, cs?.code, cs?.description_md, cs?.payment_instructions_md, cs?.near_default_rail, cs?.insurance_rate_pct]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setSaveMsg(null); }, [groupBuyId]);
 
   const codeOk = CODE_RE.test(code.trim().toUpperCase());
