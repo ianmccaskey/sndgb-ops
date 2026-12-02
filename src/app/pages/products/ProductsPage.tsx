@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useLoadAction, useMutateAction } from '@uibakery/data';
 import listProducts from '@/actions/products/listProducts';
 import listCampaignProductLinks from '@/actions/products/listCampaignProductLinks';
@@ -7,8 +8,6 @@ import setProductWeight from '@/actions/products/setProductWeight';
 import setProductDigital from '@/actions/products/setProductDigital';
 import listVendors from '@/actions/vendors/listVendors';
 import listCampaignProducts from '@/actions/campaign/listCampaignProducts';
-import upsertCampaignProduct from '@/actions/campaign/upsertCampaignProduct';
-import markOrderedFromVendor from '@/actions/campaign/markOrderedFromVendor';
 import listAdjustments from '@/actions/campaign/listAdjustments';
 import addAdjustment from '@/actions/campaign/addAdjustment';
 import addOtherAdjustment from '@/actions/campaign/addOtherAdjustment';
@@ -21,6 +20,7 @@ import listWallets from '@/actions/financials/listWallets';
 import getPnl from '@/actions/financials/getPnl';
 import { useApp } from '@/app/AppContext';
 import { OrderingAppSync, CampaignProductLink } from '@/app/pages/products/OrderingAppSync';
+import { CampaignProductsPanel, type Product, type Vendor, type CampaignProduct, type KitProgress } from '@/app/pages/products/CampaignProductsPanel';
 import { rows, firstRow } from '@/lib/rows';
 import { fmtUSD, fmtNum, fmtDate, fmtDateTime } from '@/lib/fmt';
 import { Button } from '@/components/ui/button';
@@ -30,24 +30,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Package, CheckCircle2, Pencil } from 'lucide-react';
+import { Package, Pencil } from 'lucide-react';
 import { Field } from '@/components/Field';
 
-type Product = { id: number; external_id: string | null; sku_code: string; name: string; mass_label: string | null; unit_weight_oz: string | null; digital: boolean; active: boolean };
-type Vendor = { id: number; code: string; active: boolean; in_house: boolean };
-type CampaignProduct = {
-  group_buy_product_id: number; sku_code: string; product_name: string; vendor_code: string;
-  unit_cost_usd: string; margin_usd: string; gb_price_usd: string; target_moq: string;
-  demand_qty: string; adjustment_qty: string; final_count: string; moq_met: boolean;
-  testing_cost_usd: string; freight_usd: string; net_profit_per_unit_usd: string;
-  total_product_profit_usd: string; owed_to_vendor_usd: string; expected_revenue_usd: string;
-  ordered_from_vendor_at: string | null;
-  /** in-house stock (1790105900): unit cost is our cost of goods, owed to no one */
-  vendor_in_house: boolean;
-  qty_cap: string | null;
-  cost_tier_qty: string | null; cost_tier_price: string | null;
-  direct_freight_usd: string; direct_box_kits: string; split_fee_usd: string;
-};
 type Adjustment = {
   id: number; group_buy_product_id: number | null; sku_code: string; qty: string; reason: string; created_by: string; created_at: string; beneficiary: string; value_usd: string;
   pricing: string; expected_usd: string | null; received_at: string | null; preordered: boolean;
@@ -63,6 +48,10 @@ type SplitParty = { party: string; pct: string };
 export function ProductsPage() {
   const { groupBuyId, userName } = useApp();
   const enabled = groupBuyId != null;
+  // a link may open one tab (?tab=sync from Campaign Setup's ordering-app hint)
+  const [searchParams] = useSearchParams();
+  const tabParam = searchParams.get('tab');
+  const initialTab = tabParam && ['campaign', 'adjustments', 'catalog', 'sync'].includes(tabParam) ? tabParam : 'campaign';
 
   const [rawProducts, , , reloadProducts] = useLoadAction(listProducts, [], {});
   // ordering-app links are per campaign (1790101900): the catalog shows and
@@ -71,7 +60,7 @@ export function ProductsPage() {
   const [rawLinks, , , reloadLinks] = useLoadAction(listCampaignProductLinks, [], { group_buy_id: groupBuyId }, { enabled });
   const links = rows<CampaignProductLink>(rawLinks).filter(l => Number(l.group_buy_id) === groupBuyId);
   const linkByProduct = new Map(links.map(l => [Number(l.product_id), l.external_id]));
-  const [rawVendors] = useLoadAction(listVendors, [], {});
+  const [rawVendors, , , reloadVendors] = useLoadAction(listVendors, [], {});
   const [rawCampaign, , , reloadCampaign] = useLoadAction(listCampaignProducts, [], { group_buy_id: groupBuyId }, { enabled });
   const [rawAdj, , , reloadAdj] = useLoadAction(listAdjustments, [], { group_buy_id: groupBuyId }, { enabled });
   const [rawPnl] = useLoadAction(getPnl, [], { group_buy_id: groupBuyId }, { enabled });
@@ -102,8 +91,6 @@ export function ProductsPage() {
       setWMsg(e instanceof Error ? e.message : 'Failed to update digital flag');
     }
   };
-  const [doUpsertCampaign] = useMutateAction(upsertCampaignProduct);
-  const [doMarkOrdered] = useMutateAction(markOrderedFromVendor);
   const [doAddAdj] = useMutateAction(addAdjustment);
   const [doAddOther] = useMutateAction(addOtherAdjustment);
   const [doDelAdj] = useMutateAction(deleteAdjustment);
@@ -112,52 +99,9 @@ export function ProductsPage() {
   const [doReallocate] = useMutateAction(reallocateAtCostAdjustment);
   const [rawProgress, , , reloadProgress] = useLoadAction(listVendorProductProgress, [], { group_buy_id: groupBuyId }, { enabled });
   const [rawWallets] = useLoadAction(listWallets, [], {});
-  const progress = rows<{ group_buy_product_id: number; sku_code: string; kits_demand: string; kits_paid: string }>(rawProgress);
+  const progress = rows<KitProgress>(rawProgress);
 
-  // kit demand vs vendor money, per product: demand is live (late upstream
-  // edits move it) while kits_paid is history — a gap between them AFTER
-  // the vendor order is placed is the signal that something changed since.
-  // GATED so mid-buy installment payments never fire it (an always-amber
-  // banner through every buy phase would train both admins to skim past
-  // the real drift): the product counts as "ordering done" when it's
-  // marked placed OR payments reach 90% of demand — the fallback matters
-  // because in practice vendor orders get paid without the "Mark placed"
-  // button ever being pressed (every MB5 product: paid in full, placed
-  // never stamped). Whole-kit basis (kits_demand = ordered_kits).
-  const paidDriftFor = (gbpId: number, placedAt: string | null) => {
-    const p = progress.find(x => Number(x.group_buy_product_id) === Number(gbpId));
-    if (!p || !(Number(p.kits_paid) > 0)) return null;
-    const demand = Number(p.kits_demand);
-    const paid = Number(p.kits_paid);
-    if (!placedAt && paid < 0.9 * demand) return null; // still buying
-    const delta = Math.round((demand - paid) * 100) / 100;
-    return Math.abs(delta) >= 0.01 ? { demand, paid, delta } : null;
-  };
-  const paidDrifts = campaign
-    .map(c => {
-      const d = paidDriftFor(c.group_buy_product_id, c.ordered_from_vendor_at);
-      return d && d.delta > 0 ? { gbpId: c.group_buy_product_id, sku: c.sku_code, ...d } : null;
-    })
-    .filter((d): d is NonNullable<typeof d> => d != null)
-    .sort((a, b) => b.delta - a.delta);
   const walletsList = rows<{ id: number; name: string; active: boolean }>(rawWallets);
-
-  // add-to-campaign form
-  const [cProduct, setCProduct] = useState('');
-  const [cVendor, setCVendor] = useState('');
-  const [cCost, setCCost] = useState('');
-  const [cPrice, setCPrice] = useState('');
-  const [cMoq, setCMoq] = useState('');
-  const [cTesting, setCTesting] = useState('225');
-  const [cFreight, setCFreight] = useState('0');
-  const [cDirectFreight, setCDirectFreight] = useState('0'); // $ per box, direct-ship lines only
-  const [cDirectBox, setCDirectBox] = useState('30'); // kits per box
-  const [cSplitFee, setCSplitFee] = useState('0'); // $ per split (half) kit line
-  const [cCap, setCCap] = useState(''); // optional max available; '' = uncapped
-  const [cTierPrice, setCTierPrice] = useState(''); // optional tiered cost: $ per N units
-  const [cTierQty, setCTierQty] = useState('');
-  const [cEditing, setCEditing] = useState<number | null>(null); // group_buy_product_id being edited
-  const [cError, setCError] = useState('');
 
   // new product form
   const [npSku, setNpSku] = useState('');
@@ -227,97 +171,6 @@ export function ProductsPage() {
   const campaignVendorCodes = new Set(campaign.map(c => c.vendor_code));
   // in-house stock is never bought, so it carries no Other item (1790105900)
   const campaignVendors = vendors.filter(v => v.active && !v.in_house && campaignVendorCodes.has(v.code));
-  const cVendorInHouse = vendors.find(v => String(v.id) === cVendor)?.in_house === true;
-
-  const saveCampaignProduct = async () => {
-    const price = Number(cPrice);
-    const tierQtyFilled = cTierQty.trim() !== '';
-    const tierPriceFilled = cTierPrice.trim() !== '';
-    if (tierQtyFilled !== tierPriceFilled) {
-      setCError('Cost tier needs BOTH the tier price and the "per N units" — fill both, or clear both.');
-      return;
-    }
-    const tiered = tierQtyFilled && tierPriceFilled && Number(cTierQty) > 0 && Number(cTierPrice) >= 0;
-    if ((tierQtyFilled || tierPriceFilled) && !tiered) {
-      setCError('Cost tier values are invalid — price ≥ 0 and units > 0.');
-      return;
-    }
-    const cost = Number(cCost);
-    if (!cProduct || !cVendor || !(price >= 0) || !(Number(cMoq) >= 0)) {
-      setCError('Product, vendor, GB price, and MOQ are required.');
-      return;
-    }
-    // DB stores margin (GB price = unit_cost + margin, generated). For a flat
-    // line derive margin from the entered price; for a tiered line the real
-    // cost lives in cost_tier_*, so unit_cost is 0 and margin carries the price.
-    let unitCost: number, margin: number;
-    if (tiered) {
-      unitCost = 0;
-      margin = price;
-    } else {
-      if (cCost.trim() === '' || !(cost >= 0)) { setCError('Enter a unit cost, or a cost tier ($ per N units).'); return; }
-      unitCost = cost;
-      margin = +(price - cost).toFixed(2);
-      if (margin < 0) { setCError(`GB price ($${price}) can't be below your unit cost ($${cost}).`); return; }
-    }
-    setCError('');
-    try {
-      const res = await doUpsertCampaign({
-        group_buy_id: groupBuyId, product_id: Number(cProduct), vendor_id: Number(cVendor),
-        unit_cost_usd: unitCost, margin_usd: margin, target_moq: Number(cMoq),
-        testing_cost_usd: Number(cTesting || 0), freight_usd: Number(cFreight || 0),
-        direct_freight_usd: cDirectFreight.trim(), direct_box_kits: cDirectBox.trim(),
-        split_fee_usd: cSplitFee.trim(),
-        qty_cap: cCap.trim(),
-        cost_tier_qty: tiered ? cTierQty.trim() : '',
-        cost_tier_price: tiered ? cTierPrice.trim() : '',
-      }) as unknown[] | null;
-      // Zero rows = the vendor-change guard refused (kit payments are already
-      // attributed to this product under its current vendor).
-      const wrote = Array.isArray(res) ? res.length > 0 : !!res;
-      if (!wrote) {
-        setCError('Not saved — either the vendor cannot change (vendor payments are attributed to this product; remove/reassign them on the Vendors page first), or you are adding a cost tier to a product that has at-cost adjustments or stock-plan lines (their math assumes flat cost; remove those first).');
-        return;
-      }
-      resetCampaignForm();
-      reloadCampaign();
-    } catch (e: unknown) {
-      setCError(e instanceof Error ? e.message : 'Failed to save');
-    }
-  };
-
-  const resetCampaignForm = () => {
-    setCEditing(null);
-    setCProduct(''); setCVendor(''); setCCost(''); setCPrice(''); setCMoq('');
-    setCTesting('225'); setCFreight('0'); setCDirectFreight('0'); setCDirectBox('30'); setCSplitFee('0');
-    setCCap(''); setCTierPrice(''); setCTierQty('');
-    setCError('');
-  };
-
-  // Load an existing campaign line into the form for editing. product_id and
-  // vendor_id aren't in the profit view, so resolve them from the loaded lists.
-  const editCampaignProduct = (c: CampaignProduct) => {
-    const prod = products.find(p => p.sku_code === c.sku_code);
-    const vend = vendors.find(v => v.code === c.vendor_code);
-    setCEditing(c.group_buy_product_id);
-    setCProduct(prod ? String(prod.id) : '');
-    setCVendor(vend ? String(vend.id) : '');
-    // A tiered row stores unit_cost 0 as a placeholder (real cost is the tier).
-    // Don't prefill that 0 — if the editor clears the tier to go flat, the empty
-    // box forces a real unit cost instead of silently saving $0.
-    setCCost(c.cost_tier_price != null ? '' : String(Number(c.unit_cost_usd)));
-    setCPrice(String(Number(c.gb_price_usd)));
-    setCMoq(String(Number(c.target_moq)));
-    setCTesting(String(Number(c.testing_cost_usd)));
-    setCFreight(String(Number(c.freight_usd)));
-    setCDirectFreight(String(Number(c.direct_freight_usd)));
-    setCDirectBox(String(Number(c.direct_box_kits)));
-    setCSplitFee(String(Number(c.split_fee_usd)));
-    setCCap(c.qty_cap == null ? '' : String(Number(c.qty_cap)));
-    setCTierQty(c.cost_tier_qty == null ? '' : String(Number(c.cost_tier_qty)));
-    setCTierPrice(c.cost_tier_price == null ? '' : String(Number(c.cost_tier_price)));
-    setCError('');
-  };
 
   const addProduct = async () => {
     if (!npSku.trim() || !npName.trim()) { setNpError('SKU and name required.'); return; }
@@ -560,7 +413,7 @@ export function ProductsPage() {
         <p className="text-sm text-muted-foreground mt-1">One quantity basis everywhere: demand + adjustments = final count.</p>
       </div>
 
-      <Tabs defaultValue="campaign">
+      <Tabs defaultValue={initialTab}>
         <TabsList className="h-auto flex-wrap justify-start">
           <TabsTrigger value="campaign">Campaign products</TabsTrigger>
           <TabsTrigger value="adjustments">Admin adjustments</TabsTrigger>
@@ -569,227 +422,10 @@ export function ProductsPage() {
         </TabsList>
 
         <TabsContent value="campaign" className="mt-4 space-y-4">
-          {/* late-upstream-edit tripwire (the MB5-276 lesson): a customer can
-              add items to an order AFTER vendor payments were recorded, and
-              the change hides until the next pull. Whenever a product with
-              vendor money on it has demand PAST what's paid, say so loudly —
-              never let the gap wait to be discovered at packing time. */}
-          {paidDrifts.length > 0 && (
-            <div role="status" className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm text-amber-200">
-              <p className="font-medium">Demand moved after the vendor order was placed:</p>
-              <ul className="mt-0.5 space-y-0.5">
-                {paidDrifts.map(d => (
-                  <li key={d.gbpId}>
-                    <span className="font-semibold">{d.sku}</span> +{fmtNum(d.delta)} kit{d.delta === 1 ? '' : 's'} ({fmtNum(d.demand)} demand vs {fmtNum(d.paid)} paid)
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-1 text-xs text-amber-200/80">
-                Late upstream edits can add kits after you've paid the vendor — check whether the orders behind the growth are actually PAID (Orders page → search the SKU) before topping up.
-              </p>
-            </div>
-          )}
-          <div className="border rounded-lg overflow-x-auto">
-            <Table className="min-w-[1100px]">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>SKU</TableHead>
-                  <TableHead>Vendor</TableHead>
-                  <TableHead className="text-right">Cost</TableHead>
-                  <TableHead className="text-right">Margin</TableHead>
-                  <TableHead className="text-right">GB Price</TableHead>
-                  <TableHead className="text-right">MOQ</TableHead>
-                  <TableHead className="text-right">Demand</TableHead>
-                  <TableHead className="text-right">Final</TableHead>
-                  <TableHead className="text-right">Owed vendor</TableHead>
-                  <TableHead className="text-right">Profit</TableHead>
-                  <TableHead className="text-right">Available</TableHead>
-                  <TableHead>Vendor order</TableHead>
-                  <TableHead></TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {campaign.map(c => (
-                  <TableRow key={c.group_buy_product_id}>
-                    <TableCell className="font-medium">{c.sku_code}</TableCell>
-                    <TableCell>
-                      {c.vendor_code}
-                      {c.vendor_in_house && <span className="block text-[10px] text-muted-foreground" title="Stock we already own: the cost is our cost of goods, owed to no one">in-house</span>}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      {c.cost_tier_price != null
-                        ? <span title="Tiered cost">{fmtUSD(c.cost_tier_price)}<span className="text-muted-foreground">/{fmtNum(c.cost_tier_qty)}</span></span>
-                        : fmtUSD(c.unit_cost_usd)}
-                    </TableCell>
-                    <TableCell className="text-right">{c.cost_tier_price != null ? <span className="text-muted-foreground">—</span> : fmtUSD(c.margin_usd)}</TableCell>
-                    <TableCell className="text-right font-medium">{fmtUSD(c.gb_price_usd)}</TableCell>
-                    <TableCell className="text-right">{fmtNum(c.target_moq)}</TableCell>
-                    <TableCell className={`text-right ${c.moq_met ? 'text-emerald-300 font-medium' : ''}`}>{fmtNum(c.demand_qty)}</TableCell>
-                    <TableCell className="text-right font-medium">
-                      {fmtNum(c.final_count)}
-                      {Number(c.adjustment_qty) !== 0 && (
-                        <span className="block text-[10px] text-muted-foreground font-normal" title="Admin adjustments included in the final count">
-                          {Number(c.adjustment_qty) > 0 ? '+' : ''}{fmtNum(c.adjustment_qty)} adj
-                        </span>
-                      )}
-                      {(() => {
-                        const d = paidDriftFor(c.group_buy_product_id, c.ordered_from_vendor_at);
-                        if (d == null) return null;
-                        return d.delta > 0 ? (
-                          <span className="block text-[10px] text-amber-300 font-semibold" title="Kit demand grew past the vendor payments after the order was placed — a late upstream edit may have added items after you paid">
-                            +{fmtNum(d.delta)} since paid
-                          </span>
-                        ) : (
-                          <span className="block text-[10px] text-muted-foreground font-normal" title="Vendor payments exceed current demand — usually a cancellation or removed line after payment; the extra kits become surplus stock">
-                            paid {fmtNum(d.paid)} / need {fmtNum(d.demand)}
-                          </span>
-                        );
-                      })()}
-                    </TableCell>
-                    <TableCell className="text-right">{c.vendor_in_house ? <span className="text-muted-foreground" title="In-house stock: nothing is owed">—</span> : fmtUSD(c.owed_to_vendor_usd, { cents: false })}</TableCell>
-                    <TableCell className="text-right text-emerald-300">{fmtUSD(c.total_product_profit_usd, { cents: false })}</TableCell>
-                    <TableCell className="text-right text-xs">
-                      {c.qty_cap == null
-                        ? <span className="text-muted-foreground">—</span>
-                        : Number(c.demand_qty) >= Number(c.qty_cap)
-                          ? <span className="text-rose-400 font-medium">SOLD OUT ({fmtNum(c.demand_qty)}/{fmtNum(c.qty_cap)})</span>
-                          : <span>{fmtNum(c.demand_qty)}/{fmtNum(c.qty_cap)}</span>}
-                    </TableCell>
-                    <TableCell>
-                      {c.vendor_in_house ? (
-                        <span className="text-xs text-muted-foreground" title="In-house stock: nothing to order">on hand</span>
-                      ) : c.ordered_from_vendor_at ? (
-                        <button
-                          className="text-xs text-emerald-300 flex items-center gap-1"
-                          title={fmtDateTime(c.ordered_from_vendor_at)}
-                          onClick={() => doMarkOrdered({ group_buy_product_id: c.group_buy_product_id, ordered: false }).then(reloadCampaign)}
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" /> placed
-                        </button>
-                      ) : (
-                        <Button
-                          size="sm" variant="outline" className="h-7 text-xs"
-                          onClick={() => doMarkOrdered({ group_buy_product_id: c.group_buy_product_id, ordered: true }).then(reloadCampaign)}
-                        >
-                          Mark placed
-                        </Button>
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => editCampaignProduct(c)}>Edit</Button>
-                    </TableCell>
-                  </TableRow>
-                ))}
-                {campaign.length === 0 && (
-                  <TableRow><TableCell colSpan={13} className="text-center text-muted-foreground py-6">No products in this campaign yet — add one below.</TableCell></TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
-
-          <Card className="max-w-3xl">
-            <CardHeader className="pb-2">
-              <CardTitle className="text-base">
-                {cEditing ? 'Edit campaign product' : 'Add / update campaign product'}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {/* every field carries a PERSISTENT label — the old form was
-                  placeholder-as-label across 12 fields, so any filled form
-                  became a memory test (Ian 2026-09-12); the three title=
-                  tooltips are now visible captions (invisible on touch) */}
-              <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Product</p>
-                  <Select value={cProduct} onValueChange={setCProduct} disabled={cEditing != null}>
-                    <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Pick…" /></SelectTrigger>
-                    <SelectContent>
-                      {products.filter(p => p.active).map(p => <SelectItem key={p.id} value={String(p.id)}>{p.sku_code}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Vendor</p>
-                  <Select value={cVendor} onValueChange={setCVendor}>
-                    <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Pick…" /></SelectTrigger>
-                    <SelectContent>
-                      {vendors.filter(v => v.active).map(v => <SelectItem key={v.id} value={String(v.id)}>{v.in_house ? `${v.code} · in-house` : v.code}</SelectItem>)}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{cVendorInHouse ? "Cost of goods $ · ours" : "Unit cost $"}</p>
-                  <Input inputMode="decimal" value={cCost} onChange={e => setCCost(e.target.value)} disabled={cTierQty.trim() !== '' && cTierPrice.trim() !== ''} className="h-9 w-full" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">GB price $ · to customer</p>
-                  <Input inputMode="decimal" value={cPrice} onChange={e => setCPrice(e.target.value)} className="h-9 w-full" />
-                </div>
-              </div>
-              {cVendorInHouse && (
-                <p className="text-xs text-muted-foreground">In-house stock: this cost counts against the line's profit only. Nothing is owed or paid to anyone, and the line never shows on the Vendors page.</p>
-              )}
-              {cTierQty.trim() !== '' && cTierPrice.trim() !== '' && Number(cTierQty) > 0
-                ? <p className="text-xs text-muted-foreground">Tiered vendor cost: ${Number(cTierPrice).toFixed(2)} per {cTierQty} units (unit cost ignored). GB price ${cPrice || '0'} to customer.</p>
-                : (cCost !== '' && cPrice !== '' && Number(cPrice) >= Number(cCost) && (
-                    <p className="text-xs text-muted-foreground">Margin per unit: ${(Number(cPrice) - Number(cCost)).toFixed(2)}</p>
-                  ))}
-
-              <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Target MOQ</p>
-                  <Input inputMode="numeric" value={cMoq} onChange={e => setCMoq(e.target.value)} className="h-9 w-full" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Max available</p>
-                  <Input inputMode="numeric" placeholder="no cap" value={cCap} onChange={e => setCCap(e.target.value)} className="h-9 w-full" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Testing $</p>
-                  <Input inputMode="decimal" value={cTesting} onChange={e => setCTesting(e.target.value)} className="h-9 w-full" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Freight $ / kit</p>
-                  <Input inputMode="decimal" value={cFreight} onChange={e => setCFreight(e.target.value)} className="h-9 w-full" />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Cost tier · stepped vendor pricing (optional)</p>
-                <div className="flex items-center gap-2">
-                  <Input inputMode="decimal" placeholder="tier $" value={cTierPrice} onChange={e => setCTierPrice(e.target.value)} className="h-9 w-28" />
-                  <span className="text-xs text-muted-foreground">per</span>
-                  <Input inputMode="numeric" placeholder="N units" value={cTierQty} onChange={e => setCTierQty(e.target.value)} className="h-9 w-24" />
-                  <span className="text-[10px] text-muted-foreground">fill both and unit cost is ignored (e.g. $50 per 4)</span>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Direct ship · vendor → customer</p>
-                <div className="grid gap-3 grid-cols-2 sm:grid-cols-3">
-                  <div className="space-y-0.5">
-                    <Input inputMode="decimal" value={cDirectFreight} onChange={e => setCDirectFreight(e.target.value)} className="h-9 w-full" />
-                    <p className="text-[10px] text-muted-foreground">freight $ / box — vendor's charge to ship a direct line (0 = none)</p>
-                  </div>
-                  <div className="space-y-0.5">
-                    <Input inputMode="numeric" value={cDirectBox} onChange={e => setCDirectBox(e.target.value)} className="h-9 w-full" />
-                    <p className="text-[10px] text-muted-foreground">box size, kits — a 40-kit line with 30/box needs 2 boxes</p>
-                  </div>
-                  <div className="space-y-0.5">
-                    <Input inputMode="decimal" value={cSplitFee} onChange={e => setCSplitFee(e.target.value)} className="h-9 w-full" />
-                    <p className="text-[10px] text-muted-foreground">split fee $ — charged for a half kit (0 = halves not offered)</p>
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-xs text-muted-foreground">Max available caps a limited item (e.g. a COA product at 25) — the Available column flags SOLD OUT at that demand.</p>
-              {cError && <p className="text-sm text-rose-400">{cError}</p>}
-              <div className="flex gap-2">
-                <Button size="sm" onClick={saveCampaignProduct}>{cEditing ? 'Save changes' : 'Save'}</Button>
-                {cEditing && <Button size="sm" variant="ghost" onClick={resetCampaignForm}>Cancel</Button>}
-              </div>
-            </CardContent>
-          </Card>
+          <CampaignProductsPanel
+            groupBuyId={groupBuyId} products={products} vendors={vendors} campaign={campaign} progress={progress}
+            reloadCampaign={reloadCampaign} reloadProducts={reloadProducts} reloadVendors={reloadVendors}
+          />
         </TabsContent>
 
         <TabsContent value="adjustments" className="mt-4 space-y-4">

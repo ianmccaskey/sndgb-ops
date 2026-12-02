@@ -1,0 +1,244 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { useMutateAction } from '@uibakery/data';
+import updateGroupBuy from '@/actions/groupBuys/updateGroupBuy';
+import createGroupBuy from '@/actions/groupBuys/createGroupBuy';
+import { useApp, platformOf } from '@/app/AppContext';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Field } from '@/components/Field';
+
+/**
+ * Step 1: the campaign record itself. Creating a buy and editing its name,
+ * fees, dates and status moved here from Settings (2026-12-02), for every
+ * campaign whatever platform it orders on: this is where a campaign's status
+ * is changed through its whole life, not only while it is being set up.
+ */
+
+const STATUSES = ['draft', 'open', 'closed', 'ordering', 'fulfillment', 'complete'];
+const dateOf = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : '');
+const numOf = (v: string | null | undefined) => String(Number(v));
+/** a fee typed as a number, 0 or more; '' is never a silent zero */
+const feeOk = (v: string) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+
+export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onDirty }: {
+  /** true while the page is on ?new=1: the form creates a campaign instead of editing the selected one */
+  creating: boolean;
+  onCreated: () => void;
+  onStartNew: () => void;
+  onCancelNew: () => void;
+  onDirty: (dirty: boolean) => void;
+}) {
+  const { groupBuys, groupBuy, setGroupBuyId, reloadGroupBuys } = useApp();
+  const [doUpdateGb] = useMutateAction(updateGroupBuy);
+  const [doCreateGb] = useMutateAction(createGroupBuy);
+
+  // ── new campaign ──
+  const [newName, setNewName] = useState('');
+  const [newAdminFee, setNewAdminFee] = useState('10');
+  const [newShipFee, setNewShipFee] = useState('10');
+  const [newCashPct, setNewCashPct] = useState('4.5');
+  const [newMsg, setNewMsg] = useState('');
+  const [createBusy, setCreateBusy] = useState(false);
+  // The campaign list reloads asynchronously after a create; selecting the
+  // new id before the list holds it would be undone by the context's
+  // "default to the most recent" effect. Select once the list has it.
+  const [pendingSelect, setPendingSelect] = useState<number | null>(null);
+  useEffect(() => {
+    if (pendingSelect != null && groupBuys.some(g => Number(g.id) === pendingSelect)) {
+      setGroupBuyId(pendingSelect);
+      setPendingSelect(null);
+      onCreated();
+    }
+  }, [groupBuys, pendingSelect, setGroupBuyId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const newNameRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (creating) newNameRef.current?.focus(); }, [creating]);
+
+  const createCampaign = async () => {
+    const name = newName.trim();
+    if (!name) { setNewMsg('Give the campaign a name.'); return; }
+    // Number('') is 0: a cleared fee field must be an error, never a silent
+    // zero-fee campaign. Explicit "0" is allowed when a fee really is zero.
+    if (![newAdminFee, newShipFee, newCashPct].every(feeOk)) { setNewMsg('Enter all three fees as numbers. Type 0 only if a fee really is zero.'); return; }
+    setNewMsg(''); setCreateBusy(true);
+    try {
+      const res = await doCreateGb({
+        name, starts_on: '', ends_on: '',
+        admin_fee_usd: Number(newAdminFee), shipping_fee_usd: Number(newShipFee), cash_processor_fee_pct: Number(newCashPct),
+      }) as { id: number | string }[] | { id: number | string } | null;
+      const row = Array.isArray(res) ? res[0] : res;
+      const newId = row ? Number(row.id) : null;
+      setNewName('');
+      reloadGroupBuys();
+      if (newId != null && Number.isFinite(newId)) setPendingSelect(newId);
+      else setNewMsg('Created. Pick it in the campaign picker at the top.');
+    } catch (e: unknown) {
+      setNewMsg(e instanceof Error ? e.message : 'Failed to create the campaign.');
+    } finally {
+      setCreateBusy(false);
+    }
+  };
+
+  // ── the selected campaign ──
+  const [gbName, setGbName] = useState('');
+  const [gbStatus, setGbStatus] = useState('draft');
+  const [gbStart, setGbStart] = useState('');
+  const [gbEnd, setGbEnd] = useState('');
+  const [gbAdminFee, setGbAdminFee] = useState('10');
+  const [gbShipFee, setGbShipFee] = useState('10');
+  const [gbCashPct, setGbCashPct] = useState('4.5');
+  const [gbTolerance, setGbTolerance] = useState('1');
+  const [gbMsg, setGbMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  // Leaving "open" ends ordering for members: confirmed inline, never a bare save.
+  const [confirmStatus, setConfirmStatus] = useState(false);
+
+  // The form mirrors the stored row and is re-seeded when the campaign or
+  // any stored value changes (the Tester preview step's "Open for orders"
+  // writes the status too), the same rule the storefront details follow.
+  useEffect(() => {
+    setConfirmStatus(false);
+    if (!groupBuy) return;
+    setGbName(groupBuy.name);
+    setGbStatus(groupBuy.status);
+    setGbStart(dateOf(groupBuy.starts_on));
+    setGbEnd(dateOf(groupBuy.ends_on));
+    setGbAdminFee(numOf(groupBuy.admin_fee_usd));
+    setGbShipFee(numOf(groupBuy.shipping_fee_usd));
+    setGbCashPct(numOf(groupBuy.cash_processor_fee_pct));
+    setGbTolerance(numOf(groupBuy.reconcile_tolerance_usd));
+  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { setGbMsg(null); }, [groupBuy?.id]);
+
+  const dirty = !!groupBuy && !creating && (
+    gbName !== groupBuy.name || gbStatus !== groupBuy.status
+    || gbStart !== dateOf(groupBuy.starts_on) || gbEnd !== dateOf(groupBuy.ends_on)
+    || gbAdminFee !== numOf(groupBuy.admin_fee_usd) || gbShipFee !== numOf(groupBuy.shipping_fee_usd)
+    || gbCashPct !== numOf(groupBuy.cash_processor_fee_pct) || gbTolerance !== numOf(groupBuy.reconcile_tolerance_usd));
+  useEffect(() => { onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const saveCampaign = async (confirmed = false) => {
+    if (!groupBuy) return;
+    setGbMsg(null);
+    if (!gbName.trim()) { setGbMsg({ ok: false, text: 'The campaign needs a name.' }); return; }
+    if (![gbAdminFee, gbShipFee, gbCashPct, gbTolerance].every(feeOk)) {
+      setGbMsg({ ok: false, text: 'Fees and the recon tolerance must be numbers. Type 0 only if one really is zero.' });
+      return;
+    }
+    if (gbStart && gbEnd && gbEnd < gbStart) { setGbMsg({ ok: false, text: 'The end date is before the start date.' }); return; }
+    const leavingOpen = groupBuy.status === 'open' && gbStatus !== 'open';
+    if (leavingOpen && !confirmed) { setConfirmStatus(true); return; }
+    setConfirmStatus(false);
+    setSaving(true);
+    try {
+      await doUpdateGb({
+        id: groupBuy.id, name: gbName.trim(), status: gbStatus, starts_on: gbStart, ends_on: gbEnd,
+        admin_fee_usd: Number(gbAdminFee), shipping_fee_usd: Number(gbShipFee),
+        cash_processor_fee_pct: Number(gbCashPct), reconcile_tolerance_usd: Number(gbTolerance),
+        notes: groupBuy.notes || '',
+      });
+      reloadGroupBuys();
+      setGbMsg({ ok: true, text: 'Saved.' });
+    } catch (e: unknown) {
+      setGbMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed to save.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (creating) {
+    return (
+      <Card>
+        <CardHeader className="pb-2"><CardTitle className="text-base">New campaign</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
+            <Field label="Name" className="col-span-2 sm:col-span-4">
+              <Input ref={newNameRef} placeholder="e.g. Mixed Buy #6" value={newName} onChange={e => setNewName(e.target.value)} className="h-9 w-full"
+                onKeyDown={e => { if (e.key === 'Enter') createCampaign(); }} />
+            </Field>
+            <Field label="Admin fee $ / order"><Input inputMode="decimal" value={newAdminFee} onChange={e => setNewAdminFee(e.target.value)} className="h-9 w-full" /></Field>
+            <Field label="Shipping fee $ / order"><Input inputMode="decimal" value={newShipFee} onChange={e => setNewShipFee(e.target.value)} className="h-9 w-full" /></Field>
+            <Field label="Cash processor fee %"><Input inputMode="decimal" value={newCashPct} onChange={e => setNewCashPct(e.target.value)} className="h-9 w-full" /></Field>
+          </div>
+          <p className="text-xs text-muted-foreground">It starts as a draft that nobody sees. Dates and the rest can be set once it exists; the next step adds its products.</p>
+          {newMsg && <p role="alert" className="text-sm text-amber-300">{newMsg}</p>}
+          <div className="flex gap-2">
+            <Button size="sm" onClick={createCampaign} disabled={createBusy || pendingSelect != null || !newName.trim()}>
+              {createBusy || pendingSelect != null ? 'Creating…' : 'Create campaign'}
+            </Button>
+            {groupBuy && <Button size="sm" variant="outline" onClick={onCancelNew} disabled={createBusy || pendingSelect != null}>Cancel</Button>}
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  if (!groupBuy) {
+    return (
+      <Card>
+        <CardContent className="pt-4 space-y-2 text-sm">
+          <p>No campaign yet.</p>
+          <Button size="sm" onClick={onStartNew}>New campaign</Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const platform = platformOf(groupBuy);
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-base flex items-center justify-between gap-3">
+          <span>Campaign details</span>
+          <Button size="sm" variant="outline" className="h-7 text-xs font-normal" onClick={onStartNew}>New campaign…</Button>
+        </CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <Field label="Name" className="col-span-2">
+            <Input value={gbName} onChange={e => setGbName(e.target.value)} className="h-9 w-full" />
+          </Field>
+          <Field label="Starts"><Input type="date" value={gbStart} onChange={e => setGbStart(e.target.value)} className="h-9 w-full" /></Field>
+          <Field label="Ends"><Input type="date" value={gbEnd} onChange={e => setGbEnd(e.target.value)} className="h-9 w-full" /></Field>
+          <Field label="Admin fee $ / order"><Input inputMode="decimal" value={gbAdminFee} onChange={e => setGbAdminFee(e.target.value)} className="h-9 w-full" /></Field>
+          <Field label="Shipping fee $ / order"><Input inputMode="decimal" value={gbShipFee} onChange={e => setGbShipFee(e.target.value)} className="h-9 w-full" /></Field>
+          <Field label="Cash processor fee %"><Input inputMode="decimal" value={gbCashPct} onChange={e => setGbCashPct(e.target.value)} className="h-9 w-full" /></Field>
+          <Field label="Recon tolerance $"><Input inputMode="decimal" value={gbTolerance} onChange={e => setGbTolerance(e.target.value)} className="h-9 w-full" /></Field>
+          <Field label="Status" hint="Only an open campaign takes orders." className="col-span-2">
+            <Select value={gbStatus} onValueChange={setGbStatus}>
+              <SelectTrigger className="h-9 w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                {STATUSES.map(s => <SelectItem key={s} value={s}>{s}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </Field>
+        </div>
+        {confirmStatus ? (
+          <div className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">
+            <p className="font-semibold text-amber-200">Set {groupBuy.name} to "{gbStatus}"?</p>
+            <p>It is open now. Leaving "open" means members can no longer place orders{groupBuy.storefront_published ? ' (it stays visible on the storefront as a published campaign)' : ''}. Fees and dates save with it.</p>
+            <div className="flex gap-2">
+              <Button size="sm" disabled={saving} onClick={() => saveCampaign(true)}>Yes, set {gbStatus}</Button>
+              <Button size="sm" variant="outline" disabled={saving} onClick={() => { setConfirmStatus(false); setGbStatus(groupBuy.status); }}>Cancel</Button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-3 flex-wrap">
+            <Button size="sm" onClick={() => saveCampaign()} disabled={saving || !dirty}>{saving ? 'Saving…' : 'Save campaign'}</Button>
+            {dirty && <span className="text-xs text-amber-300">Unsaved changes</span>}
+            {gbMsg && !dirty && <span role="status" className={`text-sm ${gbMsg.ok ? 'text-emerald-300' : 'text-rose-400'}`}>{gbMsg.text}</span>}
+          </div>
+        )}
+        {gbMsg && dirty && !gbMsg.ok && <p role="alert" className="text-sm text-rose-400">{gbMsg.text}</p>}
+        {platform === 'not set up' && (
+          <p className="text-xs text-muted-foreground border-t pt-3">
+            The steps here set this campaign up on p2collective.app. Taking its orders through the base44 ordering app instead? Link it in{' '}
+            <Link to="/products?tab=sync" className="text-cyan-300 hover:underline">Products → Ordering app</Link>. A campaign runs on one of the two, never both.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

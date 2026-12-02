@@ -41,9 +41,9 @@ type NavItem = {
   icon: React.ComponentType<{ className?: string }>;
 };
 
-// Daily operations first, campaign setup last: Products, then the campaign
-// admin for p2collective.app (Campaign Setup, its COA reports, member
-// polls), then Settings, where a new buy is created.
+// Daily operations first, campaign setup last: Products, then Campaign
+// Setup (the guided page a new buy is created and released from), its COA
+// reports and member polls, then the app-wide Settings.
 const NAV_ITEMS: NavItem[] = [
   { label: 'Dashboard', href: '/', icon: Home },
   { label: 'Orders', href: '/orders', icon: ShoppingCart },
@@ -173,7 +173,7 @@ export function AppLayout({ children }: { children: React.ReactNode }) {
                   which platform it runs on; a new buy is created from the last entry. */}
               <Select
                 value={groupBuyId != null ? String(groupBuyId) : ''}
-                onValueChange={(v) => { if (v === '__new') navigate('/settings?new=1'); else setGroupBuyId(Number(v)); }}
+                onValueChange={(v) => { if (v === '__new') navigate('/storefront?new=1'); else setGroupBuyId(Number(v)); }}
               >
                 <SelectTrigger className="h-8 w-auto max-w-[62vw] sm:max-w-none sm:w-[280px] text-sm">
                   <SelectValue placeholder="Select a group buy" />

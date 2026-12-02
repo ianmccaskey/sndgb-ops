@@ -102,6 +102,28 @@ where the code fails to honour one; do not propose replacing the decision.
   (`1790103600`). Selling is by invitation: the organizers create sellers in
   P2 Collective Orders, nobody applies. Settled with the owner 2026-10-08 and
   2026-11-08; do not add store pages here.
+- **Campaign Setup is ONE guided page, and it adds no rule** (Ian
+  2026-12-02: "a lot of jumping around between panels", then the guided
+  page over a modal wizard). Six steps, each done or to do, each saving on
+  its own through the action it always used: Campaign (create; name, fees,
+  dates, status — moved here from Settings, for EVERY campaign, base44 ones
+  included, which show this step only), Products (the same
+  `CampaignProductsPanel` the Products page renders), Storefront details,
+  Payment options, Tester preview, Release to members. A vendor, a catalog
+  product or a buy wallet a step needs is added in place through the write
+  its own page uses (`saveVendor`, `saveProduct`, `addReceivingWallet`).
+  `src/lib/campaignReadiness.ts` is the one description of done / to do /
+  needs for the rail and the release checklist; it reads what the database
+  holds and gates no write. The page's route is hidden → testers →
+  members: "Publish to members" is offered only from tester preview (Ian:
+  "I need the setup process to include the tester mode … modify anything
+  necessary before releasing it from test mode"), while
+  `set_campaign_visibility` is unchanged and still the only writer. Flag a
+  setup form that exists in two implementations, a rule decided in
+  `campaignReadiness.ts` or a step that the database does not also enforce
+  where it matters, a "Publish to members" offered on a hidden campaign,
+  or campaign create / status edits growing back in Settings; do not
+  propose a modal wizard or making tester preview optional.
 - **A campaign can be shown to testers only, and that state is NOT
   published** (`1790106300`, Ian 2026-12-01: a group buy "only myself and
   Paige can see", then "Yes, build it"). A campaign is hidden, in tester
