@@ -114,7 +114,10 @@ where the code fails to honour one; do not propose replacing the decision.
   its own page uses (`saveVendor`, `saveProduct`, `addReceivingWallet`).
   `src/lib/campaignReadiness.ts` is the one description of done / to do /
   needs for the rail and the release checklist; it reads what the database
-  holds and gates no write. The page's route is hidden → testers →
+  holds and gates no write. "Open for orders" on the preview and release
+  steps is the status-only `openGroupBuyForOrders` (never the whole-row
+  `updateGroupBuy`, which would put this tab's copy of the fees and dates
+  back over a newer save). The page's route is hidden → testers →
   members: "Publish to members" is offered only from tester preview (Ian:
   "I need the setup process to include the tester mode … modify anything
   necessary before releasing it from test mode"), while

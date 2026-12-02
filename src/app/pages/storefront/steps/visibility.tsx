@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutateAction } from '@uibakery/data';
-import updateGroupBuy from '@/actions/groupBuys/updateGroupBuy';
+import openGroupBuyForOrders from '@/actions/groupBuys/openGroupBuyForOrders';
 import { useApp, type GroupBuyRow } from '@/app/AppContext';
 import { Button } from '@/components/ui/button';
 import { Check, Circle, TriangleAlert } from 'lucide-react';
@@ -85,31 +85,25 @@ export function VisibilityConfirm({ vis, groupBuy, storefrontUrl, activeRails, t
 
 /**
  * "Open for orders": sets the campaign's status to `open` and nothing else
- * (updateGroupBuy writes the whole row, so the stored values ride along).
- * Leaving `open` is the confirmed save on the Campaign step.
+ * (openGroupBuyForOrders, a status-only write: the whole-row updateGroupBuy
+ * would put this tab's copy of the name, fees and dates back over another
+ * tab's newer save). Leaving `open` is the confirmed save on the Campaign step.
  */
 export function useOpenForOrders() {
   const { groupBuy, reloadGroupBuys } = useApp();
-  const [doUpdateGb] = useMutateAction(updateGroupBuy);
+  const [doOpen] = useMutateAction(openGroupBuyForOrders);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const open = async () => {
     if (!groupBuy || groupBuy.status === 'open') return;
     setBusy(true); setError('');
     try {
-      await doUpdateGb({
-        id: groupBuy.id, name: groupBuy.name, status: 'open',
-        starts_on: groupBuy.starts_on ? String(groupBuy.starts_on).slice(0, 10) : '',
-        ends_on: groupBuy.ends_on ? String(groupBuy.ends_on).slice(0, 10) : '',
-        admin_fee_usd: Number(groupBuy.admin_fee_usd), shipping_fee_usd: Number(groupBuy.shipping_fee_usd),
-        cash_processor_fee_pct: Number(groupBuy.cash_processor_fee_pct), reconcile_tolerance_usd: Number(groupBuy.reconcile_tolerance_usd),
-        notes: groupBuy.notes || '',
-      });
-      reloadGroupBuys();
+      await doOpen({ id: groupBuy.id });
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Could not open the campaign for orders.');
     } finally {
       setBusy(false);
+      reloadGroupBuys();
     }
   };
   return { open, busy, error };

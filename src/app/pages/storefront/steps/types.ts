@@ -14,7 +14,7 @@ export type CampaignSettingsRow = {
   /** opaque version token (updated_at) handed back on save — a stale page refuses instead of overwriting */
   version: string;
 };
-export type OptionRow = { id: number; rail: string; token: string; address: string; label: string | null; active: boolean; sort: number; orders_using: string; wallet_name: string | null };
+export type OptionRow = { id: number; group_buy_id?: number | null; rail: string; token: string; address: string; label: string | null; active: boolean; sort: number; orders_using: string; wallet_name: string | null };
 export type WalletRow = { id: number; name: string; chain: string; address: string | null; active: boolean; is_default: boolean | null };
 export type TesterRow = { auth_user_id: string; email: string; name: string | null; added_at: string; added_by: string };
 export type StatsRow = { unpaid: string; payment_submitted: string; paid: string; cancelled: string; not_imported: string; number_collisions: string; last_placed_at: string | null };

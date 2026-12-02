@@ -66,9 +66,9 @@ export function StorefrontPage() {
   // rows a campaign switch left in flight belong to the other campaign: dropped
   const cs = rows<CampaignSettingsRow>(rawCs).find(r => Number(r.group_buy_id) === groupBuyId) ?? null;
   const [rawOpts, optsLoading, , reloadOpts] = useLoadAction(listStorefrontPaymentOptions, [], { group_buy_id: groupBuyId }, { enabled });
-  const options = rows<OptionRow>(rawOpts);
+  const options = rows<OptionRow>(rawOpts).filter(o => o.group_buy_id == null || Number(o.group_buy_id) === groupBuyId);
   const [rawLines, linesLoading, , reloadLines] = useLoadAction(listCampaignProducts, [], { group_buy_id: groupBuyId }, { enabled });
-  const lines = rows<CampaignProduct>(rawLines);
+  const lines = rows<CampaignProduct>(rawLines).filter(l => Number(l.group_buy_id) === groupBuyId);
   const [rawWallets, , , reloadWallets] = useLoadAction(listWallets, [], {});
   const wallets = rows<WalletRow>(rawWallets);
   const [rawStats, , , reloadStats] = useLoadAction(getStorefrontOrderStats, [], { group_buy_id: groupBuyId }, { enabled: enabled && !!cs });

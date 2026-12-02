@@ -76,7 +76,7 @@ export function ReleaseStep({ groupBuy, checks, activeRails, testers, vis, hasOr
                 <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Worth checking (none of these blocks the release)</p>
                 <ul className="divide-y border-y mt-1">
                   {advised.map(c => (
-                    <CheckRow key={c.key} ok={c.ok} advised href={c.href} hrefLabel={c.hrefLabel}>{c.text}</CheckRow>
+                    <CheckRow key={c.key} ok={c.ok} advised step={c.step} goTo={goTo} href={c.href} hrefLabel={c.hrefLabel}>{c.text}</CheckRow>
                   ))}
                 </ul>
               </div>

@@ -74,7 +74,7 @@ export function firstOpenStep(steps: SetupStep[]): StepKey {
 export interface LaunchCheck {
   key: string;
   ok: boolean;
-  /** required = the database refuses the release without it; advised = it bites later */
+  /** required = set_campaign_visibility() refuses the release without it (or, for status, no order can be placed); advised = worth a look, never a gate */
   level: 'required' | 'advised';
   text: string;
   /** where it is fixed: a step of this page, or another page */
@@ -100,7 +100,9 @@ export function launchChecks(i: LaunchInput): LaunchCheck[] {
   const evm = i.activeRails.some(r => r === 'eth' || r === 'base');
   const sol = i.activeRails.includes('sol');
   const out: LaunchCheck[] = [
-    { key: 'products', ok: i.lineCount > 0, level: 'required', step: 'products',
+    // advised, not required: set_campaign_visibility() does not ask for a line,
+    // and this page adds no rule of its own
+    { key: 'products', ok: i.lineCount > 0, level: 'advised', step: 'products',
       text: i.lineCount > 0 ? `${i.lineCount} product line${i.lineCount === 1 ? '' : 's'}` : 'No product lines: members would see an empty campaign' },
     { key: 'details', ok: i.hasSettings, level: 'required', step: 'details',
       text: i.hasSettings ? 'Storefront details saved' : 'Storefront details not saved' },

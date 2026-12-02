@@ -29,7 +29,7 @@ import { Field } from '@/components/Field';
 export type Product = { id: number; external_id: string | null; sku_code: string; name: string; mass_label: string | null; unit_weight_oz: string | null; digital: boolean; active: boolean };
 export type Vendor = { id: number; code: string; active: boolean; in_house: boolean };
 export type CampaignProduct = {
-  group_buy_product_id: number; sku_code: string; product_name: string; vendor_code: string;
+  group_buy_product_id: number; group_buy_id: number; sku_code: string; product_name: string; vendor_code: string;
   unit_cost_usd: string; margin_usd: string; gb_price_usd: string; target_moq: string;
   demand_qty: string; adjustment_qty: string; final_count: string; moq_met: boolean;
   testing_cost_usd: string; freight_usd: string; net_profit_per_unit_usd: string;
@@ -49,7 +49,7 @@ const DEFAULT_TESTING = '225';
 const wrote = (res: unknown) => (Array.isArray(res) ? res.length > 0 : !!res);
 const firstOf = <T,>(res: unknown): T | null => (Array.isArray(res) ? (res[0] as T | undefined) ?? null : (res as T | null) ?? null);
 
-export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign, progress, reloadCampaign, reloadProducts, reloadVendors }: {
+export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign: campaignRows, progress, reloadCampaign, reloadProducts, reloadVendors }: {
   groupBuyId: number | null;
   products: Product[];
   vendors: Vendor[];
@@ -59,6 +59,9 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign,
   reloadProducts: () => void;
   reloadVendors: () => void;
 }) {
+  // rows a campaign switch left in flight belong to the other campaign:
+  // never listed, edited or marked under this one
+  const campaign = campaignRows.filter(c => Number(c.group_buy_id) === groupBuyId);
   const [doUpsertCampaign] = useMutateAction(upsertCampaignProduct);
   const [doMarkOrdered] = useMutateAction(markOrderedFromVendor);
   const [doSaveVendor] = useMutateAction(saveVendor);
