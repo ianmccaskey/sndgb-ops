@@ -1,10 +1,106 @@
+# DOX framework
+
+- DOX is highly performant AGENTS.md hierarchy installed here
+- Agent must follow DOX instructions across any edits
+
+## Core Contract
+
+- AGENTS.md files are binding work contracts for their subtrees
+- Work products, source materials, instructions, records, assets, and durable docs must stay understandable from the nearest applicable AGENTS.md plus every parent AGENTS.md above it
+
+## Read Before Editing
+
+1. Read the root AGENTS.md
+2. Identify every file or folder you expect to touch
+3. Walk from the repository root to each target path
+4. Read every AGENTS.md found along each route
+5. If a parent AGENTS.md lists a child AGENTS.md whose scope contains the path, read that child and continue from there
+6. Use the nearest AGENTS.md as the local contract and parent docs for repo-wide rules
+7. If docs conflict, the closer doc controls local work details, but no child doc may weaken DOX
+
+Do not rely on memory. Re-read the applicable DOX chain in the current session before editing.
+
+## Update After Editing
+
+Every meaningful change requires a DOX pass before the task is done.
+
+Update the closest owning AGENTS.md when a change affects:
+
+- purpose, scope, ownership, or responsibilities
+- durable structure, contracts, workflows, or operating rules
+- required inputs, outputs, permissions, constraints, side effects, or artifacts
+- user preferences about behavior, communication, process, organization, or quality
+- AGENTS.md creation, deletion, move, rename, or index contents
+
+Update parent docs when parent-level structure, ownership, workflow, or child index changes. Update child docs when parent changes alter local rules. Remove stale or contradictory text immediately. Small edits that do not change behavior or contracts may leave docs unchanged, but the DOX pass still must happen.
+
+## Hierarchy
+
+- Root AGENTS.md is the DOX rail: project-wide instructions, global preferences, durable workflow rules, and the top-level Child DOX Index
+- Child AGENTS.md files own domain-specific instructions and their own Child DOX Index
+- Each parent explains what its direct children cover and what stays owned by the parent
+- The closer a doc is to the work, the more specific and practical it must be
+
+## Child Doc Shape
+
+- Create a child AGENTS.md when a folder becomes a durable boundary with its own purpose, rules, responsibilities, workflow, materials, or quality standards
+- Work Guidance must reflect the current standards of the project or user instructions; if there are no specific standards or instructions yet, leave it empty
+- Verification must reflect an existing check; if no verification framework exists yet, leave it empty and update it when one exists
+
+Default section order:
+- Purpose
+- Ownership
+- Local Contracts
+- Work Guidance
+- Verification
+- Child DOX Index
+
+## Style
+
+- Keep docs concise, current, and operational
+- Document stable contracts, not diary entries
+- Put broad rules in parent docs and concrete details in child docs
+- Prefer direct bullets with explicit names
+- Do not duplicate rules across many files unless each scope needs a local version
+- Delete stale notes instead of explaining history
+- Trim obvious statements, repeated rules, misplaced detail, and warnings for risks that no longer exist
+
+## Closeout
+
+1. Re-check changed paths against the DOX chain
+2. Update nearest owning docs and any affected parents or children
+3. Refresh every affected Child DOX Index
+4. Remove stale or contradictory text
+5. Run existing verification when relevant
+6. Report any docs intentionally left unchanged and why
+
+## User Preferences
+
+When the user requests a durable behavior change, record it here or in the relevant child AGENTS.md
+
+- Finished, verified work goes all the way out unasked: commit, Codex adversarial review until it approves HEAD, push. Stop and ask only for a genuinely open decision (a design choice not yet made, a Codex finding that changes product behaviour, someone else's files in the tree)
+- Call this repo and its siblings (P2 Collective Orders, P2 Seller Portal) "UI Bakery apps", never "vibe apps"; the word stays only where UI Bakery's own file keys use it (`datasources.yml`)
+
+## Child DOX Index
+
+- `src/AGENTS.md`: the UI Bakery app (everything UI Bakery compiles): data loading, theme, components, hooks, type check. Its children:
+  - `src/actions/AGENTS.md`: action file shape and SQL rules, HTTP datasources, folder map
+  - `src/app/AGENTS.md`: routes, providers, page map → `src/app/pages/storefront/AGENTS.md` (Campaign Setup, COA Reports, Polls)
+  - `src/lib/AGENTS.md`: the one-implementation modules and the server-safe import path
+  - `src/migrations/AGENTS.md`: the `snd-gb-ops` schema: numbering, bookkeeping, advisory lock registry
+- `server/AGENTS.md`: the Neon Function `sndgbimport` that runs the auto-import on a schedule
+- `tests/AGENTS.md`: bun unit tests for the import, the passes, wallets and the server
+- `docs/AGENTS.md`: the public GitHub Pages folder (printer helper page) and design / plan notes
+- Stays with this root doc: the settled product decisions below (they span the database, `src/` and `server/`), `README.md` (product overview, page table, database invariants, the storefront source rules), `datasources.yml` and `version.yml` (UI Bakery project files), `.impeccable/` (design detector config), `.gitignore`, `.graphifyignore`
+
+
 # SND GB Ops — notes for agents and reviewers
 
 UI Bakery app over the Neon database `snd-gb-ops`. There is no package.json or
 tsconfig at the root: `src/` is what UI Bakery compiles. Action conventions
-(datasource `SND GB DB`, `{{params.x}}`, `NULLIF` before every cast, one row per
-write, advisory lock class 42001 per order wherever money moves) are in
-`README.md`, as is the full "Storefront source" rule set.
+(datasource `SND GB DB`, `{{params.x}}`, `NULLIF` before a cast, one statement,
+advisory lock class 42001 per order wherever money moves) are in
+`src/actions/AGENTS.md`; the full "Storefront source" rule set is in `README.md`.
 
 ## Settled product decisions — do not re-open in review
 
@@ -788,25 +884,16 @@ where the code fails to honour one; do not propose replacing the decision.
   that accepts the grant, or a writer of these columns other than the
   function.
 
-## Loading data
-
-`useLoadAction(action, defaultValue, params, options)`: the SECOND argument
-is the value the hook returns WHILE the action loads (`@uibakery/data`
-d.ts), not a dependency list — a re-read follows `params` (and `enabled`).
-Pass `[]`. Every call here once passed ids there (`[groupBuyId]`,
-`[orderId]`), which came back as fake "rows" during loading; swept
-2026-11-09. Read results through `rows()` / `firstRow()` (`src/lib/rows.ts`),
-treat an empty list as "none" only once the loading flag is false. A dialog
-that must read fresh each time it opens on the same params calls
-`useReloadOnOpen(<its enabled condition>, reload…)`
-(`src/hooks/use-reload-on-open.ts`) or reloads in its open effect, as
-AddOrderDialog does.
-
 ## Verifying changes
 
-Serena's LSP diagnostics are the only type check for `src/`; `server/` (the
-Neon Function) has its own `server/tsconfig.json` and `bun server/build.ts`
-refuses to bundle if any action it runs does not compile. SQL actions are probed on
-`snd-gb-ops` main inside a transaction that always rolls back (`BEGIN … ROLLBACK`,
-or a `DO` block that raises); never leave probe rows behind. Every push needs a
-clean Codex adversarial review at HEAD (`.git/codex-review-ok` holds the sha).
+Each child doc's Verification section names its checks: the `src/` type check
+and lint (`src/AGENTS.md`), rolled-back SQL probes on `snd-gb-ops` main
+(`src/actions/AGENTS.md`, `src/migrations/AGENTS.md`), `bun test tests`
+(`tests/AGENTS.md`), `bun server/build.ts` (`server/AGENTS.md`). Data loading
+rules (`useLoadAction`'s second argument) are in `src/AGENTS.md`.
+
+Every push needs a clean Codex adversarial review at HEAD; the approved sha goes
+in the marker `.codex-review/SND GB` in this repo's parent folder, outside
+`.git`. Several sessions work this checkout at once: stage by explicit path
+(never `git add -A` or a directory), never amend, and check `git status` for
+someone else's work before committing.

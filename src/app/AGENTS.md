@@ -1,0 +1,48 @@
+# src/app — shell, providers, pages
+
+## Purpose
+
+- The SND GB Ops screens: routing, navigation, the selected campaign, the app-level passes, and one folder per page
+
+## Ownership
+
+- `app.tsx`: the router and the provider stack, outermost first: `AppProvider` → `AutoReconProvider` → `AutoAdoptProvider` → `ImportRunnerProvider` → `AutoImportProvider` → `AppLayout`
+- `AppContext.tsx`: signed-in user, campaign list, the selected campaign (localStorage `sndgb.selectedGroupBuyId`), the `app_settings` map, `platformOf` (storefront / base44 / not set up)
+- `layout/AppLayout.tsx`: sidebar and phone navigation labels
+- `ImportRunner.tsx`: the only entry to THE import (`startImport` for the Import button, `runQuiet` for the pass)
+- `AutoImport.tsx`, `AutoRecon.tsx`, `AutoAdopt.tsx`: run the `lib/` passes on their triggers and hold their state for the cards in `components/`
+- `pages/`, one folder per page:
+
+| Route | Nav label | Files | Bound by (root `AGENTS.md` settled decisions) |
+| - | - | - | - |
+| `/` | Dashboard | `HomePage.tsx`, `DashboardCharts.tsx` | group stock funded equally (`lib/payout.ts`) |
+| `/orders` | Orders | `orders/OrdersPage`, `OrderDetailSheet`, `AddOrderDialog` | assistant proposes / operator applies; manual orders (`README.md`); per-order receiving wallet |
+| `/import` | Import | `orders/ImportPage` | storefront is another upstream; one hash per order; auto-import |
+| `/recon` | Reconciliation | `recon/ReconPage` | auto-reconcile; per-order receiving wallet |
+| `/fulfillment` | Fulfillment | `fulfillment/FulfillmentPage`, `ShippingModal` (the Ship dialog) | paid order ships with a pending hash; cancel shipment + upstream lease; label return address; shipments pass |
+| `/receiving` | Receiving | `receiving/` (dashboard, import, inventory, transfers, history, addresses tabs) | label return address |
+| `/vendors` | Vendors | `vendors/VendorsPage` | vendor payment batches; Other items; kit line price; in-house vendors |
+| `/financials` | Financials | `financials/FinancialsPage`, `DispersionTab` | group stock payout; wallets |
+| `/planner` | Planner | `planner/PlannerPage` | wallets pool; in-house vendors |
+| `/products` | Products | `products/ProductsPage`, `CampaignProductsPanel`, `OrderingAppSync` | COA products are digital; campaign lines (panel shared with Campaign Setup) |
+| `/storefront` | Campaign Setup | `storefront/` → `pages/storefront/AGENTS.md` | campaigns only; one guided page; tester preview |
+| `/coa-reports` | COA Reports | `storefront/CoaReportsPage` | COA report mass, purity, endotoxin, blends |
+| `/polls` | Polls | `storefront/PollsPage` | |
+| `/settings` | Settings | `settings/SettingsPage` | every wallet is a `wallets` row; campaign create / status live in Campaign Setup, not here |
+
+## Local Contracts
+
+- Pages start imports and passes only through the providers above, never by calling `lib/` pass steps themselves
+- A new page is a route in `app.tsx`, an entry in `layout/AppLayout.tsx` and a folder under `pages/`; store admin pages do not belong in this app (root `AGENTS.md`)
+- Data loading follows `src/AGENTS.md`
+
+## Work Guidance
+
+## Verification
+
+- `cd src && bun x tsc --noEmit`
+- Screens: the UI Bakery builder Preview (live database, so every write is real)
+
+## Child DOX Index
+
+- `pages/storefront/AGENTS.md`: Campaign Setup and its six steps, COA Reports, Polls

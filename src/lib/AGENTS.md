@@ -1,0 +1,47 @@
+# src/lib — shared logic
+
+## Purpose
+
+- The one implementation of every rule SND GB Ops runs in more than one place (pages, app providers, the server pass, tests), plus provider clients and small helpers
+
+## Ownership
+
+| Module | What it is | Used by |
+| - | - | - |
+| `orderImport.ts` | THE order import (`runOrderImport`): lease, fenced writes, releases, failures, digests | `ImportRunner`, `autoImport`, `server/pass.ts` |
+| `autoImport.ts` | the auto-import pass: what is due, what is held for a person | `AutoImport`, `server/pass.ts` |
+| `autoRecon.ts` | the auto-reconcile pass: verify, re-point, rail | `AutoRecon`, `server/pass.ts` |
+| `autoAdopt.ts` | the ordering-app shipments pass | `AutoAdopt` |
+| `railCorrection.ts` | an order's rail correction, local then upstream | order sheet, `autoRecon` |
+| `pushShipment.ts` | every ship-state write to the ordering app, under the order's upstream lease | Fulfillment, Ship dialog, order sheet, `autoAdopt` |
+| `payout.ts` | per-party payout math | Financials, Dispersion, dashboard |
+| `campaignReadiness.ts` | Campaign Setup's done / to do / needs | Campaign Setup page and steps |
+| `verifyPayment.ts` · `txNet.ts` · `receivingWallet.ts` · `chains.ts` | on-chain lookup of one hash: what our wallet netted per token, against the wallet the order was told to pay; hash shape → networks | Verify buttons, `autoRecon`, assistant |
+| `walletRows.ts` | our wallets as `public.wallets` rows: grouping, EVM twins, pools | Settings, Financials, Planner, Payment options |
+| `parseOrderImport.ts` · `mapB44Order.ts` · `mapStorefrontOrder.ts` | paste / base44 / storefront rows → one `ParsedOrder` shape | Import page, the import, the passes |
+| `assistant.ts` · `useAssistantTools.ts` · `useAssistantHttp.ts` | the read-only assistant, its read tools, its transport | `AskAssistant`, order sheet, Import, Ship dialog, Settings |
+| `base44.ts` | the ordering app's REST client | import, pushes, passes |
+| `moralis.ts` · `helius.ts` · `http.ts` | EVM and Solana providers, fetch with backoff | `verifyPayment`, Financials, Planner |
+| `shippo.ts` · `useShippoHttp.ts` | the Shippo client and its backend transport | Fulfillment, Receiving, Settings |
+| `labelScan.ts` · `imageCapture.ts` · `photoStash.ts` · `photoCoord.ts` · `niimbotPrint.ts` | label scanning, shipment photos, the Niimbot printer helper page | Receiving, Ship dialog, order sheet |
+| `rows.ts` · `dbText.ts` · `fmt.ts` · `csv.ts` · `explorer.ts` · `trackingUrl.ts` · `useStable.ts` · `userDefaults.ts` · `utils.ts` | result normalizing, `'#'`-guard stripping, formatting, CSV headers, explorer and tracking links, stable values, per-admin ship-from default, `cn` | across the app |
+
+## Local Contracts
+
+- One implementation per rule: callers import the module, never re-derive its rule inline (a second import, payout formula, readiness rule or chain-netting reader is a finding in review)
+- The server path imports no React and no `@uibakery/data`: `orderImport`, `autoImport`, `autoRecon` and everything they import are bundled into the Neon Function and run under `bun test`. They reach the database only through injected action functions (`ImportEnv`, `ImportHooks`, `AutoReconDeps`). React hooks live in `use*.ts` files, which stay off that path
+- `campaignReadiness.ts` reads what the database holds and gates no write
+- A chain lookup is given the order's receiving wallets (`order_receiving_wallets`, parsed by `receivingWallet.ts`); a missing wallet is refused, never replaced by the Settings wallet on the client
+- Moralis and Helius are called from the browser with keys from Settings; Shippo and Anthropic only through UI Bakery's backend datasources (`useShippoHttp.ts`, `useAssistantHttp.ts`)
+
+## Work Guidance
+
+## Verification
+
+- `cd src && bun x tsc --noEmit`
+- `bun test tests` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`
+- `bun server/build.ts` when a module on the server path changed
+
+## Child DOX Index
+
+- None

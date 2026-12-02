@@ -1,0 +1,50 @@
+# src/actions — UI Bakery actions
+
+## Purpose
+
+- Every SQL and HTTP call SND GB Ops makes, one file per action; the folder names the app area that owns it
+- The same files are the server's SQL: `server/sql.ts` compiles them for the Neon Function, never a copy
+
+## Ownership
+
+| Folder | Owns |
+| - | - |
+| `assistant/` | the assistant's Messages call (`Anthropic API`, contract in `DATASOURCE.md`) and its audit rows |
+| `campaign/` | campaign lines, admin adjustments incl. Other items, at-cost reallocation, "Mark placed" |
+| `dashboard/` | dashboard stats, MOQ progress, daily series |
+| `financials/` | P&L, expenses, profit split, wallets (`add_receiving_wallet` & co), snapshots, shipping reserve |
+| `fulfillment/` | pack/ship queue, shipment drafts → finalize, cancel, photos, the order upstream lease and pushes, auto-adopt |
+| `groupBuys/` | campaigns: create, update, open for orders, base44 link |
+| `orders/` | orders, items, fees, credits / refunds, manual orders, the import's writes and lease, audit trail |
+| `payments/` | hashes, chain verification, overrides, rejections, network re-point, an order's receiving wallets |
+| `planner/` | the stock plan |
+| `products/` | catalog products, per-campaign ordering-app links, weight / digital flags |
+| `receiving/` | inbound packages, receive addresses, transfers between addresses, direct-ship candidates, inventory |
+| `recon/` | per-order and per-rail reconciliation, pending crypto, the auto-reconcile log |
+| `settings/` | `app_settings` read / write |
+| `shippo/` | Shippo GET / POST (`Shippo API`, contract in `DATASOURCE.md`) |
+| `storefront/` | the `storefront` schema as Ops uses it: Campaign Setup, payment options, testers, visibility, COA reports, polls, the storefront import's reads and screens |
+| `vendors/` | vendors, payment batches, balances |
+
+## Local Contracts
+
+- Shape: a default-exported function returning `action('<name>', 'SQL', { datasourceName: 'SND GB DB', query: \`…\` })`. The file name is the action name, and names are one namespace across all folders
+- `datasourceName` and `query` are string literals in the file: UI Bakery registers only inline SQL, and the server compiles the same text
+- Every SQL action is exactly ONE statement whose only templates are bare `{{params.x}}` (no `$n`, no other `{{ }}`), so it passes `server/sql.ts` `compileAction`. A multi-step write is a data-modifying CTE; a write that needs its lock as a statement of its own, or reads after taking it, is a plpgsql function in `migrations/` that the action calls
+- A param that may arrive blank is cast as `NULLIF({{params.x}}::text, '')::<type>`: UI Bakery binds a JS number as numeric and a blank as `''`, and `''::bigint` / `''::date` fail when the statement is planned
+- A text column that can look numeric (tracking numbers, ZIPs) is selected with a `'#' ||` prefix and shown through `lib/dbText.ts`: the datasource turns digit-only strings into floats
+- Wherever an order's money moves (payments, fees, credits, refunds, write-offs, the money-gated ship paths), the write takes `pg_advisory_xact_lock(42001, <order id>)` first, in the action or in the function it calls; every other lock class is in `migrations/AGENTS.md`
+- HTTP actions run on org-level datasources that live in the UI Bakery workspace, not in git: `shippo/` on `Shippo API`, `assistant/` on `Anthropic API`, each contract in that folder's `DATASOURCE.md`. A build that uses a datasource the workspace lacks breaks UI Bakery's sync: create the datasource before pulling
+- The actions the server runs are listed in `server/pass.ts` `SERVER_ACTIONS`; changing one changes the scheduled import too (rebuild and redeploy `server/`)
+
+## Work Guidance
+
+## Verification
+
+- Probe SQL on `snd-gb-ops` main inside a transaction that always rolls back (`BEGIN … ROLLBACK`, or a `DO` block that raises); never leave probe rows behind
+- `cd src && bun x tsc --noEmit`
+- `bun server/build.ts` from the repo root when a server-run action changed (it compiles every one)
+
+## Child DOX Index
+
+- None

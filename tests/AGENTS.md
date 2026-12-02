@@ -1,0 +1,30 @@
+# tests — bun unit tests
+
+## Purpose
+
+- Pin the rules of the import, the passes, wallet handling and the server without a database or a network
+- They sit outside `src/` so UI Bakery never compiles them
+
+## Ownership
+
+| File | Pins |
+| - | - |
+| `order-import.test.ts` | `lib/orderImport.ts`: the order of writes and what is never written |
+| `auto-import.test.ts` | `lib/autoImport.ts`: what the pass hands the import and what it holds for a person |
+| `order-receiving-wallet.test.ts` | `lib/receivingWallet.ts`, `lib/verifyPayment.ts`, `lib/autoRecon.ts`: checks against the wallet the order was told to pay |
+| `wallet-rows.test.ts` | `lib/walletRows.ts`: grouping, EVM twins, pools |
+| `server-auto-import.test.ts` | `server/`: SQL compiled as UI Bakery binds it, the passes wired as the browser wires them, the trigger-only handler |
+
+## Local Contracts
+
+- Tests import `src/lib` and `server/` and drive them through fake actions (and a faked `fetch` for chain lookups); none opens a database connection or reaches a real provider
+
+## Work Guidance
+
+## Verification
+
+- `bun test tests` from the repo root; `bun install --cwd server` first, or `server-auto-import.test.ts` fails on the missing `pg` package
+
+## Child DOX Index
+
+- None
