@@ -226,14 +226,16 @@ export function StorefrontPage() {
           </p>
         )}
         <p className="text-sm text-muted-foreground mt-1">
-          {base44Only
+          {base44Only && !creating
             ? 'This campaign takes its orders through the base44 ordering app. Its name, fees, dates and status are edited here; its products and the ordering-app link are on Products.'
             : 'Takes a group buy from nothing to released on p2collective.app, in order. Every step saves on its own, so setup can be left and picked up again. The P² store itself is set up in the P2 Collective Orders app.'}
         </p>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] items-start">
-        <div className="lg:sticky lg:top-4">
+      {/* minmax(0,1fr) below lg too: an auto column would grow to the step
+          strip's full width and push every card off a phone's screen */}
+      <div className="grid gap-4 grid-cols-[minmax(0,1fr)] lg:grid-cols-[15rem_minmax(0,1fr)] items-start">
+        <div className="min-w-0 lg:sticky lg:top-4">
           <SetupSteps label="Campaign setup steps" steps={railSteps} active={active} onSelect={goTo} />
         </div>
 
