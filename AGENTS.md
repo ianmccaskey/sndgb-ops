@@ -111,7 +111,9 @@ where the code fails to honour one; do not propose replacing the decision.
   `CampaignProductsPanel` the Products page renders), Storefront details,
   Payment options, Tester preview, Release to members. A vendor, a catalog
   product or a buy wallet a step needs is added in place through the write
-  its own page uses (`saveVendor`, `saveProduct`, `addReceivingWallet`).
+  its own page uses (`saveVendor`, `addReceivingWallet`), a catalog product
+  through the insert-only `addCatalogProduct` (never the `saveProduct`
+  upsert, which would rename an existing SKU for every campaign).
   `src/lib/campaignReadiness.ts` is the one description of done / to do /
   needs for the rail and the release checklist; it reads what the database
   holds and gates no write. "Open for orders" on the preview and release

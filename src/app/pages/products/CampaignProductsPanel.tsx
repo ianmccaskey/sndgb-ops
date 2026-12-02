@@ -3,7 +3,7 @@ import { useMutateAction } from '@uibakery/data';
 import upsertCampaignProduct from '@/actions/campaign/upsertCampaignProduct';
 import markOrderedFromVendor from '@/actions/campaign/markOrderedFromVendor';
 import saveVendor from '@/actions/vendors/saveVendor';
-import saveProduct from '@/actions/products/saveProduct';
+import addCatalogProduct from '@/actions/products/addCatalogProduct';
 import { fmtUSD, fmtNum, fmtDateTime } from '@/lib/fmt';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,8 +21,8 @@ import { Field } from '@/components/Field';
  * (`upsertCampaignProduct`; every refusal is the action's or the database's).
  *
  * A vendor or a catalog product that does not exist yet is added in place
- * ("New…" beside each picker: `saveVendor`, `saveProduct`, the writes the
- * Vendors page and the Product catalog tab use) and selected, so adding a
+ * ("New…" beside each picker: `saveVendor`, the Vendors page's write, and the
+ * insert-only `addCatalogProduct`) and selected, so adding a
  * line never means leaving the form.
  */
 
@@ -65,7 +65,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
   const [doUpsertCampaign] = useMutateAction(upsertCampaignProduct);
   const [doMarkOrdered] = useMutateAction(markOrderedFromVendor);
   const [doSaveVendor] = useMutateAction(saveVendor);
-  const [doSaveProduct] = useMutateAction(saveProduct);
+  const [doAddProduct] = useMutateAction(addCatalogProduct);
 
   // kit demand vs vendor money, per product: demand is live (late upstream
   // edits move it) while kits_paid is history — a gap between them AFTER
@@ -259,7 +259,8 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
       setNpError('Weight must be a positive number in oz (max 2 decimals), or blank.');
       return;
     }
-    // an existing SKU would be renamed by this write: pick it instead
+    // a SKU already in the loaded catalog: pick it instead (the write below
+    // is insert-only, so a SKU this list has not caught up with is refused too)
     const existing = products.find(p => p.sku_code.toLowerCase() === sku.toLowerCase());
     if (existing) {
       setNpError(`${existing.sku_code} is already in the catalog${existing.active ? '. Pick it in the Product list' : ', but inactive. Reactivate it on Products → Product catalog'}.`);
@@ -267,10 +268,12 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     }
     setNpError(''); setNpBusy(true);
     try {
-      const res = await doSaveProduct({ sku_code: sku, name: npName.trim(), mass_label: npMass.trim(), external_id: '', unit_weight_oz: npWeight.trim(), active: true });
+      const res = await doAddProduct({ sku_code: sku, name: npName.trim(), mass_label: npMass.trim(), unit_weight_oz: npWeight.trim() });
       const row = firstOf<{ id: number | string }>(res);
       if (!wrote(res) || !row) {
-        setNpError('Not added — the weight was refused (positive oz, max 2 decimals, or blank).');
+        // nothing was written: the SKU exists (added elsewhere since this list loaded), or the weight was refused
+        reloadProducts();
+        setNpError(`Not added. ${sku} is already in the catalog (the list is reloading: pick it in the Product list), or the weight was refused (positive oz, max 2 decimals, or blank).`);
         return;
       }
       reloadProducts();
