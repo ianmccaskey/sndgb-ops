@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { ExternalLink } from 'lucide-react';
 import type { GoToStep, TesterRow, VisibilityControl } from './types';
-import { CheckRow, VisibilityConfirm, VisibilityLine, useOpenForOrders } from './visibility';
+import { listedOnStorefront, notListedNote, CheckRow, VisibilityConfirm, VisibilityLine, useOpenForOrders } from './visibility';
 
 /**
  * Step 5: the campaign is shown to the tester list only, looked at on
@@ -132,7 +132,7 @@ export function TesterPreviewStep({ groupBuy, hasSettings, lineCount, activeOpti
                     {openForOrders.busy ? 'Opening…' : 'Open for orders'}
                   </Button>
                 ) : undefined}>
-                  {isOpen ? 'Open for orders: testers can place a test order' : `Status is ${groupBuy.status}: testers will see it but cannot place a test order until it is open. While it is hidden or in preview, open still shows it to no other member.`}
+                  {isOpen ? 'Open for orders: testers can place a test order' : `Status is ${groupBuy.status}: ${notListedNote(groupBuy.status)}nobody can place a test order until it is open. While it is hidden or in preview, open still shows it to no other member.`}
                 </CheckRow>
               </ul>
               {openForOrders.error && <p role="alert" className="text-sm text-rose-400">{openForOrders.error}</p>}
@@ -154,7 +154,7 @@ export function TesterPreviewStep({ groupBuy, hasSettings, lineCount, activeOpti
               </a>
               <div>
                 <p className="text-sm font-semibold">Look it over as a tester, and change anything that is not right</p>
-                <p className="text-xs text-muted-foreground">Sign in to p2collective.app with a tester&apos;s account and open the link. Every step stays editable while it is in preview; reload the campaign page there after saving a change.</p>
+                <p className="text-xs text-muted-foreground">Sign in to p2collective.app with a tester&apos;s account and open the link{listedOnStorefront(groupBuy.status) ? ' (it is also listed on Group buys and Home there)' : ''}. Every step stays editable while it is in preview; reload the campaign page there after saving a change.</p>
               </div>
               <ul className="divide-y border-y">
                 <CheckRow ok step="campaign" goTo={goTo}>Name, dates and the admin, shipping and cash fees</CheckRow>
@@ -166,7 +166,7 @@ export function TesterPreviewStep({ groupBuy, hasSettings, lineCount, activeOpti
                     {openForOrders.busy ? 'Opening…' : 'Open for orders'}
                   </Button>
                 ) : undefined}>
-                  {isOpen ? 'Open for orders: a tester can place a test order' : `Status is ${groupBuy.status}: a tester cannot place a test order until it is open`}
+                  {isOpen ? 'Open for orders: a tester can place a test order' : `Status is ${groupBuy.status}: ${notListedNote(groupBuy.status)}a tester cannot place a test order until it is open`}
                 </CheckRow>
               </ul>
               {openForOrders.error && <p role="alert" className="text-sm text-rose-400">{openForOrders.error}</p>}

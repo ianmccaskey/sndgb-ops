@@ -10,6 +10,16 @@ import { RAIL_LABEL, type GoToStep, type TesterRow, type VisibilityControl } fro
 import type { StepKey } from '@/lib/campaignReadiness';
 
 /** One line saying who sees the campaign now. */
+/**
+ * p2collective.app lists a campaign (Group buys, Home) only in these
+ * statuses, for testers as for members (its lib/campaigns/queries.ts
+ * loadSummaries); the campaign's own link opens in any status. Wording
+ * only: nothing here decides what a member sees.
+ */
+export const listedOnStorefront = (status: string) => ['open', 'closed', 'ordering', 'fulfillment'].includes(status);
+export const notListedNote = (status: string) =>
+  listedOnStorefront(status) ? '' : 'it is not listed on Group buys or Home on p2collective.app, even for testers (only its link opens it), and ';
+
 export function VisibilityLine({ visibility, testers }: { visibility: Visibility; testers: TesterRow[] }) {
   if (visibility === 'members') return <span className="text-emerald-300">Published: every signed-in member sees it.</span>;
   if (visibility === 'testers') {
@@ -56,7 +66,7 @@ export function VisibilityConfirm({ vis, groupBuy, storefrontUrl, activeRails, t
         <>
           <p className="font-semibold text-amber-200">Show {groupBuy.name} to testers only?</p>
           <p>
-            {testers.map(t => t.email).join(', ')} will see it at <span className="font-mono text-xs break-all">{storefrontUrl}</span> and can order; no other member sees it anywhere.
+            {testers.map(t => t.email).join(', ')} will see it at <span className="font-mono text-xs break-all">{storefrontUrl}</span>{notOpen ? '' : ' and can order'}; no other member sees it anywhere.{listedOnStorefront(groupBuy.status) ? '' : ` While its status is ${groupBuy.status} it is not listed on Group buys or Home there, even for them: only the link opens it.`}
             {vis.visibility === 'members' ? ' It is published now: members lose sight of it at once, and anyone part-way through an order is refused. Orders already placed stay visible and payable to whoever placed them.' : ''}
             {' '}Orders placed while testing are real: they take order numbers, import into Ops and count in this campaign{notOpen ? `. Campaign status is ${groupBuy.status}: only an open campaign takes orders` : ''}.
           </p>
