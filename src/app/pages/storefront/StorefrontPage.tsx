@@ -59,8 +59,10 @@ export function StorefrontPage() {
   const { groupBuyId, groupBuy, reloadGroupBuys, userName, settings } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   // "+ New campaign…" in the header switcher lands here with ?new=1
-  const creating = searchParams.get('new') === '1' || groupBuyId == null;
-  const enabled = groupBuyId != null;
+  // also when no campaign is selected or the saved selection matches none
+  // (an empty list): there is nothing to edit, only one to create
+  const creating = searchParams.get('new') === '1' || groupBuyId == null || !groupBuy;
+  const enabled = groupBuyId != null && !!groupBuy;
 
   const [rawCs, csLoading, , reloadCs] = useLoadAction(getStorefrontCampaign, [], { group_buy_id: groupBuyId }, { enabled });
   // rows a campaign switch left in flight belong to the other campaign: dropped
