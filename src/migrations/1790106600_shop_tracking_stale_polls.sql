@@ -8,7 +8,8 @@
 -- listed the shipment again, so nothing could correct it.
 --
 --   1. shop_record_tracking: an answer whose carrier event time is earlier
---      than the snapshot's only moves tracking_checked_at.
+--      than the snapshot's — or that has no readable time while the snapshot
+--      has one — only moves tracking_checked_at.
 --   2. shop_tracking_due: RETURNED / FAILURE are polled once a day, like a
 --      DELIVERED shipment whose order did not follow, instead of never. The
 --      120-day window still ends it.
@@ -99,9 +100,11 @@ BEGIN
     RETURN;
   END IF;
 
-  -- an answer older than the snapshot (an overlapping poll that finished late) changes nothing
-  IF v_status IS NOT NULL AND v_date IS NOT NULL
-     AND v_sh.tracking_status_date IS NOT NULL AND v_date < v_sh.tracking_status_date THEN
+  -- an answer older than the snapshot (an overlapping poll that finished
+  -- late) changes nothing; nor does one with no readable carrier time once
+  -- the snapshot has one, since it cannot be shown to be newer
+  IF v_status IS NOT NULL AND v_sh.tracking_status_date IS NOT NULL
+     AND (v_date IS NULL OR v_date < v_sh.tracking_status_date) THEN
     UPDATE storefront.store_shipments sh SET tracking_checked_at = now() WHERE sh.id = v_sh.id;
     RETURN QUERY SELECT v_sh.id, v_o.order_number, v_sh.tracking_status, v_o.status::text, false;
     RETURN;
