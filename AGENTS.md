@@ -261,10 +261,14 @@ where the code fails to honour one; do not propose replacing the decision.
   the storefront CLAIMS the ticket for that one request before reading the
   file (`campaign_media_ticket_claim`), checks the bytes, stores the file
   and calls `attach_campaign_media`, which consumes the ticket within 10
-  minutes of the claim and holds every rule itself (JPEG / PNG / WebP / GIF
-  up to 2 MB, MP4 / WebM up to 8 MB or 4 MB on a line, the key
+  minutes of the claim and holds every rule itself (JPEG / PNG / WebP up
+  to 2 MB, MP4 / WebM up to 8 MB or 4 MB on a line, the key
   `campaigns/<id>/<slot dir>/<uuid>.<ext>`, pixel bounds) and audits under
-  the Ops user's name; a file it refuses is deleted again. Removing an
+  the Ops user's name; a file it refuses is deleted again. Movement comes
+  only as a video (the storefront pauses it off screen and holds it still
+  for reduced motion): no GIF, and the storefront refuses an animated WebP
+  or PNG from its bytes, the one check the database cannot make. Minting
+  and removing share the slot's lock (one-bigint 42050). Removing an
   image (`clear_campaign_media`) first revokes every unused ticket for the
   slot, so an upload in flight cannot put it back. No secret or storage key
   is shared between the apps. The files are public-read under random keys

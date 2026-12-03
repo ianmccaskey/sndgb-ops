@@ -4,8 +4,11 @@
 -- image as well. These images will be different for each buy and we want
 -- the capability for the image to be static or a small mp4 loop").
 --
--- Three slots per storefront campaign, each a still image (JPEG, PNG, WebP,
--- GIF) or a short loop (MP4, WebM):
+-- Three slots per storefront campaign, each a still image (JPEG, PNG, WebP)
+-- or a short loop (MP4, WebM). Movement comes only as a video, which the
+-- storefront can pause off screen and hold still for members who ask for
+-- reduced motion; GIF is not taken, and the storefront refuses an animated
+-- WebP or PNG from its bytes (this database never sees the bytes):
 --   * card    — on the campaign's card on Home and Group buys (and the
 --               landing page's card layout)
 --   * banner  — across the top of the campaign page
@@ -104,7 +107,7 @@ RETURNS bigint
 LANGUAGE sql IMMUTABLE AS $fn$
   SELECT CASE
     WHEN p_slot NOT IN ('card', 'banner', 'product') THEN NULL
-    WHEN p_mime IN ('image/jpeg', 'image/png', 'image/webp', 'image/gif') THEN 2097152          -- 2 MB
+    WHEN p_mime IN ('image/jpeg', 'image/png', 'image/webp') THEN 2097152                       -- 2 MB
     WHEN p_mime IN ('video/mp4', 'video/webm') THEN
       CASE p_slot WHEN 'product' THEN 4194304 ELSE 8388608 END                                   -- 4 MB / 8 MB
   END
@@ -136,6 +139,12 @@ BEGIN
   ELSIF p_line_id IS NOT NULL THEN
     RAISE EXCEPTION 'Only a product image names a product.' USING ERRCODE = 'invalid_parameter_value';
   END IF;
+
+  -- the slot's lock, shared with clear_campaign_media: a ticket is either
+  -- minted before a removal (which then revokes it) or after it (an upload
+  -- started after the removal stands), never unseen beside one
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    'campaign_media_' || p_group_buy_id || ':' || v_slot || ':' || CASE WHEN v_slot = 'product' THEN p_line_id ELSE 0 END, 42050));
 
   -- tickets a day past their end are forgotten (the audit rows keep what was attached)
   DELETE FROM storefront.campaign_media_tickets t WHERE t.expires_at < now() - interval '1 day';
@@ -200,13 +209,12 @@ BEGIN
     WHEN 'image/jpeg' THEN 'jpg'
     WHEN 'image/png'  THEN 'png'
     WHEN 'image/webp' THEN 'webp'
-    WHEN 'image/gif'  THEN 'gif'
     WHEN 'video/mp4'  THEN 'mp4'
     WHEN 'video/webm' THEN 'webm'
   END;
   v_max := storefront.campaign_media_max_bytes(t.slot, p_mime);
   IF v_ext IS NULL OR v_max IS NULL THEN
-    RAISE EXCEPTION 'Upload a JPEG, PNG, WebP or GIF image, or an MP4 or WebM loop.'
+    RAISE EXCEPTION 'Upload a JPEG, PNG or WebP image, or an MP4 or WebM loop.'
       USING ERRCODE = 'invalid_parameter_value';
   END IF;
   IF p_bytes IS NULL OR p_bytes <= 0 OR p_bytes > v_max THEN
@@ -271,11 +279,15 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:slot';
   END IF;
   -- Removing means "no image": an upload for this slot still in flight (another
-  -- tab) must not put one back. Its ticket is revoked FIRST, as its own
-  -- statement: a claim or an attach holding that ticket's row lock is waited
-  -- for (an attach that committed leaves it used, and the DELETE below, a
-  -- fresh statement, sees the slot it filled); a claim or an attach that
-  -- comes later finds the ticket revoked.
+  -- tab) must not put one back. The slot's lock comes first (shared with
+  -- minting: a ticket being minted is committed before the revoke below reads
+  -- the tickets). Then the tickets are revoked as their own statement: a claim
+  -- or an attach holding a ticket's row lock is waited for (an attach that
+  -- committed leaves it used, and the DELETE below, a fresh statement, sees
+  -- the slot it filled); a claim or an attach that comes later finds the
+  -- ticket revoked.
+  PERFORM pg_advisory_xact_lock(hashtextextended(
+    'campaign_media_' || p_group_buy_id || ':' || v_slot || ':' || CASE WHEN v_slot = 'product' THEN coalesce(p_line_id, 0) ELSE 0 END, 42050));
   UPDATE storefront.campaign_media_tickets t
      SET revoked_at = now()
    WHERE t.group_buy_id = p_group_buy_id AND t.slot = v_slot

@@ -33,7 +33,8 @@ type MediaRow = {
 export type MediaLine = { group_buy_product_id: number; product_name: string; sku_code: string; mass_label?: string | null };
 
 const MB = 1048576;
-const STILLS = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+// no GIF: movement comes only as a video, which the storefront can pause and hold still for reduced motion
+const STILLS = ['image/jpeg', 'image/png', 'image/webp'];
 const LOOPS = ['video/mp4', 'video/webm'];
 const ACCEPT = [...STILLS, ...LOOPS].join(',');
 const loopCap = (slot: Slot) => (slot === 'product' ? 4 : 8);
@@ -43,14 +44,15 @@ const SLOT: Record<Slot, { title: string; where: string; ratio: string; aspect: 
   banner: { title: 'Banner', where: 'Across the top of the buy’s page.', ratio: '3:1, e.g. 2400 × 800', aspect: 'aspect-[3/1]' },
   product: { title: 'Product', where: 'Beside the line on the buy’s page.', ratio: 'square, e.g. 800 × 800', aspect: 'aspect-square' },
 };
-const limits = (slot: Slot) => `JPEG, PNG, WebP or GIF up to 2 MB, or an MP4 / WebM loop up to ${loopCap(slot)} MB`;
+const limits = (slot: Slot) => `a still JPEG, PNG or WebP up to 2 MB, or an MP4 / WebM loop up to ${loopCap(slot)} MB`;
 
 /** Why this file won't be taken, before it is sent; null = send it (the storefront checks the bytes either way). */
 function fileProblem(slot: Slot, file: File): string | null {
   if (file.size <= 0) return 'That file is empty.';
   const type = file.type.toLowerCase();
   if (type === 'video/quicktime') return 'Export the loop as MP4 (H.264) or WebM: MOV files don’t play in every browser.';
-  if (type && !STILLS.includes(type) && !LOOPS.includes(type)) return 'Upload a JPEG, PNG, WebP or GIF image, or an MP4 or WebM loop.';
+  if (type === 'image/gif') return 'Export the animation as an MP4 or WebM loop: a GIF can’t be paused for members who turn motion off.';
+  if (type && !STILLS.includes(type) && !LOOPS.includes(type)) return 'Upload a JPEG, PNG or WebP image, or an MP4 or WebM loop.';
   const video = LOOPS.includes(type);
   const cap = video ? loopCap(slot) : 2;
   if (type && file.size > cap * MB) return `Keep ${video ? 'the loop' : 'the image'} under ${cap} MB (this one is ${(file.size / MB).toFixed(1)} MB).`;
