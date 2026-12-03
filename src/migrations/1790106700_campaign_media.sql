@@ -20,27 +20,33 @@
 -- it is: never written, and no reader after this file.
 --
 -- The files live in the p2collective-media Spaces bucket like the sellers'
--- art. UI Bakery cannot sign a Spaces upload, and no secret is shared
--- between the two apps, so an upload is a ONE-TIME TICKET:
+-- art: public-read under a random key, served through the CDN. UI Bakery
+-- cannot sign a Spaces upload, and no secret is shared between the two
+-- apps, so an upload is a ONE-TIME TICKET:
 --   1. Ops (Campaign Setup) asks campaign_media_ticket() for a ticket naming
 --      one slot of one campaign; the plain token goes back to that page once,
---      only its sha256 is kept, and it lives 15 minutes.
+--      only its sha256 is kept, and it can be claimed for 15 minutes. Ops
+--      mints a new ticket for every attempt.
 --   2. The Ops page sends the file to p2collective.app with the token. The
---      storefront asks campaign_media_ticket_scope() first (nothing is read
---      or stored for a token that is unknown, used or expired), checks the
---      file's real type and size from its bytes, stores it under
---      campaigns/<campaign>/<slot>/<uuid>.<ext>, then calls
+--      storefront CLAIMS the ticket first (campaign_media_ticket_claim: one
+--      claim per ticket, so a second request carrying it reads and stores
+--      nothing), then checks the file's real type and size from its bytes,
+--      stores it under campaigns/<campaign>/<slot>/<uuid>.<ext> and calls
 --      attach_campaign_media().
---   3. attach_campaign_media() fills a slot: it consumes the ticket under its
---      row lock, refuses a type, size, key or pixel size outside the rules
---      below (the database enforces them, not only the storefront's own
---      checks), records the media row, points the slot at it and writes the
---      audit row under the name of the Ops user who asked for the ticket.
--- clear_campaign_media() empties a slot (Ops, audited). These two are the
+--   3. attach_campaign_media() fills the slot within 10 minutes of the claim:
+--      it consumes the ticket under its row lock, refuses a type, size, key
+--      or pixel size outside the rules below (the database enforces them,
+--      not only the storefront's own checks), records the media row, points
+--      the slot at it and writes the audit row under the name of the Ops user
+--      who asked for the ticket.
+-- clear_campaign_media() empties a slot (Ops, audited) and first revokes
+-- every unused ticket for it, so an upload still in flight when the image
+-- was removed cannot put it back (the claim, the attach and the revoke meet
+-- on the ticket's row lock, whichever comes first). attach and clear are the
 -- only writers of campaign_media_slots.
 --
 -- Ticket minting and clearing stay owner-only (Ops connects as the owner);
--- the scope read and the attach run as their owner and are granted to the
+-- the claim and the attach run as their owner and are granted to the
 -- least-privilege storefront role when it exists (1790101500), like the
 -- seller media functions of 1790101700.
 
@@ -74,13 +80,20 @@ CREATE TABLE IF NOT EXISTS storefront.campaign_media_tickets (
   group_buy_product_id BIGINT,
   created_by TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  -- the last moment the ticket can be CLAIMED
   expires_at TIMESTAMPTZ NOT NULL,
+  -- the storefront took it for one request (before reading the file)
+  claimed_at TIMESTAMPTZ,
   used_at TIMESTAMPTZ,
   media_id BIGINT REFERENCES storefront.media(id),
+  -- set by clear_campaign_media on every unused ticket of the slot it empties
+  revoked_at TIMESTAMPTZ,
   CONSTRAINT campaign_media_tickets_line_fkey FOREIGN KEY (group_buy_product_id, group_buy_id)
     REFERENCES public.group_buy_products (id, group_buy_id) ON DELETE CASCADE,
   CONSTRAINT campaign_media_tickets_line CHECK ((slot = 'product') = (group_buy_product_id IS NOT NULL)),
-  CONSTRAINT campaign_media_tickets_used CHECK ((used_at IS NULL) = (media_id IS NULL))
+  CONSTRAINT campaign_media_tickets_used CHECK ((used_at IS NULL) = (media_id IS NULL)),
+  CONSTRAINT campaign_media_tickets_used_after_claim CHECK (used_at IS NULL OR claimed_at IS NOT NULL),
+  CONSTRAINT campaign_media_tickets_used_or_revoked CHECK (used_at IS NULL OR revoked_at IS NULL)
 );
 
 -- The byte cap of one file in one slot; NULL = a type no slot takes.
@@ -136,18 +149,23 @@ BEGIN
 END
 $fn$;
 
--- What an unused, unexpired ticket may attach; no row otherwise. Read-only.
-CREATE OR REPLACE FUNCTION storefront.campaign_media_ticket_scope(p_token text)
-RETURNS TABLE (group_buy_id bigint, slot text, group_buy_product_id bigint, expires_at timestamptz)
-LANGUAGE sql STABLE
+-- Take a live ticket for ONE request, before the file is read or stored:
+-- what it may attach, or no row when it is unknown, already claimed, used,
+-- revoked or past its claiming window.
+CREATE OR REPLACE FUNCTION storefront.campaign_media_ticket_claim(p_token text)
+RETURNS TABLE (group_buy_id bigint, slot text, group_buy_product_id bigint)
+LANGUAGE sql VOLATILE
 SECURITY DEFINER
 SET search_path = pg_catalog, storefront
 AS $fn$
-  SELECT t.group_buy_id, t.slot, t.group_buy_product_id, t.expires_at
-  FROM storefront.campaign_media_tickets t
-  WHERE t.token_sha256 = encode(sha256(convert_to(coalesce(p_token, ''), 'UTF8')), 'hex')
-    AND t.used_at IS NULL
-    AND t.expires_at > now()
+  UPDATE storefront.campaign_media_tickets t
+     SET claimed_at = now()
+   WHERE t.token_sha256 = encode(sha256(convert_to(coalesce(p_token, ''), 'UTF8')), 'hex')
+     AND t.claimed_at IS NULL
+     AND t.used_at IS NULL
+     AND t.revoked_at IS NULL
+     AND t.expires_at > now()
+  RETURNING t.group_buy_id, t.slot, t.group_buy_product_id
 $fn$;
 
 CREATE OR REPLACE FUNCTION storefront.attach_campaign_media(p_token text, p_spaces_key text, p_mime text, p_bytes bigint, p_width int, p_height int)
@@ -167,7 +185,12 @@ BEGIN
   SELECT * INTO t FROM storefront.campaign_media_tickets x
    WHERE x.token_sha256 = encode(sha256(convert_to(coalesce(p_token, ''), 'UTF8')), 'hex')
    FOR UPDATE;
-  IF NOT FOUND OR t.used_at IS NOT NULL OR t.expires_at <= now() THEN
+  IF FOUND AND t.revoked_at IS NOT NULL THEN
+    RAISE EXCEPTION 'This image was removed in Ops while the file was uploading. Pick it again if it should still show.'
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- a file is attached only by the request that claimed the ticket, within 10 minutes of the claim
+  IF NOT FOUND OR t.used_at IS NOT NULL OR t.claimed_at IS NULL OR t.claimed_at <= now() - interval '10 minutes' THEN
     RAISE EXCEPTION 'This upload has expired or was already used. Pick the file again in Ops.'
       USING ERRCODE = 'insufficient_privilege';
   END IF;
@@ -247,6 +270,17 @@ BEGIN
     RAISE EXCEPTION 'Pick the card image, the banner or a product to remove the image from.'
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:slot';
   END IF;
+  -- Removing means "no image": an upload for this slot still in flight (another
+  -- tab) must not put one back. Its ticket is revoked FIRST, as its own
+  -- statement: a claim or an attach holding that ticket's row lock is waited
+  -- for (an attach that committed leaves it used, and the DELETE below, a
+  -- fresh statement, sees the slot it filled); a claim or an attach that
+  -- comes later finds the ticket revoked.
+  UPDATE storefront.campaign_media_tickets t
+     SET revoked_at = now()
+   WHERE t.group_buy_id = p_group_buy_id AND t.slot = v_slot
+     AND (v_slot <> 'product' OR t.group_buy_product_id = p_line_id)
+     AND t.used_at IS NULL AND t.revoked_at IS NULL;
   DELETE FROM storefront.campaign_media_slots s
    WHERE s.group_buy_id = p_group_buy_id AND s.slot = v_slot
      AND (v_slot <> 'product' OR s.group_buy_product_id = p_line_id)
@@ -267,12 +301,12 @@ $fn$;
 
 REVOKE EXECUTE ON FUNCTION storefront.campaign_media_ticket(bigint, text, bigint, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.clear_campaign_media(bigint, text, bigint, text) FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION storefront.campaign_media_ticket_scope(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.campaign_media_ticket_claim(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.attach_campaign_media(text, text, text, bigint, int, int) FROM PUBLIC;
 
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p2_storefront') THEN
-    GRANT EXECUTE ON FUNCTION storefront.campaign_media_ticket_scope(text) TO p2_storefront;
+    GRANT EXECUTE ON FUNCTION storefront.campaign_media_ticket_claim(text) TO p2_storefront;
     GRANT EXECUTE ON FUNCTION storefront.attach_campaign_media(text, text, text, bigint, int, int) TO p2_storefront;
     GRANT SELECT ON storefront.campaign_media_slots TO p2_storefront;
   END IF;

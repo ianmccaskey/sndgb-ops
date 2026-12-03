@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLoadAction, useMutateAction } from '@uibakery/data';
 import listCampaignMedia from '@/actions/storefront/listCampaignMedia';
 import createCampaignMediaTicket from '@/actions/storefront/createCampaignMediaTicket';
@@ -68,6 +68,8 @@ export function CampaignMediaCard({ groupBuyId, hasSettings, lines }: { groupBuy
   const [doClear] = useMutateAction(clearCampaignMedia);
   const [busy, setBusy] = useState<string | null>(null);
   const [msg, setMsg] = useState<{ key: string; ok: boolean; text: string } | null>(null);
+  // a message belongs to the campaign it was about
+  useEffect(() => { setMsg(null); }, [groupBuyId]);
 
   const find = (slot: Slot, lineId: number | null) =>
     media.find(m => m.slot === slot && (slot !== 'product' || Number(m.group_buy_product_id) === lineId)) ?? null;
