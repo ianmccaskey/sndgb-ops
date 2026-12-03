@@ -11,20 +11,21 @@
 - `steps/`, one file per step, in order:
   1. `CampaignStep.tsx`: create; name, fees, dates, status (every campaign; a base44 campaign shows only this step)
   2. `ProductsStep.tsx`: renders `products/CampaignProductsPanel`, the same panel the Products page uses
-  3. `StorefrontDetailsStep.tsx`: order-number code, page copy, payment instructions, insurance rate
+  3. `StorefrontDetailsStep.tsx`: order-number code, page copy, payment instructions, insurance rate; under it `CampaignMediaCard.tsx`: the campaign's images (card, banner, one per line)
   4. `PaymentStep.tsx`: payment options, each picking an added wallet
   5. `TesterPreviewStep.tsx`: the tester list and tester preview
   6. `ReleaseStep.tsx`: the release checklist and "Publish to members"
-- `steps/types.ts` (row types, `STOREFRONT_ORIGIN`, rail labels), `steps/visibility.tsx` (who sees the campaign, the visibility controls)
+- `steps/types.ts` (row types, `STOREFRONT_ORIGIN`, `STOREFRONT_MEDIA_ORIGIN` / `campaignMediaUrl` for the media CDN, rail labels), `steps/visibility.tsx` (who sees the campaign, the visibility controls)
 - `CoaReportsPage.tsx`, `PollsPage.tsx`
 
 ## Local Contracts
 
-- The root `AGENTS.md` settled decisions bind this folder: "This app sets up CAMPAIGNS", "Campaign Setup is ONE guided page, and it adds no rule", "A campaign can be shown to testers only", "A campaign runs on ONE ordering platform", "A COA report states the tested mass and the purity", "Every wallet of ours is a `public.wallets` row". In short:
+- The root `AGENTS.md` settled decisions bind this folder: "This app sets up CAMPAIGNS", "Campaign Setup is ONE guided page, and it adds no rule", "A campaign can be shown to testers only", "A campaign runs on ONE ordering platform", "Campaign images are uploaded with a one-time ticket", "A COA report states the tested mass and the purity", "Every wallet of ours is a `public.wallets` row". In short:
   - Campaign-side only: store admin belongs in P2 Collective Orders, member shops in P2 Seller Portal
   - Each step saves on its own through the action it always used; done / to do comes from `lib/campaignReadiness.ts`, and the database enforces what matters
   - Who sees a campaign changes only through `setStorefrontCampaignVisibility`; "Publish to members" is offered only from tester preview; "Open for orders" is the status-only `openGroupBuyForOrders`
   - A vendor, catalog product or buy wallet a step needs is added in place through its own page's write (`saveVendor`, `addCatalogProduct`, `addReceivingWallet`)
+  - Campaign images: each upload is `createCampaignMediaTicket` then a browser `POST` of the file to `${STOREFRONT_ORIGIN}/api/ops/campaign-media` with the ticket; this app never holds a storage key or a shared secret, and its type / size checks only spare a pointless upload (the storefront and `attach_campaign_media` decide). Removing is `clearCampaignMedia`. Images are optional: `campaignReadiness.ts` does not count them
 
 ## Work Guidance
 

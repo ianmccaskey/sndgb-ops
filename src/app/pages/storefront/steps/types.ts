@@ -20,6 +20,9 @@ export type TesterRow = { auth_user_id: string; email: string; name: string | nu
 export type StatsRow = { unpaid: string; payment_submitted: string; paid: string; cancelled: string; not_imported: string; number_collisions: string; last_placed_at: string | null };
 
 export const STOREFRONT_ORIGIN = 'https://p2collective.app';
+/** The p2collective-media bucket's CDN, where campaign images are served (p2collective-app SPACES_CDN_HOST). */
+export const STOREFRONT_MEDIA_ORIGIN = 'https://p2collective-media.nyc3.cdn.digitaloceanspaces.com';
+export const campaignMediaUrl = (spacesKey: string) => `${STOREFRONT_MEDIA_ORIGIN}/${spacesKey.split('/').map(encodeURIComponent).join('/')}`;
 export const RAIL_LABEL: Record<string, string> = { eth: 'Ethereum', sol: 'Solana', base: 'Base', cash: 'Cash' };
 export const storefrontUrlOf = (groupBuyId: number) => `${STOREFRONT_ORIGIN}/group-buys/${groupBuyId}`;
 

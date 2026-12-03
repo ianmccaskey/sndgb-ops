@@ -249,6 +249,25 @@ where the code fails to honour one; do not propose replacing the decision.
   writer of either flag other than the function, a reader that treats
   preview as published, or a preview read that reaches a member who is not
   on the list; do not propose reusing `published` plus a member filter.
+- **Campaign images are uploaded with a one-time ticket** (`1790106700`,
+  Ian 2026-12-02: an image on the buy's card on Home, a banner on its page
+  and one per product, "static or a small mp4 loop"). Three slots in
+  `storefront.campaign_media_slots` (card, banner, one per line; never
+  columns of `campaign_settings`, whose `updated_at` is the details form's
+  save version). Campaign Setup → Storefront details → Images mints a
+  ticket for one slot (`campaign_media_ticket`, 15 minutes, one file, only
+  its sha256 stored, owner-only) and the Ops page sends the file to
+  p2collective.app `/api/ops/campaign-media` with it; the storefront reads
+  the ticket's scope before storing anything, checks the bytes, stores the
+  file and calls `attach_campaign_media`, which consumes the ticket and
+  holds every rule itself (JPEG / PNG / WebP / GIF up to 2 MB, MP4 / WebM up
+  to 8 MB or 4 MB on a line, the key `campaigns/<id>/<slot dir>/<uuid>.<ext>`,
+  pixel bounds) and audits under the Ops user's name. No secret or storage
+  key is shared between the apps. Flag a writer of the slots other than
+  `attach_campaign_media` / `clear_campaign_media`, an upload path that
+  stores a file before the ticket's scope is read, or a rule checked only in
+  Ops or only in the storefront; do not propose a shared upload secret or a
+  URL field instead.
 - **A campaign runs on ONE ordering platform** (`1790101100`): the database
   refuses storefront settings on a base44-linked campaign or one with other-
   source orders, refuses linking a storefront campaign to base44, and refuses

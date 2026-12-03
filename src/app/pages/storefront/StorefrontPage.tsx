@@ -24,6 +24,7 @@ import type { CampaignProduct } from '@/app/pages/products/CampaignProductsPanel
 import { CampaignStep } from './steps/CampaignStep';
 import { ProductsStep } from './steps/ProductsStep';
 import { StorefrontDetailsStep } from './steps/StorefrontDetailsStep';
+import { CampaignMediaCard } from './steps/CampaignMediaCard';
 import { PaymentStep } from './steps/PaymentStep';
 import { TesterPreviewStep } from './steps/TesterPreviewStep';
 import { ReleaseStep } from './steps/ReleaseStep';
@@ -286,6 +287,7 @@ export function StorefrontPage() {
                   onSaved={() => { reloadCs(); reloadGroupBuys(); reloadStats(); }}
                   onDirty={d => setDirty(s => (s.details === d ? s : { ...s, details: d }))}
                 />
+                <CampaignMediaCard groupBuyId={groupBuyId} hasSettings={!!cs} lines={lines} />
               </div>
               <div hidden={!show('payment')}>
                 <PaymentStep groupBuyId={groupBuyId} hasSettings={!!cs} options={options} wallets={wallets} reloadOptions={reloadOpts} reloadWallets={reloadWallets} />

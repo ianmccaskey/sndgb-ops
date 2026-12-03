@@ -25,7 +25,7 @@
 | `/financials` | Financials | `financials/FinancialsPage`, `DispersionTab` | group stock payout; wallets |
 | `/planner` | Planner | `planner/PlannerPage` | wallets pool; in-house vendors |
 | `/products` | Products | `products/ProductsPage`, `CampaignProductsPanel`, `OrderingAppSync` | COA products are digital; campaign lines (panel shared with Campaign Setup) |
-| `/storefront` | Campaign Setup | `storefront/` → `pages/storefront/AGENTS.md` | campaigns only; one guided page; tester preview |
+| `/storefront` | Campaign Setup | `storefront/` → `pages/storefront/AGENTS.md` | campaigns only; one guided page; tester preview; campaign images by one-time ticket |
 | `/coa-reports` | COA Reports | `storefront/CoaReportsPage` | COA report mass, purity, endotoxin, blends |
 | `/polls` | Polls | `storefront/PollsPage` | |
 | `/settings` | Settings | `settings/SettingsPage` | every wallet is a `wallets` row; campaign create / status live in Campaign Setup, not here |
