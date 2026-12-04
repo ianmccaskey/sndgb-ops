@@ -322,6 +322,32 @@ where the code fails to honour one; do not propose replacing the decision.
   a count that includes COA or direct lines, an Ops reader that recomputes
   an order's shipping from them, or a storefront writer of an order's
   shipping that skips the `storefront.pricing` mark.
+- **Orders ship to US addresses only; outside the lower 48 they pay $10
+  more shipping, named apart** (`1790107000`, Ian 2026-12-04: "Only US
+  addresses (including US territories such as puerto rico) can
+  participate. Any shipments outside the continuous 48 states ... incur an
+  additional $10 shipping fee that is noted as such for the customer"; he
+  chose group buys AND the store, and no military AA / AE / AP).
+  `storefront.ship_state_ok(code)` (50 states, DC, PR, GU, VI, AS, MP) binds
+  `state_code` on `storefront.orders`, `storefront.store_orders` and
+  `customer_profiles` by CHECK. `storefront.remote_shipping_usd(code)` is the
+  surcharge (10.00 for AK, HI and the five territories, else 0).
+  `remote_shipping_usd` on both order tables is the part of
+  `shipping_fee_usd` that is the surcharge, and `shipping_fee_usd` stays the
+  WHOLE shipping. So Ops imports it as stated with no change, and payouts,
+  the collective's fee, the P² quote's `customer_shipping_charge_usd` and
+  the PRT order carry it (the shop that ships gets the $10). The member sees
+  it as its own line. The triggers `orders_remote_shipping` /
+  `store_orders_remote_shipping` (BEFORE INSERT, and UPDATE OF state_code,
+  shipping_fee_usd, remote_shipping_usd) refuse a row whose surcharge is not
+  its state's or exceeds its shipping. That is its own rollback floor: an
+  older storefront writes 0 and cannot place a remote order at all. A group
+  buy adds it on top of the shipping step, never inside it. A store order
+  adds it on top of the shop's fee, and a free-shipping count never waives
+  it. The storefront's `lib/customers/ship-region.ts` holds the same two
+  lists. Flag a writer that prices an order without it, a reader that shows
+  the member `shipping_fee_usd` as "Shipping" without taking it out, or a
+  second state list.
 - **The assistant is read-only: it proposes, the operator applies.**
   `src/lib/assistant.ts` + `AskAssistant` explain records and draft text;
   its tools are read tools pinned to the selected campaign
