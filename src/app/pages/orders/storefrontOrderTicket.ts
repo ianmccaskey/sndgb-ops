@@ -9,8 +9,11 @@ import { STOREFRONT_ORIGIN } from '@/app/pages/storefront/steps/types';
  * unknown (no readable answer, a server error, an expired ticket, the rate
  * limit): the form must resend the SAME order, whose client token makes the
  * storefront hand back the order the first try made instead of placing a
- * second. A refusal (409 open orders, 422 a rule) is settled: p2collective.app
- * looks for the form's earlier order before any rule, so nothing was placed.
+ * second. A refusal (409 open orders, 422 a rule) settles a form's FIRST
+ * try: p2collective.app looked for an earlier order of the form before any
+ * rule, and there was no earlier try. It does not settle a resend, whose
+ * earlier try may still be placing the order (MemberOrderDialog keeps the
+ * form locked then).
  */
 
 export type OpenStorefrontOrder = { orderNumber: string; kits: number; totalUsd: string };

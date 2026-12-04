@@ -47,7 +47,9 @@ import { Loader2, Plus, Search, Trash2 } from 'lucide-react';
  * on p2collective.app. One client token per open: a retry after a lost
  * answer gets back the order the first try placed, never a second one. So
  * after an answer that leaves the outcome unknown the form freezes and only
- * the very same order (customer, lines, everything) can be sent again; the
+ * the very same order (customer, lines, everything) can be sent again, until
+ * a resend comes back placed or the operator closes the form: a refusal of a
+ * resend proves nothing, since the first try may still be placing it. The
  * database also refuses the token for any other customer or campaign.
  */
 
@@ -292,10 +294,15 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
       if (!ticket) { setMsg('No order request came back. Reload the page and try again.'); return; }
       const answer = await sendStorefrontOrderTicket(ticket);
       if (!answer.ok) {
-        // unknown whether it was placed: freeze the form on this exact request until an answer settles it
+        // unknown whether it was placed: freeze the form on this exact request
         if (!answer.settled) { setPending(req); setMsg(answer.error); return; }
-        // a refusal: p2collective.app looked for this form's earlier order first, so nothing was placed
-        setPending(null);
+        // a resend refused: the first try may still be placing the order, so the form stays frozen
+        if (pending) {
+          setMsg(`${answer.error} The first try of this order may still go through: close this form and check Orders before placing it again.`);
+          return;
+        }
+        // the form's first try refused: p2collective.app looked for an earlier order of this form first, and
+        // there was no earlier try, so nothing was placed and the form can change
         if (answer.openOrders && answer.openOrders.length > 0) {
           setStoreOpen(answer.openOrders); setAckOpen(false);
           setMsg('This member already has an open order in this buy. Tick "Place a separate order" to place this one too, or add to theirs on p2collective.app.');
