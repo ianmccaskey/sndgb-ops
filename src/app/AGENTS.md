@@ -16,7 +16,7 @@
 | Route | Nav label | Files | Bound by (root `AGENTS.md` settled decisions) |
 | - | - | - | - |
 | `/` | Dashboard | `HomePage.tsx`, `DashboardCharts.tsx` | group stock funded equally (`lib/payout.ts`) |
-| `/orders` | Orders | `orders/OrdersPage`, `OrderDetailSheet`, `AddOrderDialog` | assistant proposes / operator applies; manual orders (`README.md`); per-order receiving wallet |
+| `/orders` | Orders | `orders/OrdersPage`, `OrderDetailSheet`, `AddOrderDialog` | assistant proposes / operator applies; manual orders (`README.md`); per-order receiving wallet; members' COA details (their own load, never in `getOrder`) |
 | `/import` | Import | `orders/ImportPage` | storefront is another upstream; one hash per order; auto-import |
 | `/recon` | Reconciliation | `recon/ReconPage` | auto-reconcile; per-order receiving wallet |
 | `/fulfillment` | Fulfillment | `fulfillment/FulfillmentPage`, `ShippingModal` (the Ship dialog) | paid order ships with a pending hash; cancel shipment + upstream lease; label return address; shipments pass; expedited shipping is flagged |
@@ -26,7 +26,7 @@
 | `/planner` | Planner | `planner/PlannerPage` | wallets pool; in-house vendors |
 | `/products` | Products | `products/ProductsPage`, `CampaignProductsPanel`, `OrderingAppSync` | COA products are digital; campaign lines (panel shared with Campaign Setup) |
 | `/storefront` | Campaign Setup | `storefront/` → `pages/storefront/AGENTS.md` | campaigns only; one guided page; tester preview; campaign images by one-time ticket |
-| `/coa-reports` | COA Reports | `storefront/CoaReportsPage` | COA report mass, purity, endotoxin, blends |
+| `/coa-reports` | COA Reports | `storefront/CoaReportsPage`, `CoaDetailsCard` | COA report mass, purity, endotoxin, blends; members' COA details locked for the lab |
 | `/polls` | Polls | `storefront/PollsPage` | |
 | `/settings` | Settings | `settings/SettingsPage` | every wallet is a `wallets` row; campaign create / status live in Campaign Setup, not here |
 

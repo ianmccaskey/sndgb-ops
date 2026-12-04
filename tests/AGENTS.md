@@ -15,6 +15,7 @@
 | `wallet-rows.test.ts` | `lib/walletRows.ts`: grouping, EVM twins, pools |
 | `shipping-tiers.test.ts` | `lib/shippingTiers.ts`: reading the stored steps, sorting and refusing a typed list, what members are told |
 | `ship-speed.test.ts` | `lib/shipSpeed.ts`: reading the paid-for speed, and which UPS rates meet it |
+| `coa-details.test.ts` | `lib/coaDetails.ts`, `lib/csv.ts` writer: the lab's sheet carries no member identity, formula-guarded cells, website links |
 | `server-auto-import.test.ts` | `server/`: SQL compiled as UI Bakery binds it, the passes wired as the browser wires them, the trigger-only handler |
 
 ## Local Contracts

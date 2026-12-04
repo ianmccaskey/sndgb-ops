@@ -23,7 +23,7 @@
 | `recon/` | per-order and per-rail reconciliation, pending crypto, the auto-reconcile log |
 | `settings/` | `app_settings` read / write |
 | `shippo/` | Shippo GET / POST (`Shippo API`, contract in `DATASOURCE.md`) |
-| `storefront/` | the `storefront` schema as Ops uses it: Campaign Setup, payment options, testers, visibility, campaign images (upload tickets, slots), COA reports, polls, the storefront import's reads and screens |
+| `storefront/` | the `storefront` schema as Ops uses it: Campaign Setup, payment options, testers, visibility, campaign images (upload tickets, slots), COA reports, members' COA details (list, lock for the lab), polls, the storefront import's reads and screens |
 | `vendors/` | vendors, payment batches, balances |
 
 ## Local Contracts

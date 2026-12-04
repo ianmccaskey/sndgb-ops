@@ -26,7 +26,8 @@
 | `moralis.ts` · `helius.ts` · `http.ts` | EVM and Solana providers, fetch with backoff | `verifyPayment`, Financials, Planner |
 | `shippo.ts` · `useShippoHttp.ts` | the Shippo client and its backend transport | Fulfillment, Receiving, Settings |
 | `labelScan.ts` · `imageCapture.ts` · `photoStash.ts` · `photoCoord.ts` · `niimbotPrint.ts` | label scanning, shipment photos, the Niimbot printer helper page | Receiving, Ship dialog, order sheet |
-| `rows.ts` · `dbText.ts` · `fmt.ts` · `csv.ts` · `explorer.ts` · `trackingUrl.ts` · `useStable.ts` · `userDefaults.ts` · `utils.ts` | result normalizing, `'#'`-guard stripping, formatting, CSV headers, explorer and tracking links, stable values, per-admin ship-from default, `cn` | across the app |
+| `coaDetails.ts` | members' COA details (1790107200) as Ops shows them, and the lab's sheet (what goes on each COA, never the member) | COA Reports, order sheet |
+| `rows.ts` · `dbText.ts` · `fmt.ts` · `csv.ts` · `explorer.ts` · `trackingUrl.ts` · `useStable.ts` · `userDefaults.ts` · `utils.ts` | result normalizing, `'#'`-guard stripping, formatting, CSV parsing and writing (`toCsv` / `csvCell`, formula-guarded), explorer and tracking links, stable values, per-admin ship-from default, `cn` | across the app |
 
 ## Local Contracts
 
@@ -41,7 +42,7 @@
 ## Verification
 
 - `cd src && bun x tsc --noEmit`
-- `bun test tests` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`
+- `bun test tests` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `coaDetails` and `csv`'s writer
 - `bun server/build.ts` when a module on the server path changed
 
 ## Child DOX Index

@@ -16,7 +16,7 @@
   5. `TesterPreviewStep.tsx`: the tester list and tester preview
   6. `ReleaseStep.tsx`: the release checklist and "Publish to members"
 - `steps/types.ts` (row types, `STOREFRONT_ORIGIN`, `STOREFRONT_MEDIA_ORIGIN` / `campaignMediaUrl` for the media CDN, rail labels), `steps/visibility.tsx` (who sees the campaign, the visibility controls)
-- `CoaReportsPage.tsx`, `PollsPage.tsx`
+- `CoaReportsPage.tsx` (with `CoaDetailsCard.tsx`: members' COA details for the lab), `PollsPage.tsx`
 
 ## Local Contracts
 
@@ -26,6 +26,7 @@
   - Who sees a campaign changes only through `setStorefrontCampaignVisibility`; "Publish to members" is offered only from tester preview; "Open for orders" is the status-only `openGroupBuyForOrders`
   - A vendor, catalog product or buy wallet a step needs is added in place through its own page's write (`saveVendor`, `addCatalogProduct`, `addReceivingWallet`)
   - Campaign images: each upload is `createCampaignMediaTicket` then a browser `POST` of the file to `${STOREFRONT_ORIGIN}/api/ops/campaign-media` with the ticket; this app never holds a storage key or a shared secret, and its type / size checks only spare a pointless upload (the storefront and `attach_campaign_media` decide). Removing is `clearCampaignMedia`. Images are optional: `campaignReadiness.ts` does not count them
+  - Members' COA details (root `AGENTS.md`, `1790107200`): `CoaDetailsCard.tsx` on COA Reports, storefront campaigns only, lists every live order holding a COA (`listCoaDetails`) and locks / reopens them through `setCoaDetailsLocked` only. "Lock for the lab" locks first, then downloads the sheet read at click time (`lib/coaDetails.ts` `coaLabCsv`); this app never writes the details themselves
 
 ## Work Guidance
 

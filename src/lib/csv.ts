@@ -71,3 +71,20 @@ export function headerIndex(headers: string[], names: string[]): number {
   }
   return -1;
 }
+
+/**
+ * One spreadsheet cell, quoted when it must be. A value that starts with
+ * = + - @ or a tab / carriage return is prefixed with ' so a spreadsheet
+ * shows it as text instead of running it as a formula: exports carry text
+ * members typed (COA names, websites).
+ */
+export function csvCell(v: unknown): string {
+  let s = v == null ? '' : String(v);
+  if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+/** Rows → RFC-4180 CSV text, CRLF line ends, every cell through csvCell. */
+export function toCsv(rows: unknown[][]): string {
+  return rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+}

@@ -712,6 +712,36 @@ where the code fails to honour one; do not propose replacing the decision.
   reads only the vial's own tests. Flag a reader that lets a component's
   figure stand in for the blend's.
 
+- **A member who buys a COA says what goes on it, until the organizers
+  lock it for the lab** (`1790107200`, Ian 2026-12-04: "Customers who
+  order a COA need an additional section after ordering where they can
+  enter the Company/Customer name ..., a website or email address, and
+  ... a 300x300 logo image"; his answers the same day: one set per
+  ORDER, optional, editable until the organizers lock it, logo
+  public-read). `storefront.order_coa_details`, one row per group-buy
+  order holding a COA line (`storefront.order_has_coa`: a line whose SKU
+  is `is_coa_sku`; store orders carry no COA): the name, ONE website or
+  email field (its kind derived by `coa_details_contact_kind`), the logo
+  as a 300 × 300 PNG under `coa-logos/<campaign>/<uuid>.png`. The member
+  writes it on p2collective.app (asked right after ordering, then on the
+  order page) only through `order_coa_details_save()`, with the member
+  from the storefront's session; its BEFORE trigger holds every writer to
+  the order being live, holding a COA and its campaign not locked
+  (`order_coa_details_guard`, the 42070 key shared, the order row FOR
+  SHARE). COA Reports → "Lock for the lab" (`set_coa_details_locked`,
+  42070 exclusive, audited, reopenable) stops changes and downloads the
+  lab's sheet read after the lock; the order sheet shows the details.
+  Nothing about them gates payment, and an order without them gets a
+  plain COA. Audit rows say what changed, never the values; the lab's
+  sheet carries what goes on the COA, never the member's name or email,
+  and every cell is formula-guarded (`lib/csv.ts` `csvCell`). The details
+  stay out of `getOrder`, whose row feeds the assistant. The logo is
+  public under a random key like the campaign images; a replaced or
+  removed one is deleted from the bucket. Flag a writer of the details
+  other than the save function, a member path that names the order or
+  user from the request, a lab export that carries member identity, or a
+  change accepted after the lock.
+
 - **A vendor payment is one batch: product lines plus the sends that
   carried the money, on any mix of rails** (`1790102100`). The Vendors
   page records through `addVendorPaymentBatch` → `record_vendor_payment_batch()`

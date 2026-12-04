@@ -7,6 +7,7 @@ import addStorefrontCoaReport from '@/actions/storefront/addStorefrontCoaReport'
 import updateStorefrontCoaReport from '@/actions/storefront/updateStorefrontCoaReport';
 import deleteStorefrontCoaReport from '@/actions/storefront/deleteStorefrontCoaReport';
 import { useApp, platformOf } from '@/app/AppContext';
+import { CoaDetailsCard } from './CoaDetailsCard';
 import { rows } from '@/lib/rows';
 import { fmtDate } from '@/lib/fmt';
 import { Button } from '@/components/ui/button';
@@ -574,6 +575,11 @@ export function CoaReportsPage() {
           })}
         </CardContent>
       </Card>
+
+      {/* members' name, website or email, and logo for the COAs they bought (1790107200); storefront campaigns only */}
+      {groupBuyId != null && groupBuy && platformOf(groupBuy) === 'storefront' && (
+        <CoaDetailsCard groupBuyId={groupBuyId} campaignName={groupBuy.name} userName={userName} />
+      )}
     </div>
   );
 }

@@ -51,6 +51,7 @@ import { B44_DEFAULT_APP_ID, getB44Order, updateB44Order } from '@/lib/base44';
 import { UPSTREAM_METHOD } from '@/lib/chains';
 import { correctOrderRail } from '@/lib/railCorrection';
 import { normalizeTxHash, canonicalTxRef } from '@/lib/parseOrderImport';
+import { Link } from 'react-router-dom';
 import { useApp } from '@/app/AppContext';
 import { rows, firstRow, dbText } from '@/lib/rows';
 import { useReloadOnOpen } from '@/hooks/use-reload-on-open';
@@ -79,6 +80,9 @@ type FixResult = { ok: boolean; message: string };
 import { useAssistantTools } from '@/lib/useAssistantTools';
 import { Sparkles, Zap } from 'lucide-react';
 import { isExpedited, shipSpeedLabel } from '@/lib/shipSpeed';
+import getOrderCoaDetails from '@/actions/orders/getOrderCoaDetails';
+import { coaWebsiteHref } from '@/lib/coaDetails';
+import { campaignMediaUrl } from '@/app/pages/storefront/steps/types';
 
 type OrderRow = {
   id: number; order_number: string; external_id: string | null; status: string; group_buy_id: number;
@@ -142,6 +146,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   useReloadOnOpen(open, reloadSheetWallets);
   const [rawShipRows, , , reloadShipRows] = useLoadAction(listOrderShipments, [], { order_id: orderId }, { enabled: open });
   const [rawShipPhotos, , , reloadShipPhotos] = useLoadAction(listShipmentPhotos, [], { order_id: orderId }, { enabled: open });
+  // what the member wants printed on the COA this order bought (1790107200): member fields, so a load of its
+  // own and never part of getOrder's row (the assistant's facts); re-read on every open, members change it
+  const [rawCoa, , , reloadCoa] = useLoadAction(getOrderCoaDetails, [], { order_id: orderId }, { enabled: open });
+  useReloadOnOpen(orderId, reloadCoa);
+  const coa = firstRow<{ state: string | null; display_name: string | null; contact: string | null; contact_kind: string | null; logo_key: string | null; updated_at: string | null; locked_at: string | null }>(rawCoa);
   const shipPhotos = rows<{ id: number; shipment_id: number; thumb_data: string }>(rawShipPhotos);
   const [viewShipPhoto, setViewShipPhoto] = useState<string | null>(null);
   const [doGetShipPhoto] = useMutateAction(getShipmentPhoto);
@@ -1662,6 +1671,36 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                 )}
                 <div className="text-xs text-muted-foreground mt-1">Placed {fmtDateTime(o.placed_at)} · rail: {o.payment_rail}</div>
               </div>
+
+              {coa && (coa.state === 'open' || coa.state === 'locked') && (
+                <div className="rounded border p-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase">On the COA</span>
+                    <span className="text-xs text-muted-foreground">
+                      {coa.state === 'locked' ? `locked for the lab ${fmtDateTime(coa.locked_at)}` : 'the member can still change it'} · <Link to="/coa-reports" className="text-cyan-300 hover:underline">COA Reports</Link>
+                    </span>
+                  </div>
+                  {coa.display_name != null ? (
+                    <div className="mt-1.5 flex items-start gap-3">
+                      {coa.logo_key ? (
+                        <a href={campaignMediaUrl(coa.logo_key)} target="_blank" rel="noreferrer" title="Open the 300 × 300 PNG">
+                          <img src={campaignMediaUrl(coa.logo_key)} alt="Logo for the COA" className="h-12 w-12 rounded border object-contain bg-white/5" />
+                        </a>
+                      ) : null}
+                      <div className="min-w-0">
+                        <div className="font-medium break-words">{dbText(coa.display_name)}</div>
+                        {coa.contact && (() => {
+                          const href = coaWebsiteHref(coa.contact, coa.contact_kind);
+                          return <div className="text-xs break-all">{href ? <a href={href} target="_blank" rel="noreferrer nofollow" className="text-cyan-300 hover:underline">{coa.contact}</a> : coa.contact}</div>;
+                        })()}
+                        {!coa.logo_key && <div className="text-xs text-muted-foreground">No logo</div>}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs text-amber-300">No name or logo given yet: this COA prints plain unless the member adds them on p2collective.app.</p>
+                  )}
+                </div>
+              )}
 
               {o.customer_note && (
                 <div className="rounded border border-amber-200 bg-amber-400/5 p-2 text-amber-200">
