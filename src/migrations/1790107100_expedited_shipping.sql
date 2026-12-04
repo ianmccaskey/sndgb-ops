@@ -157,7 +157,11 @@ CREATE TRIGGER orders_ship_speed_offered
 --     an order committed finds that order; an order check that runs after a
 --     product committed reads it digital. The product path takes no order
 --     row lock (p_lock_order false), so the two paths never wait on each other
---     in a cycle.
+--     in a cycle;
+--   * one key for all product checks, 'ship_box_products' (same seed), taken
+--     exclusive before the per-product key by every product turning digital:
+--     two products of one order turning digital at once are checked one
+--     after the other. Order checks never take it.
 DROP FUNCTION IF EXISTS storefront.assert_ship_speed_box(bigint);
 CREATE OR REPLACE FUNCTION storefront.assert_ship_speed_box(p_order_id bigint, p_lock_order boolean DEFAULT true) RETURNS void
 LANGUAGE plpgsql AS $fn$
@@ -247,10 +251,15 @@ LANGUAGE plpgsql AS $fn$
 DECLARE
   v_order bigint;
 BEGIN
-  -- exclusive BEFORE the order search: an order check holding it shared
-  -- finishes (and commits) first, so the search below, a new statement, finds
-  -- the order it committed; one that comes later waits and reads the product
-  -- digital (see assert_ship_speed_box)
+  -- two products turning digital at once (each the last other line we ship
+  -- of one order) are checked one after the other: every product check holds
+  -- this one key first, so the second reads the first's product digital.
+  -- Order checks never take it, so it adds no cycle with them.
+  PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_products', 42060));
+  -- then this product's key exclusive, BEFORE the order search: an order check
+  -- holding it shared finishes (and commits) first, so the search below, a new
+  -- statement, finds the order it committed; one that comes later waits and
+  -- reads the product digital (see assert_ship_speed_box)
   PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_product_' || NEW.id, 42060));
   FOR v_order IN
     SELECT DISTINCT i.order_id
