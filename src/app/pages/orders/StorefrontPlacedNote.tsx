@@ -46,7 +46,7 @@ export function StorefrontPlacedNote({ placedBy, noAccount, storefrontOrderId, s
       }
       if (!ticket) { setMsg({ ok: false, text: 'No cancel request came back. Reload and try again.' }); return; }
       const answer = await sendStorefrontOrderTicket(ticket);
-      if (!answer.ok) { setMsg({ ok: false, text: answer.lost ? 'p2collective.app could not be reached, so whether it cancelled is unknown. Reload the order before trying again.' : answer.error }); return; }
+      if (!answer.ok) { setMsg({ ok: false, text: answer.settled ? answer.error : `${answer.error} Reload the order to see whether it was cancelled before trying again.` }); return; }
       setAsking(false);
       setMsg({ ok: true, text: 'Cancelled on p2collective.app. The import cancels it here within a minute or two.' });
       if (groupBuyId != null) autoImport.runNow(groupBuyId, 'Order cancelled from Ops');

@@ -45,7 +45,10 @@ import { Loader2, Plus, Search, Trash2 } from 'lucide-react';
  * with no account. Such an order is priced and imported the same, nobody
  * sees it on the app and nothing is emailed; its order sheet can cancel it
  * on p2collective.app. One client token per open: a retry after a lost
- * answer gets back the order the first try placed, never a second one.
+ * answer gets back the order the first try placed, never a second one. So
+ * after an answer that leaves the outcome unknown the form freezes and only
+ * the very same order (customer, lines, everything) can be sent again; the
+ * database also refuses the token for any other customer or campaign.
  */
 
 type MemberOrder = { order_number: string; status: string; total_usd: string; admin_fee_usd: string; placed_at: string; placed_by: string | null };
@@ -59,6 +62,8 @@ type CampaignRow = { published: boolean; tester_preview: boolean; insurance_rate
 type Line = { key: number; gbp: string; qty: string; direct: boolean };
 /** `email`: the normalized address the answer is for; any edit of the field drops the answer (and any still in flight) */
 type Lookup = { state: 'idle' } | { state: 'loading' } | { state: 'found'; member: Member; email: string } | { state: 'none'; email: string } | { state: 'error'; text: string };
+/** An order sent whose outcome is unknown: only this exact request may be sent again. */
+type Pending = { forEmail: string; noAccount: boolean; requestJson: string };
 type Placed = { orderNumber: string; created: boolean; forAccount: boolean; totalUsd?: string | null; adminFeeUsd?: string | null; shippingFeeUsd?: string | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -135,6 +140,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   const [msg, setMsg] = useState('');
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [importedId, setImportedId] = useState<number | null>(null);
+  const [pending, setPending] = useState<Pending | null>(null);
   // bumped by every lookup and every edit of the email: a lookup answering after either is dropped
   const lookupSeq = useRef(0);
 
@@ -147,7 +153,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     setOptionId(''); setSpeed('standard'); setInsurance(false); setNote('');
     setLines([{ key: 1, gbp: '', qty: '1', direct: false }]);
     setAckOpen(false); setStoreOpen(null); setClientToken(mintClientToken());
-    setSaving(false); setMsg(''); setPlaced(null); setImportedId(null);
+    setSaving(false); setMsg(''); setPlaced(null); setImportedId(null); setPending(null);
     if (groupBuyId != null) { reloadProducts(); reloadOptions(); reloadCampaign(); }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -240,6 +246,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
 
   const submit = async () => {
     if (groupBuyId == null) return;
+    if (pending) { await send(pending); return; }
     const err = validate();
     if (err) { setMsg(err); return; }
     const option = options.find(o => String(o.id) === optionId);
@@ -259,26 +266,36 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
         ? { contact_name: name.trim(), phone: phone.trim(), address_line1: line1.trim(), address_line2: line2.trim(), city: city.trim(), state_code: state.trim().toUpperCase(), postal_code: zip.trim() }
         : null,
     };
+    // the address the accepted lookup answered for (validate() checked it is still the one in the field)
+    const forEmail = lookup.state === 'found' || lookup.state === 'none' ? lookup.email : email.trim().toLowerCase();
+    await send({ forEmail, noAccount: !member, requestJson: JSON.stringify(request) });
+  };
+
+  // one attempt: mint a ticket for exactly this request and hand it to p2collective.app
+  const send = async (req: Pending) => {
+    if (groupBuyId == null) return;
     setSaving(true); setMsg('');
     try {
-      // the address the accepted lookup answered for (validate() checked it is still the one in the field)
-      const forEmail = lookup.state === 'found' || lookup.state === 'none' ? lookup.email : email.trim().toLowerCase();
       let ticket: string | null;
       try {
         ticket = ticketOf(await doTicket({
-          group_buy_id: groupBuyId, email: forEmail,
-          no_account: member ? '' : 'true', request: JSON.stringify(request), actor: userName,
+          group_buy_id: groupBuyId, email: req.forEmail,
+          no_account: req.noAccount ? 'true' : '', request: req.requestJson, actor: userName,
         }) as unknown);
       } catch (e: unknown) {
         const text = e instanceof Error ? e.message : 'The order request could not be made.';
-        // the account went away, or appeared, since the lookup: look again
-        if (/No p2collective\.app account uses that email/.test(text)) { lookupSeq.current += 1; setLookup({ state: 'none', email: forEmail }); setNoAccount(false); }
+        // the account went away, or appeared, since the lookup: look again (never while an outcome is unknown)
+        if (!pending && /No p2collective\.app account uses that email/.test(text)) { lookupSeq.current += 1; setLookup({ state: 'none', email: req.forEmail }); setNoAccount(false); }
         setMsg(text);
         return;
       }
       if (!ticket) { setMsg('No order request came back. Reload the page and try again.'); return; }
       const answer = await sendStorefrontOrderTicket(ticket);
       if (!answer.ok) {
+        // unknown whether it was placed: freeze the form on this exact request until an answer settles it
+        if (!answer.settled) { setPending(req); setMsg(answer.error); return; }
+        // a refusal: p2collective.app looked for this form's earlier order first, so nothing was placed
+        setPending(null);
         if (answer.openOrders && answer.openOrders.length > 0) {
           setStoreOpen(answer.openOrders); setAckOpen(false);
           setMsg('This member already has an open order in this buy. Tick "Place a separate order" to place this one too, or add to theirs on p2collective.app.');
@@ -287,6 +304,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
         setMsg(answer.error);
         return;
       }
+      setPending(null);
       setPlaced({ orderNumber: answer.orderNumber, created: answer.created !== false, forAccount: answer.forAccount !== false, totalUsd: answer.totalUsd, adminFeeUsd: answer.adminFeeUsd, shippingFeeUsd: answer.shippingFeeUsd });
       // bring it into Ops now rather than at the next scheduled look
       autoImport.runNow(groupBuyId, 'Order placed from Ops');
@@ -343,6 +361,13 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
           </div>
         ) : (
           <form className="space-y-5" onSubmit={e => { e.preventDefault(); submit(); }}>
+            {pending && (
+              <div className="rounded-md border border-amber-400/40 bg-amber-400/10 p-3 text-sm space-y-1">
+                <p className="font-semibold text-amber-200">This order may already be placed.</p>
+                <p className="text-xs text-amber-100">p2collective.app didn't give a clear answer. Send the same order again to find out: if the first try went through you get that order back, never a second one. The form is locked until then; to place a different order, close this and start again after checking Orders.</p>
+              </div>
+            )}
+            <fieldset disabled={!!pending} className="space-y-5 disabled:opacity-60">
             <fieldset className="space-y-3">
               <legend className="text-sm font-medium">Customer</legend>
               <div className="flex items-end gap-2">
@@ -523,12 +548,14 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
               </>
             )}
 
+            </fieldset>
+
             {msg && <p className="text-sm text-rose-400">{msg}</p>}
 
             <div className="flex items-center justify-end gap-2">
-              <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
-              <Button type="submit" disabled={saving || !!blocker || (!member && !noAccount) || products.length === 0}>
-                {saving ? 'Placing…' : 'Place order'}
+              <Button type="button" variant="outline" disabled={saving} onClick={onClose}>{pending ? 'Close' : 'Cancel'}</Button>
+              <Button type="submit" disabled={saving || (!pending && (!!blocker || (!member && !noAccount) || products.length === 0))}>
+                {saving ? 'Sending…' : pending ? 'Send the same order again' : 'Place order'}
               </Button>
             </div>
           </form>

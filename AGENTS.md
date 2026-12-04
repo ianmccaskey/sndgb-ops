@@ -304,7 +304,10 @@ where the code fails to honour one; do not propose replacing the decision.
   (`ops_order_ticket_use`). `storefront.orders.placed_by` names the Ops
   user (null = the member placed it); a deferred trigger refuses an order
   with `placed_by` and no used ticket for that user and member, and neither
-  it nor `auth_user_id` ever changes. The no-account override stores
+  it nor `auth_user_id` ever changes. A form's client token places one Ops
+  order (`orders_ops_client_token`; a ticket reusing it for another customer
+  or campaign is refused), and after an answer that leaves the outcome
+  unknown the dialog resends only that same order. The no-account override stores
   `auth_user_id` NULL (CHECK `orders_owner_or_ops`): priced, capped,
   numbered and imported like any other, seen and emailed by nobody, and
   cancelled from its order sheet through `ops_order_cancel_ticket` (a

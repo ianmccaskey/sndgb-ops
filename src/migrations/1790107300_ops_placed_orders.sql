@@ -44,8 +44,12 @@
 --     that same Ops user for that same member (or for no account);
 --   * orders_owner_fixed: neither column changes once written, so an order
 --     never moves between members or gains or loses its owner;
---   * orders_no_account_client_token: a retried no-account placement finds
---     its order (members keep sf_orders_client_token_uniq).
+--   * orders_ops_client_token: an Ops form's client token belongs to ONE
+--     Ops-placed order, so a retry of that form finds its order (a
+--     no-account one included; members keep sf_orders_client_token_uniq),
+--     and ops_order_ticket refuses a ticket that would reuse the token for
+--     another customer or campaign (a form whose first answer was lost and
+--     whose customer was then changed).
 -- A no-account order cannot be cancelled on the app by anyone, so Ops cancels
 -- it the same way: ops_order_cancel_ticket() for that order only (a member
 -- cancels their own, including one Ops placed for them), claimed and used
@@ -65,9 +69,10 @@ ALTER TABLE storefront.orders DROP CONSTRAINT IF EXISTS orders_owner_or_ops;
 ALTER TABLE storefront.orders ADD CONSTRAINT orders_owner_or_ops
   CHECK (auth_user_id IS NOT NULL OR placed_by IS NOT NULL);
 
--- a retried no-account placement finds the order its first attempt made
-CREATE UNIQUE INDEX IF NOT EXISTS orders_no_account_client_token
-  ON storefront.orders (client_token) WHERE auth_user_id IS NULL;
+-- an Ops form's client token places ONE order: a retry of the form finds it
+-- (a no-account order always has placed_by, CHECK orders_owner_or_ops)
+CREATE UNIQUE INDEX IF NOT EXISTS orders_ops_client_token
+  ON storefront.orders (client_token) WHERE placed_by IS NOT NULL;
 
 CREATE OR REPLACE FUNCTION storefront.orders_owner_fixed()
 RETURNS trigger
@@ -124,6 +129,7 @@ DECLARE
   v_member uuid;
   v_lines  int;
   v_token  text;
+  v_prior  record;
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM storefront.campaign_settings cs WHERE cs.group_buy_id = p_group_buy_id) THEN
     RAISE EXCEPTION 'This campaign is not set up on p2collective.app, so its orders are added as Ops orders.'
@@ -158,6 +164,16 @@ BEGIN
   ELSIF v_member IS NULL THEN
     RAISE EXCEPTION 'No p2collective.app account uses that email.'
       USING ERRCODE = 'no_data_found', HINT = 'no-account';
+  END IF;
+
+  -- this form already placed an order (its answer may have been lost): a retry must be for the same
+  -- customer and campaign, so it finds that order instead of placing a second one for someone else
+  SELECT o.order_number, o.auth_user_id, o.group_buy_id INTO v_prior
+    FROM storefront.orders o
+   WHERE o.client_token = (p_request->>'client_token')::uuid AND o.placed_by IS NOT NULL;
+  IF FOUND AND (v_prior.auth_user_id IS DISTINCT FROM v_member OR v_prior.group_buy_id <> p_group_buy_id) THEN
+    RAISE EXCEPTION 'This form already placed order % for another customer. Close it and start a new order.', v_prior.order_number
+      USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
 
   -- tickets a day past their end are forgotten (the orders and their audit rows keep what was placed)
