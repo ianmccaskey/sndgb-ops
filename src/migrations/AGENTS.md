@@ -34,6 +34,7 @@
 | two-int | 42022 | `hashtext(canonical tx hash)` | storefront payment claims (the storefront's class, shared) |
 | two-int | 42040 | `hashtext(giveaway id)` | giveaways: entries shared, draw / claim / admin writes exclusive |
 | one-bigint | 42050 | `'campaign_media_' || group_buy_id || ':' || slot || ':' || line id (0 for card and banner)` | a campaign image slot: ticket minting and removal (`1790106700`; the claim and the attach meet the removal on the ticket's row lock instead) |
+| one-bigint | 42060 | `'ship_box_product_' || product_id` | the expedited-shipping box rule (`1790107100`): every order check (`storefront.assert_ship_speed_box`) holds it SHARED for its lines' products, ascending; a product turning digital takes it EXCLUSIVE before it looks for orders |
 
 - Lock order where several are taken: order shipments 42001 (order) → 42007 (products, ascending) → 42006 (tracking); direct-ship transfers 42004 (address, on create) → 42005 `direct_line_` → 42006 → rows (the transfer, then the order `FOR UPDATE`), never 42001
 - p2collective-app takes its own classes in this same database (42010 order placement per campaign and others): grep its `lib/` for `pg_advisory_xact_lock` too. A new lock domain takes an unused class and a row in the table above

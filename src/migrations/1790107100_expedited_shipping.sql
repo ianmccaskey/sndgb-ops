@@ -37,9 +37,11 @@
 --   * storefront.assert_ship_speed_box(order), run at commit by deferred
 --     constraint triggers on storefront.orders, storefront.order_items (a
 --     line deleted, made direct-ship or moved, the order row untouched) and
---     public.products (a product turning digital), each under the order's
---     row lock so concurrent changes to one order are checked one after
---     the other: an upgraded live order holds at least one line WE ship. A COA report (digital) and a
+--     public.products (a product turning digital), under the order's row
+--     lock and a per-product advisory lock (one-bigint, seed 42060, key
+--     'ship_box_product_' || product_id: shared by order checks, exclusive
+--     for a product turning digital) so concurrent changes are checked one
+--     after the other: an upgraded live order holds at least one line WE ship. A COA report (digital) and a
 --     vendor-direct line never go in our box, so an order of only those
 --     cannot pay for a faster one.
 --
@@ -139,24 +141,53 @@ CREATE TRIGGER orders_ship_speed_offered
 -- direct_ship, not a digital product). It judges the order as it stands when
 -- called, so the deferred triggers below, which run at commit, see what the
 -- whole transaction left, whichever table it changed.
-CREATE OR REPLACE FUNCTION storefront.assert_ship_speed_box(p_order_id bigint) RETURNS void
+--
+-- Locks, so two transactions can never both pass on each other's uncommitted
+-- change (each lock is taken BEFORE the read it protects, and every read below
+-- is its own statement, so under read committed it sees what the transaction
+-- it waited for committed):
+--   * the order's row lock (p_lock_order, every order / line check): two
+--     transactions that each take away a different line we ship of one order
+--     are checked one after the other;
+--   * a per-product advisory lock, one-bigint
+--     hashtextextended('ship_box_product_' || product_id, 42060): the order
+--     check holds it SHARED for every product of its lines (ascending id), a
+--     product turning digital takes it EXCLUSIVE before it looks for orders.
+--     Whichever comes second sees the first: a product check that runs after
+--     an order committed finds that order; an order check that runs after a
+--     product committed reads it digital. The product path takes no order
+--     row lock (p_lock_order false), so the two paths never wait on each other
+--     in a cycle.
+DROP FUNCTION IF EXISTS storefront.assert_ship_speed_box(bigint);
+CREATE OR REPLACE FUNCTION storefront.assert_ship_speed_box(p_order_id bigint, p_lock_order boolean DEFAULT true) RETURNS void
 LANGUAGE plpgsql AS $fn$
 DECLARE
   v_speed text;
   v_status text;
   v_number text;
+  v_product bigint;
 BEGIN
-  -- the order's row lock serializes every check of one order: two transactions
-  -- that each take away a different line we ship cannot both pass on the
-  -- other's not-yet-committed line. The second waits here for the first to
-  -- commit, and its line read below is a new statement, so (read committed)
-  -- it sees what the first left. Callers that check several orders lock them
-  -- in ascending id.
-  SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
-  FROM storefront.orders o WHERE o.id = p_order_id
-  FOR NO KEY UPDATE;
+  IF p_lock_order THEN
+    SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
+    FROM storefront.orders o WHERE o.id = p_order_id
+    FOR NO KEY UPDATE;
+  ELSE
+    SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
+    FROM storefront.orders o WHERE o.id = p_order_id;
+  END IF;
   IF NOT FOUND OR v_speed = 'standard' OR v_status = 'cancelled' THEN
     RETURN;
+  END IF;
+  IF p_lock_order THEN
+    FOR v_product IN
+      SELECT DISTINCT gbp.product_id
+      FROM storefront.order_items i
+      JOIN public.group_buy_products gbp ON gbp.id = i.group_buy_product_id
+      WHERE i.order_id = p_order_id
+      ORDER BY gbp.product_id
+    LOOP
+      PERFORM pg_advisory_xact_lock_shared(hashtextextended('ship_box_product_' || v_product, 42060));
+    END LOOP;
   END IF;
   IF NOT EXISTS (
     SELECT 1
@@ -189,11 +220,15 @@ CREATE CONSTRAINT TRIGGER orders_ship_speed_needs_box
 CREATE OR REPLACE FUNCTION storefront.order_items_ship_speed_needs_box() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
 BEGIN
-  IF TG_OP IN ('UPDATE', 'DELETE') THEN
-    PERFORM storefront.assert_ship_speed_box(OLD.order_id);
-  END IF;
-  IF TG_OP IN ('INSERT', 'UPDATE') AND (TG_OP = 'INSERT' OR NEW.order_id IS DISTINCT FROM OLD.order_id) THEN
+  IF TG_OP = 'INSERT' THEN
     PERFORM storefront.assert_ship_speed_box(NEW.order_id);
+  ELSIF TG_OP = 'DELETE' OR NEW.order_id = OLD.order_id THEN
+    PERFORM storefront.assert_ship_speed_box(OLD.order_id);
+  ELSE
+    -- a line moved between orders: both checked, the two order locks taken
+    -- in ascending id so two opposite moves cannot deadlock
+    PERFORM storefront.assert_ship_speed_box(LEAST(OLD.order_id, NEW.order_id));
+    PERFORM storefront.assert_ship_speed_box(GREATEST(OLD.order_id, NEW.order_id));
   END IF;
   RETURN NULL;
 END
@@ -212,6 +247,11 @@ LANGUAGE plpgsql AS $fn$
 DECLARE
   v_order bigint;
 BEGIN
+  -- exclusive BEFORE the order search: an order check holding it shared
+  -- finishes (and commits) first, so the search below, a new statement, finds
+  -- the order it committed; one that comes later waits and reads the product
+  -- digital (see assert_ship_speed_box)
+  PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_product_' || NEW.id, 42060));
   FOR v_order IN
     SELECT DISTINCT i.order_id
     FROM storefront.order_items i
@@ -220,7 +260,7 @@ BEGIN
     WHERE gbp.product_id = NEW.id AND o.ship_speed <> 'standard' AND o.status::text <> 'cancelled'
     ORDER BY i.order_id
   LOOP
-    PERFORM storefront.assert_ship_speed_box(v_order);
+    PERFORM storefront.assert_ship_speed_box(v_order, false);
   END LOOP;
   RETURN NULL;
 END
