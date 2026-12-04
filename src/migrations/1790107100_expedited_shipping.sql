@@ -32,10 +32,15 @@
 --     transaction that set storefront.ship_speed = 'expedite-1' (the
 --     storefront's loadFreshInputs): an older build mid-deploy or after a
 --     rollback would re-price an edit without the upgrade, so it is refused.
---   * orders_ship_speed_needs_box (deferred to commit, so the items written
---     in the same transaction count): an upgraded live order holds at least
---     one line WE ship. A COA report (digital) and a vendor-direct line never
---     go in our box, so an order of only those cannot pay for a faster one.
+--     The same holds for a write that takes an upgrade AWAY (OLD upgraded),
+--     so no writer can drop the speed and keep the charge.
+--   * storefront.assert_ship_speed_box(order), run at commit by deferred
+--     constraint triggers on storefront.orders, storefront.order_items (a
+--     line deleted, made direct-ship or moved, the order row untouched) and
+--     public.products (a product turning digital): an upgraded live order
+--     holds at least one line WE ship. A COA report (digital) and a
+--     vendor-direct line never go in our box, so an order of only those
+--     cannot pay for a faster one.
 --
 -- Applies after 1790107000, whose storefront.orders.remote_shipping_usd the
 -- shape CHECK reads.
@@ -84,21 +89,25 @@ DECLARE
   v_price numeric;
   v_label text;
 BEGIN
-  -- standard needs no offer; an unknown speed is the shape CHECK's to refuse
-  IF NEW.ship_speed NOT IN ('ups_second_day_air', 'ups_next_day_air') THEN
-    RETURN NEW;
-  END IF;
-  -- rollback floor: only a writer that knows the upgrade may set an upgraded
-  -- order's shipping. An older storefront build re-pricing an edit would write
-  -- shipping without the upgrade and leave ship_speed / expedite_fee_usd as
-  -- they were, so Fulfillment would buy a label the member no longer pays for.
+  -- rollback floor: only a writer that knows the upgrade may write the
+  -- shipping, speed or fee of an order that has one, or had one before this
+  -- write (a downgrade is a write of the upgrade too). An older storefront
+  -- build re-pricing an edit would write shipping without the upgrade and
+  -- leave ship_speed / expedite_fee_usd as they were, so Fulfillment would buy
+  -- a label the member no longer pays for; a writer that only cleared the
+  -- speed would leave the member paying for a label Fulfillment never sees.
   -- The storefront's loadFreshInputs sets this mark; a pricing change an older
   -- build can't honour bumps the value here and there together.
-  IF (TG_OP = 'INSERT' OR NEW.shipping_fee_usd IS DISTINCT FROM OLD.shipping_fee_usd
-      OR NEW.ship_speed IS DISTINCT FROM OLD.ship_speed OR NEW.expedite_fee_usd IS DISTINCT FROM OLD.expedite_fee_usd)
+  IF (NEW.ship_speed IS DISTINCT FROM 'standard' OR (TG_OP = 'UPDATE' AND OLD.ship_speed IS DISTINCT FROM 'standard'))
+     AND (TG_OP = 'INSERT' OR NEW.shipping_fee_usd IS DISTINCT FROM OLD.shipping_fee_usd
+          OR NEW.ship_speed IS DISTINCT FROM OLD.ship_speed OR NEW.expedite_fee_usd IS DISTINCT FROM OLD.expedite_fee_usd)
      AND current_setting('storefront.ship_speed', true) IS DISTINCT FROM 'expedite-1' THEN
     RAISE EXCEPTION 'This order has faster shipping, which this page doesn''t know about. Reload the page and try again.'
       USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:shipSpeed';
+  END IF;
+  -- standard needs no offer; an unknown speed is the shape CHECK's to refuse
+  IF NEW.ship_speed NOT IN ('ups_second_day_air', 'ups_next_day_air') THEN
+    RETURN NEW;
   END IF;
   IF TG_OP = 'UPDATE' AND NEW.ship_speed = OLD.ship_speed AND NEW.expedite_fee_usd = OLD.expedite_fee_usd THEN
     RETURN NEW;
@@ -125,29 +134,39 @@ CREATE TRIGGER orders_ship_speed_offered
   BEFORE INSERT OR UPDATE OF ship_speed, expedite_fee_usd, shipping_fee_usd ON storefront.orders
   FOR EACH ROW EXECUTE FUNCTION storefront.orders_ship_speed_offered();
 
-CREATE OR REPLACE FUNCTION storefront.orders_ship_speed_needs_box() RETURNS trigger
+-- The one box rule: an upgraded, live order holds a line WE ship (not
+-- direct_ship, not a digital product). It judges the order as it stands when
+-- called, so the deferred triggers below, which run at commit, see what the
+-- whole transaction left, whichever table it changed.
+CREATE OR REPLACE FUNCTION storefront.assert_ship_speed_box(p_order_id bigint) RETURNS void
 LANGUAGE plpgsql AS $fn$
 DECLARE
   v_speed text;
   v_status text;
+  v_number text;
 BEGIN
-  -- a deferred check runs at commit with NEW as it was at ITS event: judge the
-  -- row as it stands now (a later statement may have cancelled it or gone back
-  -- to standard)
-  SELECT o.ship_speed, o.status::text INTO v_speed, v_status FROM storefront.orders o WHERE o.id = NEW.id;
+  SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
+  FROM storefront.orders o WHERE o.id = p_order_id;
   IF NOT FOUND OR v_speed = 'standard' OR v_status = 'cancelled' THEN
-    RETURN NULL;
+    RETURN;
   END IF;
   IF NOT EXISTS (
     SELECT 1
     FROM storefront.order_items i
     JOIN public.group_buy_products gbp ON gbp.id = i.group_buy_product_id
     JOIN public.products p ON p.id = gbp.product_id
-    WHERE i.order_id = NEW.id AND NOT i.direct_ship AND NOT p.digital
+    WHERE i.order_id = p_order_id AND NOT i.direct_ship AND NOT p.digital
   ) THEN
-    RAISE EXCEPTION 'Faster shipping is for the box we ship: this order has nothing in it (COA reports are digital, and the vendor ships direct-ship lines).'
+    RAISE EXCEPTION 'Faster shipping is for the box we ship, and order % would have nothing in it: COA reports are digital, and the vendor ships direct-ship lines.', v_number
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:shipSpeed';
   END IF;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION storefront.orders_ship_speed_needs_box() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  PERFORM storefront.assert_ship_speed_box(NEW.id);
   RETURN NULL;
 END
 $fn$;
@@ -157,6 +176,53 @@ CREATE CONSTRAINT TRIGGER orders_ship_speed_needs_box
   AFTER INSERT OR UPDATE ON storefront.orders
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION storefront.orders_ship_speed_needs_box();
+
+-- an order's lines changing alone (a line deleted, made direct-ship, moved)
+CREATE OR REPLACE FUNCTION storefront.order_items_ship_speed_needs_box() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF TG_OP IN ('UPDATE', 'DELETE') THEN
+    PERFORM storefront.assert_ship_speed_box(OLD.order_id);
+  END IF;
+  IF TG_OP IN ('INSERT', 'UPDATE') AND (TG_OP = 'INSERT' OR NEW.order_id IS DISTINCT FROM OLD.order_id) THEN
+    PERFORM storefront.assert_ship_speed_box(NEW.order_id);
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS order_items_ship_speed_needs_box ON storefront.order_items;
+CREATE CONSTRAINT TRIGGER order_items_ship_speed_needs_box
+  AFTER INSERT OR UPDATE OR DELETE ON storefront.order_items
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW EXECUTE FUNCTION storefront.order_items_ship_speed_needs_box();
+
+-- a product turning digital (Ops' digital flag; a COA is digital from its
+-- insert, 1790102000): every upgraded order holding it must keep a box
+CREATE OR REPLACE FUNCTION storefront.products_ship_speed_needs_box() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_order bigint;
+BEGIN
+  FOR v_order IN
+    SELECT DISTINCT i.order_id
+    FROM storefront.order_items i
+    JOIN public.group_buy_products gbp ON gbp.id = i.group_buy_product_id
+    JOIN storefront.orders o ON o.id = i.order_id
+    WHERE gbp.product_id = NEW.id AND o.ship_speed <> 'standard' AND o.status::text <> 'cancelled'
+  LOOP
+    PERFORM storefront.assert_ship_speed_box(v_order);
+  END LOOP;
+  RETURN NULL;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS products_ship_speed_needs_box ON public.products;
+CREATE CONSTRAINT TRIGGER products_ship_speed_needs_box
+  AFTER UPDATE OF digital ON public.products
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW WHEN (NEW.digital AND NOT OLD.digital)
+  EXECUTE FUNCTION storefront.products_ship_speed_needs_box();
 
 INSERT INTO public.claude_migrations_applied (filename)
 SELECT '1790107100_expedited_shipping.sql'
