@@ -73,22 +73,15 @@ export function headerIndex(headers: string[], names: string[]): number {
 }
 
 /**
- * A cell a spreadsheet must keep exactly as typed although it reads like a
- * number or a date ("007" would show as 7, "3/4" as a date). csvCell writes
- * it as ="…" with every quote doubled: a constant string, so nothing inside
- * it can run, and Excel, Numbers and Sheets all show the text itself.
+ * A cell a spreadsheet must show exactly as typed, never read as a number,
+ * date, time or boolean ("007" would show as 7, "01:30 PM" as a time,
+ * "TRUE" as a boolean). csvCell writes it as ="…" with every quote doubled:
+ * a constant string, so nothing inside it can end early or run, and Excel,
+ * Numbers and Sheets all show the text itself. Use it for every cell of a
+ * column that carries typed text, not only the ones that look convertible:
+ * no rule for what a spreadsheet converts is complete.
  */
 export type CsvText = { text: string };
-
-const MONTH = '(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*';
-/** Would a spreadsheet turn this into a number, date or time? No letters at all, scientific notation, or a month and a day or year. */
-export function spreadsheetWouldConvert(s: string): boolean {
-  const t = s.trim();
-  if (t === '') return false;
-  if (!/\p{L}/u.test(t)) return true;
-  if (/^[\d.]+e[+-]?\d+$/i.test(t)) return true;
-  return new RegExp(`^(\\d{1,4}[\\s\\-/.,]+)?${MONTH}([\\s\\-/.,]+\\d{1,4})*$`, 'i').test(t);
-}
 
 /**
  * One spreadsheet cell, quoted when it must be. A value that starts with

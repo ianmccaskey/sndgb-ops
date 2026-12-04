@@ -762,7 +762,8 @@ where the code fails to honour one; do not propose replacing the decision.
   Nothing about them gates payment, and an order without them gets a
   plain COA. Audit rows say what changed, never the values; the lab's
   sheet carries what goes on the COA, never the member's name or email,
-  and every cell is formula-guarded (`lib/csv.ts` `csvCell`). The details
+  and every cell is formula-guarded, the names written as text cells a
+  spreadsheet shows as typed (`lib/csv.ts` `csvCell` / `CsvText`). The details
   stay out of `getOrder`, whose row feeds the assistant. The logo is
   public under a random key like the campaign images; the key is minted
   and recorded here before the upload (`order_coa_logo_reserve`,

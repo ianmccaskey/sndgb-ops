@@ -1,4 +1,4 @@
-import { spreadsheetWouldConvert, toCsv } from './csv';
+import { toCsv } from './csv';
 import { dbText } from './dbText';
 
 /**
@@ -31,16 +31,16 @@ export function coaWebsiteHref(contact: string | null, kind: string | null): str
   return /^https?:\/\//i.test(contact) ? contact : `https://${contact}`;
 }
 
-const asTyped = (s: string) => (spreadsheetWouldConvert(s) ? { text: s } : s);
+const asTyped = (s: string) => ({ text: s });
 
 export const COA_LAB_HEADERS = ['Order', 'COA', 'Name on the COA', 'Website or email', 'Logo (300 x 300 PNG)', 'Paid'];
 
 /**
  * The lab's sheet: what goes on each COA and nothing about the member (no
  * ship-to name or email). An order with no details is listed with blank
- * cells, so the lab knows that COA prints plain. A name a spreadsheet would
- * turn into a number or a date ("007", "3/4") is written so it shows as
- * typed (csv.ts `CsvText`).
+ * cells, so the lab knows that COA prints plain. Every name is written as
+ * a text cell (csv.ts `CsvText`), so a spreadsheet shows it exactly as
+ * typed ("007", "01:30 PM", "TRUE" stay as they are).
  */
 export function coaLabCsv(rows: CoaDetailsRow[], logoUrl: (key: string) => string): string {
   return toCsv([
