@@ -30,6 +30,7 @@
 | one-bigint | 42005 | `'direct_line_' || order_item_id` | direct-ship line reservations (since `1786472300`; the two-int `(42005, item id)` of `1786472200` is gone) |
 | one-bigint | 42006 | `'track_' || regexp_replace(UPPER(tracking), '[^A-Z0-9]', '', 'g')` | finalized tracking numbers across every writer: the manual shipment / transfer functions (`1786473800`) and the `finalizeShipment` / `finalizeTransfer` actions |
 | one-bigint | 42007 | `'prod_digital_' || product_id`, taken per product in ascending id | the digital flag against shipment drafts (`1786474000`) |
+| two-int | 42010 | campaign (group buy) id | the storefront's group-buy order placement, edits and cancels (p2collective-app `lib/orders/place.ts`), and Ops' campaign update `updateGroupBuy`, so a placement in flight finishes with the fees and shipping steps it read (`1790106900`) |
 | two-int | 42022 | `hashtext(canonical tx hash)` | storefront payment claims (the storefront's class, shared) |
 | two-int | 42040 | `hashtext(giveaway id)` | giveaways: entries shared, draw / claim / admin writes exclusive |
 | one-bigint | 42050 | `'campaign_media_' || group_buy_id || ':' || slot || ':' || line id (0 for card and banner)` | a campaign image slot: ticket minting and removal (`1790106700`; the claim and the attach meet the removal on the ticket's row lock instead) |
