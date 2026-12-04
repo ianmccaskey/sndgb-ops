@@ -176,7 +176,7 @@ BEGIN
   IF FOUND AND (v_prior.auth_user_id IS DISTINCT FROM v_member OR v_prior.group_buy_id <> p_group_buy_id
                 -- no account: the customer is the email Ops typed
                 OR (v_member IS NULL AND lower(v_prior.contact_email::text) <> v_email)) THEN
-    RAISE EXCEPTION 'This form already placed order % for another customer. Close it and start a new order.', v_prior.order_number
+    RAISE EXCEPTION 'This form already placed order % for another customer or buy. Close it and start a new order.', v_prior.order_number
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
 
