@@ -9,7 +9,7 @@
 
 - `StorefrontPage.tsx`: the Campaign Setup page: step rail (`components/SetupSteps.tsx`), the open step, import status
 - `steps/`, one file per step, in order:
-  1. `CampaignStep.tsx`: create; name, fees, dates, status (every campaign; a base44 campaign shows only this step)
+  1. `CampaignStep.tsx`: create; name, fees, dates, status (every campaign; a base44 campaign shows only this step); the shipping steps by kits we ship (`group_buys.shipping_tiers`, root `AGENTS.md`), saved with the fees and not shown for a base44 campaign
   2. `ProductsStep.tsx`: renders `products/CampaignProductsPanel`, the same panel the Products page uses
   3. `StorefrontDetailsStep.tsx`: order-number code, page copy, payment instructions, insurance rate; under it `CampaignMediaCard.tsx`: the campaign's images (card, banner, one per line)
   4. `PaymentStep.tsx`: payment options, each picking an added wallet

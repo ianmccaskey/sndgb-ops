@@ -5,7 +5,8 @@ function listGroupBuys() {
     datasourceName: 'SND GB DB',
     query: `
       SELECT gb.id, gb.external_id, gb.name, gb.status, gb.starts_on, gb.ends_on,
-             gb.admin_fee_usd, gb.shipping_fee_usd, gb.cash_processor_fee_pct,
+             gb.admin_fee_usd, gb.shipping_fee_usd, gb.shipping_tiers::text AS shipping_tiers_json,
+             gb.cash_processor_fee_pct,
              gb.reconcile_tolerance_usd, gb.notes, gb.created_at,
              -- storefront (p2collective.app) publishing state; NULL = never set up
              cs.code AS storefront_code, cs.published AS storefront_published

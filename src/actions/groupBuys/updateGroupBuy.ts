@@ -11,6 +11,8 @@ function updateGroupBuy() {
         ends_on = NULLIF({{params.ends_on}}::text, '')::date,
         admin_fee_usd = {{params.admin_fee_usd}}::numeric,
         shipping_fee_usd = {{params.shipping_fee_usd}}::numeric,
+        -- the steps above the shipping fee (1790106900); a blank keeps what is stored
+        shipping_tiers = COALESCE(NULLIF({{params.shipping_tiers}}::text, '')::jsonb, shipping_tiers),
         cash_processor_fee_pct = {{params.cash_processor_fee_pct}}::numeric,
         reconcile_tolerance_usd = {{params.reconcile_tolerance_usd}}::numeric,
         notes = NULLIF({{params.notes}}::text, '')

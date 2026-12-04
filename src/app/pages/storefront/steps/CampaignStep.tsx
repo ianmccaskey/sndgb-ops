@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Field } from '@/components/Field';
+import { checkSteps, describeShipping, MAX_TIERS, parseTiers, sameSteps, toDrafts, type TierDraft } from '@/lib/shippingTiers';
 
 /**
  * Step 1: the campaign record itself. Creating a buy and editing its name,
@@ -90,6 +91,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
   const [gbShipFee, setGbShipFee] = useState('10');
   const [gbCashPct, setGbCashPct] = useState('4.5');
   const [gbTolerance, setGbTolerance] = useState('1');
+  // shipping steps above the shipping fee (1790106900), as typed
+  const [gbTiers, setGbTiers] = useState<TierDraft[]>([]);
   const [gbMsg, setGbMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   // Leaving "open" ends ordering for members: confirmed inline, never a bare save.
@@ -109,22 +112,25 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       start: dateOf(groupBuy.starts_on), end: dateOf(groupBuy.ends_on),
       admin: numOf(groupBuy.admin_fee_usd), ship: numOf(groupBuy.shipping_fee_usd),
       cash: numOf(groupBuy.cash_processor_fee_pct), tolerance: numOf(groupBuy.reconcile_tolerance_usd),
+      tiers: JSON.stringify(parseTiers(groupBuy.shipping_tiers_json)),
     };
     const setters: Record<string, (v: string) => void> = {
       name: setGbName, status: setGbStatus, start: setGbStart, end: setGbEnd,
       admin: setGbAdminFee, ship: setGbShipFee, cash: setGbCashPct, tolerance: setGbTolerance,
+      tiers: v => setGbTiers(toDrafts(parseTiers(v))),
     };
     const prev = seeded.current && seeded.current.id === Number(groupBuy.id) ? seeded.current.v : null;
     for (const k of Object.keys(stored)) if (!prev || prev[k] !== stored[k]) setters[k](stored[k]);
     seeded.current = { id: Number(groupBuy.id), v: stored };
-  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setGbMsg(null); }, [groupBuy?.id]);
 
   const dirty = !!groupBuy && !creating && (
     gbName !== groupBuy.name || gbStatus !== groupBuy.status
     || gbStart !== dateOf(groupBuy.starts_on) || gbEnd !== dateOf(groupBuy.ends_on)
     || gbAdminFee !== numOf(groupBuy.admin_fee_usd) || gbShipFee !== numOf(groupBuy.shipping_fee_usd)
-    || gbCashPct !== numOf(groupBuy.cash_processor_fee_pct) || gbTolerance !== numOf(groupBuy.reconcile_tolerance_usd));
+    || gbCashPct !== numOf(groupBuy.cash_processor_fee_pct) || gbTolerance !== numOf(groupBuy.reconcile_tolerance_usd)
+    || !sameSteps(gbTiers, parseTiers(groupBuy.shipping_tiers_json)));
   useEffect(() => { onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveCampaign = async (confirmed = false) => {
@@ -136,6 +142,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       return;
     }
     if (gbStart && gbEnd && gbEnd < gbStart) { setGbMsg({ ok: false, text: 'The end date is before the start date.' }); return; }
+    const steps = checkSteps(gbTiers);
+    if (!steps.ok) { setGbMsg({ ok: false, text: steps.error }); return; }
     const leavingOpen = groupBuy.status === 'open' && gbStatus !== 'open';
     if (leavingOpen && !confirmed) { setConfirmStatus(true); return; }
     setConfirmStatus(false);
@@ -144,6 +152,7 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       await doUpdateGb({
         id: groupBuy.id, name: gbName.trim(), status: gbStatus, starts_on: gbStart, ends_on: gbEnd,
         admin_fee_usd: Number(gbAdminFee), shipping_fee_usd: Number(gbShipFee),
+        shipping_tiers: JSON.stringify(steps.tiers),
         cash_processor_fee_pct: Number(gbCashPct), reconcile_tolerance_usd: Number(gbTolerance),
         notes: groupBuy.notes || '',
       });
@@ -223,6 +232,7 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
             </Select>
           </Field>
         </div>
+        {platform !== 'base44' && <ShippingSteps baseFee={gbShipFee} drafts={gbTiers} onChange={setGbTiers} />}
         {confirmStatus ? (
           <div className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">
             <p className="font-semibold text-amber-200">Set {groupBuy.name} to "{gbStatus}"?</p>
@@ -248,5 +258,49 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Shipping by order size (1790106900): steps above the shipping fee. They save
+ * with the campaign (Save campaign), and p2collective.app prices them; a base44
+ * campaign takes its shipping from base44, so it is never shown this.
+ */
+function ShippingSteps({ baseFee, drafts, onChange }: {
+  baseFee: string; drafts: TierDraft[]; onChange: (d: TierDraft[]) => void;
+}) {
+  const set = (i: number, patch: Partial<TierDraft>) => onChange(drafts.map((d, j) => (j === i ? { ...d, ...patch } : d)));
+  const checked = checkSteps(drafts);
+  const base = Number(baseFee);
+  return (
+    <section className="space-y-2 border-t pt-3" aria-labelledby="ship-steps-h">
+      <div>
+        <h3 id="ship-steps-h" className="text-sm font-medium">Shipping by order size</h3>
+        <p className="text-xs text-muted-foreground">
+          Every order pays the shipping fee above until it passes a step; an order with more kits than a step pays that step's fee.
+          Only kits we ship count: COA reports and vendor-direct lines don't, and half kits count as half.
+          A change reaches new orders and edits, never an order already placed.
+        </p>
+      </div>
+      {drafts.map((d, i) => (
+        <div key={i} className="flex items-end gap-2">
+          <Field label="Over kits" className="w-28">
+            <Input inputMode="decimal" value={d.over} onChange={e => set(i, { over: e.target.value })} placeholder="30" className="h-9 w-full" aria-label={`Step ${i + 1}: over how many kits`} />
+          </Field>
+          <Field label="Shipping $" className="w-28">
+            <Input inputMode="decimal" value={d.fee} onChange={e => set(i, { fee: e.target.value })} placeholder="20" className="h-9 w-full" aria-label={`Step ${i + 1}: shipping fee`} />
+          </Field>
+          <Button size="sm" variant="ghost" className="h-9" onClick={() => onChange(drafts.filter((_, j) => j !== i))}>Remove</Button>
+        </div>
+      ))}
+      <div className="flex items-center gap-3 flex-wrap">
+        <Button size="sm" variant="outline" disabled={drafts.length >= MAX_TIERS} onClick={() => onChange([...drafts, { over: '', fee: '' }])}>
+          {drafts.length === 0 ? 'Add a step' : 'Add another step'}
+        </Button>
+        {checked.ok && feeOk(baseFee) && (
+          <span className="text-xs text-muted-foreground">Members pay {describeShipping(base, checked.tiers)}.</span>
+        )}
+      </div>
+    </section>
   );
 }

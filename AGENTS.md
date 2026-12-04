@@ -287,6 +287,25 @@ where the code fails to honour one; do not propose replacing the decision.
 - **Direct ship is routing only** (no customer surcharge); **split-kit fees are
   per-line snapshots**; **cash processor fee is a true gross-up** defined by
   the storefront and imported as stated.
+- **A storefront order's shipping steps up with the kits WE ship**
+  (`1790106900`, Ian 2026-12-04: "0-30 kits is $10, 31-60 is $20 etc"; he
+  chose the kits we ship). `group_buys.shipping_fee_usd` is every order's
+  fee up to the first step; `group_buys.shipping_tiers`
+  (`[{over_kits, fee_usd}]`, at most 10, `over_kits` strictly increasing in
+  half-kit steps, fees in whole cents, CHECK `group_buys_shipping_tiers_valid`
+  for every writer) lists the steps, and an order whose shipped kits are
+  MORE than a step's `over_kits` pays that step's fee (the highest it
+  passes; a later step may be cheaper). Shipped kits leave out COA reports
+  (`products.digital`) and vendor-direct lines; half kits count half.
+  p2collective.app prices it (its `lib/pricing.ts`, at placement and every
+  edit under its campaign lock) and Ops imports the fee as stated and never
+  recomputes it, so a step changed later reaches new orders and edits only.
+  The steps are edited in Campaign Setup → Campaign with the fees (saved by
+  `updateGroupBuy`; `src/lib/shippingTiers.ts` only shows them and says why a
+  typed list would be refused); a base44 campaign takes its shipping from
+  base44 and is not shown them. Flag a second place that prices the steps,
+  a count that includes COA or direct lines, or an Ops reader that
+  recomputes an order's shipping from them.
 - **The assistant is read-only: it proposes, the operator applies.**
   `src/lib/assistant.ts` + `AskAssistant` explain records and draft text;
   its tools are read tools pinned to the selected campaign

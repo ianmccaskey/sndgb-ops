@@ -14,6 +14,8 @@ export type GroupBuyRow = {
   ends_on: string | null;
   admin_fee_usd: string;
   shipping_fee_usd: string;
+  /** group_buys.shipping_tiers as JSON text (1790106900); read it through lib/shippingTiers.ts parseTiers */
+  shipping_tiers_json: string | null;
   cash_processor_fee_pct: string;
   reconcile_tolerance_usd: string;
   notes: string | null;

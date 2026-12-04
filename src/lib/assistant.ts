@@ -3,6 +3,7 @@ import { dbText } from './rows';
 import { CRYPTO_METHODS, hashFitsNetwork, shortHash } from './chains';
 import type { CryptoMethod } from './chains';
 import type { TxLookupResult } from './verifyPayment';
+import { describeShipping, parseTiers } from './shippingTiers';
 
 /*
  * The read-only "Ask about this" assistant.
@@ -327,11 +328,15 @@ const pick = (r: Rec, keys: string[]): Rec => {
 export type CampaignLike = {
   name: string; status: string; external_id: string | null; storefront_code: string | null;
   admin_fee_usd: string; shipping_fee_usd: string; cash_processor_fee_pct: string; reconcile_tolerance_usd: string;
+  shipping_tiers_json?: string | null;
 };
 
 export function campaignFacts(gb: CampaignLike | null | undefined): Rec {
   if (!gb) return {};
+  // shipping steps by kits we ship (1790106900): an order's shipping fee may be a step above shipping_fee_usd
+  const tiers = parseTiers(gb.shipping_tiers_json);
   return {
+    ...(tiers.length > 0 ? { shipping_by_order_size: `${describeShipping(Number(gb.shipping_fee_usd), tiers)} (kits we ship: not COA reports or vendor-direct lines; half kits count half; priced when the order was placed or last edited)` } : {}),
     name: gb.name,
     status: gb.status,
     platform: gb.storefront_code ? 'storefront (p2collective.app)' : gb.external_id ? 'base44 ordering app' : 'not set up',
