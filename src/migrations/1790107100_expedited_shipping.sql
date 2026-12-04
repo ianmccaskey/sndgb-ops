@@ -37,8 +37,9 @@
 --   * storefront.assert_ship_speed_box(order), run at commit by deferred
 --     constraint triggers on storefront.orders, storefront.order_items (a
 --     line deleted, made direct-ship or moved, the order row untouched) and
---     public.products (a product turning digital): an upgraded live order
---     holds at least one line WE ship. A COA report (digital) and a
+--     public.products (a product turning digital), each under the order's
+--     row lock so concurrent changes to one order are checked one after
+--     the other: an upgraded live order holds at least one line WE ship. A COA report (digital) and a
 --     vendor-direct line never go in our box, so an order of only those
 --     cannot pay for a faster one.
 --
@@ -145,8 +146,15 @@ DECLARE
   v_status text;
   v_number text;
 BEGIN
+  -- the order's row lock serializes every check of one order: two transactions
+  -- that each take away a different line we ship cannot both pass on the
+  -- other's not-yet-committed line. The second waits here for the first to
+  -- commit, and its line read below is a new statement, so (read committed)
+  -- it sees what the first left. Callers that check several orders lock them
+  -- in ascending id.
   SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
-  FROM storefront.orders o WHERE o.id = p_order_id;
+  FROM storefront.orders o WHERE o.id = p_order_id
+  FOR NO KEY UPDATE;
   IF NOT FOUND OR v_speed = 'standard' OR v_status = 'cancelled' THEN
     RETURN;
   END IF;
@@ -210,6 +218,7 @@ BEGIN
     JOIN public.group_buy_products gbp ON gbp.id = i.group_buy_product_id
     JOIN storefront.orders o ON o.id = i.order_id
     WHERE gbp.product_id = NEW.id AND o.ship_speed <> 'standard' AND o.status::text <> 'cancelled'
+    ORDER BY i.order_id
   LOOP
     PERFORM storefront.assert_ship_speed_box(v_order);
   END LOOP;
