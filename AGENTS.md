@@ -286,7 +286,12 @@ where the code fails to honour one; do not propose replacing the decision.
   campaigns.
 - **Direct ship is routing only** (no customer surcharge); **split-kit fees are
   per-line snapshots**; **cash processor fee is a true gross-up** defined by
-  the storefront and imported as stated.
+  the storefront and imported as stated. **On p2collective.app the admin fee
+  is charged once per member per buy** (Ian 2026-12-04; storefront 13662de):
+  a member's second order carries none, and a cancelled order's fee moves to
+  their next order that can still change. Each order imports with the fee it
+  was charged and reconciles against its own total, so Ops computes no fee
+  per order; Campaign Setup labels it "/ member" except on a base44 campaign.
 - **A storefront order's shipping steps up with the kits WE ship**
   (`1790106900`, Ian 2026-12-04: "0-30 kits is $10, 31-60 is $20 etc"; he
   chose the kits we ship). `group_buys.shipping_fee_usd` is every order's

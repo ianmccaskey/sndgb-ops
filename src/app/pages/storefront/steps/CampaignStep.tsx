@@ -198,7 +198,7 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
               <Input ref={newNameRef} placeholder="e.g. Mixed Buy #6" value={newName} onChange={e => setNewName(e.target.value)} className="h-9 w-full"
                 onKeyDown={e => { if (e.key === 'Enter') createCampaign(); }} />
             </Field>
-            <Field label="Admin fee $ / order"><Input inputMode="decimal" value={newAdminFee} onChange={e => setNewAdminFee(e.target.value)} className="h-9 w-full" /></Field>
+            <Field label="Admin fee $ / member"><Input inputMode="decimal" value={newAdminFee} onChange={e => setNewAdminFee(e.target.value)} className="h-9 w-full" /></Field>
             <Field label="Shipping fee $ / order"><Input inputMode="decimal" value={newShipFee} onChange={e => setNewShipFee(e.target.value)} className="h-9 w-full" /></Field>
             <Field label="Cash processor fee %"><Input inputMode="decimal" value={newCashPct} onChange={e => setNewCashPct(e.target.value)} className="h-9 w-full" /></Field>
           </div>
@@ -242,7 +242,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
           </Field>
           <Field label="Starts"><Input type="date" value={gbStart} onChange={e => setGbStart(e.target.value)} className="h-9 w-full" /></Field>
           <Field label="Ends"><Input type="date" value={gbEnd} onChange={e => setGbEnd(e.target.value)} className="h-9 w-full" /></Field>
-          <Field label="Admin fee $ / order"><Input inputMode="decimal" value={gbAdminFee} onChange={e => setGbAdminFee(e.target.value)} className="h-9 w-full" /></Field>
+          {/* p2collective.app charges it once per member per buy; the ordering app charges it on every order */}
+          <Field label={platform === 'base44' ? 'Admin fee $ / order' : 'Admin fee $ / member'}><Input inputMode="decimal" value={gbAdminFee} onChange={e => setGbAdminFee(e.target.value)} className="h-9 w-full" /></Field>
           <Field label="Shipping fee $ / order"><Input inputMode="decimal" value={gbShipFee} onChange={e => setGbShipFee(e.target.value)} className="h-9 w-full" /></Field>
           <Field label="Cash processor fee %"><Input inputMode="decimal" value={gbCashPct} onChange={e => setGbCashPct(e.target.value)} className="h-9 w-full" /></Field>
           <Field label="Recon tolerance $"><Input inputMode="decimal" value={gbTolerance} onChange={e => setGbTolerance(e.target.value)} className="h-9 w-full" /></Field>
