@@ -300,12 +300,23 @@ where the code fails to honour one; do not propose replacing the decision.
   p2collective.app prices it (its `lib/pricing.ts`, at placement and every
   edit under its campaign lock) and Ops imports the fee as stated and never
   recomputes it, so a step changed later reaches new orders and edits only.
-  The steps are edited in Campaign Setup → Campaign with the fees (saved by
-  `updateGroupBuy`; `src/lib/shippingTiers.ts` only shows them and says why a
+  Only a writer that prices by the steps may set a stepped campaign's
+  shipping: trigger `storefront.orders_shipping_steps_writer` refuses an
+  insert, or an update naming `shipping_fee_usd`, on `storefront.orders` for
+  a campaign WITH steps unless the transaction set `storefront.pricing` to
+  `'shipping-steps-1'` (the storefront's `loadFreshInputs` does), so an
+  older storefront build mid-deploy or after a rollback fails instead of
+  charging flat; a pricing change an older build can't honour bumps that
+  value in both places. The steps are edited in Campaign Setup → Campaign
+  with the fees (saved by `updateGroupBuy`, compare-and-set on
+  `expected_shipping_tiers`: a tab that loaded other steps saves nothing,
+  and steps typed but unsaved are kept, not overwritten, when the stored
+  ones change; `src/lib/shippingTiers.ts` only shows them and says why a
   typed list would be refused); a base44 campaign takes its shipping from
   base44 and is not shown them. Flag a second place that prices the steps,
-  a count that includes COA or direct lines, or an Ops reader that
-  recomputes an order's shipping from them.
+  a count that includes COA or direct lines, an Ops reader that recomputes
+  an order's shipping from them, or a storefront writer of an order's
+  shipping that skips the `storefront.pricing` mark.
 - **The assistant is read-only: it proposes, the operator applies.**
   `src/lib/assistant.ts` + `AskAssistant` explain records and draft text;
   its tools are read tools pinned to the selected campaign

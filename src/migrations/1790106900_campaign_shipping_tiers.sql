@@ -16,7 +16,8 @@
 -- (free shipping over N kits).
 --
 -- p2collective.app prices it (lib/pricing.ts) at placement and on every
--- edit, inside the campaign lock, from the row as it stands then. Ops
+-- edit, inside the campaign lock, from the row as it stands then; the
+-- trigger below refuses a writer that does not (an older build). Ops
 -- imports each order's shipping fee as the storefront stated it, as it
 -- always has, and recomputes nothing: a step changed later reaches new
 -- orders and edits, never an order already placed.
@@ -67,6 +68,35 @@ ALTER TABLE public.group_buys
   DROP CONSTRAINT IF EXISTS group_buys_shipping_tiers_valid;
 ALTER TABLE public.group_buys
   ADD CONSTRAINT group_buys_shipping_tiers_valid CHECK (public.shipping_tiers_valid(shipping_tiers));
+
+-- Only a writer that prices by the steps may set a stepped campaign's
+-- shipping. The storefront build that does says so inside its placement and
+-- edit transactions (set_config('storefront.pricing', 'shipping-steps-1',
+-- true), lib/orders/place.ts loadFreshInputs). An older build, still
+-- serving during a rolling deploy or brought back by a rollback, never does,
+-- so its order or edit for a campaign WITH steps is refused instead of
+-- charging the flat fee; a campaign with none ([]) is not checked, so every
+-- campaign keeps taking orders through a deploy. It fires only where
+-- shipping is set: an insert, or an update that names shipping_fee_usd
+-- (status, payment and cancel updates never do). A later pricing change an
+-- older build cannot honour bumps the value here and in place.ts together.
+CREATE OR REPLACE FUNCTION storefront.orders_shipping_steps_writer() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF current_setting('storefront.pricing', true) IS DISTINCT FROM 'shipping-steps-1'
+     AND EXISTS (SELECT 1 FROM public.group_buys gb
+                  WHERE gb.id = NEW.group_buy_id AND gb.shipping_tiers <> '[]'::jsonb) THEN
+    RAISE EXCEPTION 'This group buy''s shipping now depends on how many kits you order. Reload the page and try again.'
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'shipping-steps';
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+DROP TRIGGER IF EXISTS orders_shipping_steps_writer ON storefront.orders;
+CREATE TRIGGER orders_shipping_steps_writer
+  BEFORE INSERT OR UPDATE OF shipping_fee_usd ON storefront.orders
+  FOR EACH ROW EXECUTE FUNCTION storefront.orders_shipping_steps_writer();
 
 COMMENT ON COLUMN public.group_buys.shipping_tiers IS
   'Shipping steps above shipping_fee_usd (1790106900): an order whose shipped kits (not COA reports, not vendor-direct lines; half kits count half) are more than over_kits pays fee_usd, the highest step it passes. [] = the flat fee.';

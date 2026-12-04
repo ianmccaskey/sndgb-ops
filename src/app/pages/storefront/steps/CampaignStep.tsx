@@ -93,6 +93,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
   const [gbTolerance, setGbTolerance] = useState('1');
   // shipping steps above the shipping fee (1790106900), as typed
   const [gbTiers, setGbTiers] = useState<TierDraft[]>([]);
+  // the stored steps changed (another tab or operator) while steps typed here were unsaved: both kept apart, nothing saved
+  const [tierConflict, setTierConflict] = useState(false);
   const [gbMsg, setGbMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [saving, setSaving] = useState(false);
   // Leaving "open" ends ordering for members: confirmed inline, never a bare save.
@@ -120,7 +122,17 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       tiers: v => setGbTiers(toDrafts(parseTiers(v))),
     };
     const prev = seeded.current && seeded.current.id === Number(groupBuy.id) ? seeded.current.v : null;
-    for (const k of Object.keys(stored)) if (!prev || prev[k] !== stored[k]) setters[k](stored[k]);
+    if (!prev) setTierConflict(false);
+    for (const k of Object.keys(stored)) {
+      if (prev && prev[k] === stored[k]) continue;
+      // Shipping steps typed here and not saved are kept when the stored steps change elsewhere:
+      // the page says so and saves nothing until the operator picks the saved steps (Codex, 1790106900).
+      if (k === 'tiers' && prev) {
+        if (sameSteps(gbTiers, parseTiers(stored.tiers))) { setTierConflict(false); continue; }
+        if (!sameSteps(gbTiers, parseTiers(prev.tiers))) { setTierConflict(true); continue; }
+      }
+      setters[k](stored[k]);
+    }
     seeded.current = { id: Number(groupBuy.id), v: stored };
   }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setGbMsg(null); }, [groupBuy?.id]);
@@ -142,6 +154,10 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       return;
     }
     if (gbStart && gbEnd && gbEnd < gbStart) { setGbMsg({ ok: false, text: 'The end date is before the start date.' }); return; }
+    if (tierConflict) {
+      setGbMsg({ ok: false, text: 'The shipping steps were changed elsewhere while you were editing them. Pick "Use the saved steps", then make your change again.' });
+      return;
+    }
     const steps = checkSteps(gbTiers);
     if (!steps.ok) { setGbMsg({ ok: false, text: steps.error }); return; }
     const leavingOpen = groupBuy.status === 'open' && gbStatus !== 'open';
@@ -149,14 +165,21 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
     setConfirmStatus(false);
     setSaving(true);
     try {
-      await doUpdateGb({
+      const res = await doUpdateGb({
         id: groupBuy.id, name: gbName.trim(), status: gbStatus, starts_on: gbStart, ends_on: gbEnd,
         admin_fee_usd: Number(gbAdminFee), shipping_fee_usd: Number(gbShipFee),
         shipping_tiers: JSON.stringify(steps.tiers),
+        // saved only while the stored steps are still the ones this page loaded
+        expected_shipping_tiers: groupBuy.shipping_tiers_json ?? '',
         cash_processor_fee_pct: Number(gbCashPct), reconcile_tolerance_usd: Number(gbTolerance),
         notes: groupBuy.notes || '',
-      });
+      }) as { id: number | string }[] | { id: number | string } | null;
       reloadGroupBuys();
+      const row = Array.isArray(res) ? res[0] : res;
+      if (!row) {
+        setGbMsg({ ok: false, text: 'Nothing was saved: the shipping steps were changed elsewhere since this page loaded. The page now shows them; check them and save again.' });
+        return;
+      }
       setGbMsg({ ok: true, text: 'Saved.' });
     } catch (e: unknown) {
       setGbMsg({ ok: false, text: e instanceof Error ? e.message : 'Failed to save.' });
@@ -232,7 +255,10 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
             </Select>
           </Field>
         </div>
-        {platform !== 'base44' && <ShippingSteps baseFee={gbShipFee} drafts={gbTiers} onChange={setGbTiers} />}
+        {platform !== 'base44' && (
+          <ShippingSteps baseFee={gbShipFee} drafts={gbTiers} onChange={setGbTiers} conflict={tierConflict}
+            onUseSaved={() => { setGbTiers(toDrafts(parseTiers(groupBuy.shipping_tiers_json))); setTierConflict(false); setGbMsg(null); }} />
+        )}
         {confirmStatus ? (
           <div className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">
             <p className="font-semibold text-amber-200">Set {groupBuy.name} to "{gbStatus}"?</p>
@@ -266,9 +292,11 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
  * with the campaign (Save campaign), and p2collective.app prices them; a base44
  * campaign takes its shipping from base44, so it is never shown this.
  */
-function ShippingSteps({ baseFee, drafts, onChange }: {
+function ShippingSteps({ baseFee, drafts, onChange, conflict, onUseSaved }: {
   baseFee: string; drafts: TierDraft[]; onChange: (d: TierDraft[]) => void;
 }) {
+  /** the stored steps changed elsewhere while these were being edited */
+  conflict: boolean; onUseSaved: () => void;
   const set = (i: number, patch: Partial<TierDraft>) => onChange(drafts.map((d, j) => (j === i ? { ...d, ...patch } : d)));
   const checked = checkSteps(drafts);
   const base = Number(baseFee);
@@ -283,6 +311,12 @@ function ShippingSteps({ baseFee, drafts, onChange }: {
         </p>
       </div>
       {drafts.map((d, i) => (
+      {conflict && (
+        <div role="alert" className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">
+          <p>The shipping steps were changed elsewhere while you were editing them. Yours are below, unsaved; the campaign is not saved until you pick the saved steps.</p>
+          <Button size="sm" variant="outline" onClick={onUseSaved}>Use the saved steps</Button>
+        </div>
+      )}
         <div key={i} className="flex items-end gap-2">
           <Field label="Over kits" className="w-28">
             <Input inputMode="decimal" value={d.over} onChange={e => set(i, { over: e.target.value })} placeholder="30" className="h-9 w-full" aria-label={`Step ${i + 1}: over how many kits`} />

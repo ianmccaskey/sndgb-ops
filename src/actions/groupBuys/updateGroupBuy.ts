@@ -17,6 +17,10 @@ function updateGroupBuy() {
         reconcile_tolerance_usd = {{params.reconcile_tolerance_usd}}::numeric,
         notes = NULLIF({{params.notes}}::text, '')
       WHERE id = {{params.id}}::bigint
+        -- compare-and-set on the shipping steps (1790106900): a tab that loaded other steps
+        -- than are stored saves nothing (no row), instead of putting its copy back over a newer save
+        AND (NULLIF({{params.expected_shipping_tiers}}::text, '') IS NULL
+             OR shipping_tiers = NULLIF({{params.expected_shipping_tiers}}::text, '')::jsonb)
       RETURNING id
     `,
   });
