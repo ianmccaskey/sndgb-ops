@@ -306,7 +306,8 @@ where the code fails to honour one; do not propose replacing the decision.
   with `placed_by` and no used ticket for that user and member, and neither
   it nor `auth_user_id` ever changes. A form's client token places one Ops
   order (`orders_ops_client_token`; a ticket reusing it for another customer
-  or campaign is refused), and after an answer that leaves the outcome
+  or campaign is refused, a no-account customer being the email Ops typed),
+  and after an answer that leaves the outcome
   unknown the dialog resends only that same order. The no-account override stores
   `auth_user_id` NULL (CHECK `orders_owner_or_ops`): priced, capped,
   numbered and imported like any other, seen and emailed by nobody, and

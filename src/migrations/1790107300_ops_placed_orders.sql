@@ -49,7 +49,9 @@
 --     no-account one included; members keep sf_orders_client_token_uniq),
 --     and ops_order_ticket refuses a ticket that would reuse the token for
 --     another customer or campaign (a form whose first answer was lost and
---     whose customer was then changed).
+--     whose customer was then changed). A no-account customer is told apart
+--     by the contact email Ops typed: the mint, the use and the commit check
+--     all compare it, so two no-account customers never share an order.
 -- A no-account order cannot be cancelled on the app by anyone, so Ops cancels
 -- it the same way: ops_order_cancel_ticket() for that order only (a member
 -- cancels their own, including one Ops placed for them), claimed and used
@@ -151,7 +153,7 @@ BEGIN
   END IF;
 
   -- deleted members' profiles carry a rewritten email, so they never match
-  SELECT cp.auth_user_id INTO v_member FROM storefront.customer_profiles cp WHERE cp.email = v_email::citext;
+  SELECT cp.auth_user_id INTO v_member FROM storefront.customer_profiles cp WHERE cp.email = v_email::public.citext;
   IF coalesce(p_no_account, false) THEN
     IF v_member IS NOT NULL THEN
       RAISE EXCEPTION 'A p2collective.app account uses that email. Place the order for that member instead.'
@@ -168,10 +170,12 @@ BEGIN
 
   -- this form already placed an order (its answer may have been lost): a retry must be for the same
   -- customer and campaign, so it finds that order instead of placing a second one for someone else
-  SELECT o.order_number, o.auth_user_id, o.group_buy_id INTO v_prior
+  SELECT o.order_number, o.auth_user_id, o.group_buy_id, o.contact_email INTO v_prior
     FROM storefront.orders o
    WHERE o.client_token = (p_request->>'client_token')::uuid AND o.placed_by IS NOT NULL;
-  IF FOUND AND (v_prior.auth_user_id IS DISTINCT FROM v_member OR v_prior.group_buy_id <> p_group_buy_id) THEN
+  IF FOUND AND (v_prior.auth_user_id IS DISTINCT FROM v_member OR v_prior.group_buy_id <> p_group_buy_id
+                -- no account: the customer is the email Ops typed
+                OR (v_member IS NULL AND lower(v_prior.contact_email::text) <> v_email)) THEN
     RAISE EXCEPTION 'This form already placed order % for another customer. Close it and start a new order.', v_prior.order_number
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
@@ -268,7 +272,9 @@ BEGIN
   IF t.kind = 'place' THEN
     IF o.auth_user_id IS DISTINCT FROM t.auth_user_id
        OR o.client_token::text <> (t.request->>'client_token')
-       OR o.placed_by IS DISTINCT FROM t.created_by THEN
+       OR o.placed_by IS DISTINCT FROM t.created_by
+       -- no account: the customer is the email Ops typed (written into the ticket by ops_order_ticket)
+       OR (t.auth_user_id IS NULL AND lower(o.contact_email::text) IS DISTINCT FROM lower(t.request->>'contact_email')) THEN
       RAISE EXCEPTION 'That order is not this request''s.' USING ERRCODE = 'insufficient_privilege';
     END IF;
     UPDATE storefront.ops_order_tickets SET used_at = now(), order_id = o.id WHERE id = t.id;
@@ -299,6 +305,7 @@ BEGIN
      WHERE t.kind = 'place' AND t.order_id = NEW.id AND t.used_at IS NOT NULL
        AND t.created_by = NEW.placed_by
        AND t.auth_user_id IS NOT DISTINCT FROM NEW.auth_user_id
+       AND (t.auth_user_id IS NOT NULL OR lower(t.request->>'contact_email') = lower(NEW.contact_email::text))
   ) THEN
     RAISE EXCEPTION 'An order placed from Ops needs the one-time request Ops made for it.'
       USING ERRCODE = 'insufficient_privilege';
