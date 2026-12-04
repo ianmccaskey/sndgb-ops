@@ -42,8 +42,8 @@
 -- file under it (coa-logos/<campaign>/<uuid>.png) and calls the save, which
 -- holds the same type, size, pixel and key rules and takes only a key
 -- reserved for that order minutes ago. storefront.coa_logo_files records
--- every key before its upload, so the worker deletes any file nothing
--- points at (see that table).
+-- every key before its upload and where it stands, so the worker deletes
+-- any file nothing points at (see that table).
 -- Audit rows say what changed, never the name, the website or email, or
 -- the key. Rows are only ever deleted with their order, or by the
 -- storefront's account-deletion scrub once a deleted member's order is
@@ -112,25 +112,43 @@ CREATE TABLE IF NOT EXISTS storefront.order_coa_details (
 CREATE UNIQUE INDEX IF NOT EXISTS order_coa_details_logo_key ON storefront.order_coa_details (logo_key) WHERE logo_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS order_coa_details_campaign ON storefront.order_coa_details (group_buy_id);
 
--- Every logo file the storefront stores, recorded BEFORE it is stored: this
--- database mints the key (order_coa_logo_reserve), the storefront uploads
--- under it, and only a key reserved for that order in the last 10 minutes
--- can be saved onto it. A recorded file that no details row points at, 15
--- minutes or more after it was reserved, is deleted by the storefront
--- worker (coa_logo_files_due / coa_logo_file_deleted) and stamped only once
--- the bucket confirmed: an upload whose save was refused or whose answer
--- was lost, the losing one of two simultaneous saves, a replaced or removed
--- logo, and the logo of a scrubbed order all leave the bucket that way,
--- and a failed delete is simply tried again. A key once due can never be
--- pointed at again (saves take only keys under 10 minutes old). No foreign
--- key to the order: a file must stay on record even if its order goes.
+-- Every logo file the storefront stores, recorded BEFORE it is stored, and
+-- where it stands, so a file is never left in the bucket with nothing to
+-- clean it up:
+--   reserved  order_coa_logo_reserve() mints the key for an order open for
+--             details; the storefront uploads under it (giving up after 60
+--             seconds) and saves. A save attaches only a key reserved for
+--             that order under 10 minutes ago by the wall clock after its
+--             locks, never claimed, swept or used before.
+--   in_use    kept by the trigger on order_coa_details for every writer:
+--             true while a details row points at the key; released_at once
+--             none does (replaced, removed, the row deleted with its order or
+--             by the account-deletion scrub). A released key is never
+--             attached again.
+--   claimed   the storefront worker takes a file that is not in use, 15
+--             minutes after it was reserved (coa_logo_files_claim, FOR
+--             UPDATE SKIP LOCKED: a save holding the row is skipped, and a
+--             save that comes after the claim is refused, so a key is either
+--             attached or deleted, never both); a claim not stamped within
+--             10 minutes is taken again.
+--   swept     the bucket confirmed the first delete (coa_logo_file_swept);
+--             the worker deletes it once more a day after it was reserved
+--             and only then stamps deleted_at, so an upload that somehow
+--             landed after the first delete still leaves the bucket.
+-- No foreign key to the order: a file stays on record even if its order goes.
 CREATE TABLE IF NOT EXISTS storefront.coa_logo_files (
   key TEXT PRIMARY KEY CHECK (key ~ '^coa-logos/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$'),
   order_id BIGINT NOT NULL,
-  reserved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  deleted_at TIMESTAMPTZ
+  reserved_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  in_use BOOLEAN NOT NULL DEFAULT false,
+  released_at TIMESTAMPTZ,
+  claimed_at TIMESTAMPTZ,
+  swept_at TIMESTAMPTZ,
+  deleted_at TIMESTAMPTZ,
+  CONSTRAINT coa_logo_files_in_use CHECK (NOT in_use OR (released_at IS NULL AND claimed_at IS NULL AND swept_at IS NULL AND deleted_at IS NULL)),
+  CONSTRAINT coa_logo_files_deleted_after_swept CHECK (deleted_at IS NULL OR swept_at IS NOT NULL)
 );
-CREATE INDEX IF NOT EXISTS coa_logo_files_live ON storefront.coa_logo_files (reserved_at) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS coa_logo_files_sweep ON storefront.coa_logo_files (reserved_at) WHERE deleted_at IS NULL AND NOT in_use;
 
 -- Does the order hold a COA line? The one rule for both apps.
 CREATE OR REPLACE FUNCTION storefront.order_has_coa(p_order_id bigint)
@@ -196,15 +214,33 @@ END
 $fn$;
 
 -- Every writer, not only the save below: an order's details are written
--- only while it is open for them, and never move to another order.
+-- only while it is open for them, never move to another order, and point
+-- only at a logo file reserved for that order and still attachable (the
+-- file's row lock is where an attach and the worker's claim meet).
 CREATE OR REPLACE FUNCTION storefront.order_coa_details_written()
 RETURNS trigger
 LANGUAGE plpgsql AS $fn$
+DECLARE
+  f storefront.coa_logo_files%ROWTYPE;
 BEGIN
   IF TG_OP = 'UPDATE' AND (NEW.order_id <> OLD.order_id OR NEW.group_buy_id <> OLD.group_buy_id) THEN
     RAISE EXCEPTION 'COA details stay with the order they were given for.' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   PERFORM storefront.order_coa_details_guard(NEW.order_id);
+  -- a new pointer only: an UPDATE that keeps its key, and the INSERT half of an upsert that will keep
+  -- the order's own current key (BEFORE INSERT runs on the proposed row before the conflict is found)
+  IF NEW.logo_key IS NOT NULL
+     AND (CASE WHEN TG_OP = 'INSERT'
+               THEN NOT EXISTS (SELECT 1 FROM storefront.order_coa_details d
+                                 WHERE d.order_id = NEW.order_id AND d.logo_key = NEW.logo_key)
+               ELSE NEW.logo_key IS DISTINCT FROM OLD.logo_key END) THEN
+    SELECT * INTO f FROM storefront.coa_logo_files x WHERE x.key = NEW.logo_key FOR UPDATE;
+    IF NOT FOUND OR f.order_id <> NEW.order_id OR f.in_use OR f.released_at IS NOT NULL
+       OR f.claimed_at IS NOT NULL OR f.swept_at IS NOT NULL OR f.deleted_at IS NOT NULL THEN
+      RAISE EXCEPTION 'That logo upload took too long. Pick the image again.'
+        USING ERRCODE = 'invalid_parameter_value', HINT = 'field:logo';
+    END IF;
+  END IF;
   RETURN NEW;
 END
 $fn$;
@@ -213,6 +249,29 @@ DROP TRIGGER IF EXISTS order_coa_details_written ON storefront.order_coa_details
 CREATE TRIGGER order_coa_details_written
   BEFORE INSERT OR UPDATE ON storefront.order_coa_details
   FOR EACH ROW EXECUTE FUNCTION storefront.order_coa_details_written();
+
+-- Keep coa_logo_files.in_use true exactly while a details row points at the
+-- key, for every writer and for a row deleted with its order.
+CREATE OR REPLACE FUNCTION storefront.order_coa_details_logo_in_use()
+RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF TG_OP <> 'INSERT' AND OLD.logo_key IS NOT NULL
+     AND (TG_OP = 'DELETE' OR OLD.logo_key IS DISTINCT FROM NEW.logo_key) THEN
+    UPDATE storefront.coa_logo_files SET in_use = false, released_at = clock_timestamp() WHERE key = OLD.logo_key;
+  END IF;
+  IF TG_OP <> 'DELETE' AND NEW.logo_key IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.logo_key IS DISTINCT FROM OLD.logo_key) THEN
+    UPDATE storefront.coa_logo_files SET in_use = true WHERE key = NEW.logo_key;
+  END IF;
+  RETURN NULL;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS order_coa_details_logo_in_use ON storefront.order_coa_details;
+CREATE TRIGGER order_coa_details_logo_in_use
+  AFTER INSERT OR UPDATE OR DELETE ON storefront.order_coa_details
+  FOR EACH ROW EXECUTE FUNCTION storefront.order_coa_details_logo_in_use();
 
 -- The member's save (p2collective.app, the member from its own session).
 -- p_logo: 'keep' what is stored, 'remove' it, or 'set' the file the
@@ -239,6 +298,7 @@ DECLARE
   v_key     text;
   v_bytes   int;
   v_set_at  timestamptz;
+  v_file    storefront.coa_logo_files%ROWTYPE;
 BEGIN
   IF p_auth_user_id IS NULL THEN
     RAISE EXCEPTION 'Sign in first.' USING ERRCODE = 'insufficient_privilege';
@@ -287,12 +347,13 @@ BEGIN
            || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$') THEN
         RAISE EXCEPTION 'logo key does not match the order''s campaign' USING ERRCODE = 'invalid_parameter_value';
       END IF;
-      -- only a key this database minted for this order, minutes ago and never swept
-      PERFORM 1 FROM storefront.coa_logo_files f
-        WHERE f.key = p_logo_key AND f.order_id = v_order AND f.deleted_at IS NULL
-          AND f.reserved_at > now() - interval '10 minutes'
-        FOR UPDATE;
-      IF NOT FOUND THEN
+      -- only a key this database minted for this order under 10 minutes ago, by the wall clock now that
+      -- the locks are held (now() is when this transaction began), never used, released, claimed or swept;
+      -- the row lock is where this meets the worker's claim
+      SELECT * INTO v_file FROM storefront.coa_logo_files f WHERE f.key = p_logo_key FOR UPDATE;
+      IF NOT FOUND OR v_file.order_id <> v_order OR v_file.in_use OR v_file.released_at IS NOT NULL
+         OR v_file.claimed_at IS NOT NULL OR v_file.swept_at IS NOT NULL OR v_file.deleted_at IS NOT NULL
+         OR v_file.reserved_at <= clock_timestamp() - interval '10 minutes' THEN
         RAISE EXCEPTION 'That logo upload took too long. Pick the image again.'
           USING ERRCODE = 'invalid_parameter_value', HINT = 'field:logo';
       END IF;
@@ -353,31 +414,43 @@ BEGIN
 END
 $fn$;
 
--- The storefront worker's sweep: recorded logo files nothing points at,
--- reserved 15 minutes or more ago (a save takes only keys under 10 minutes
--- old, so none of these can be pointed at again), oldest first.
-CREATE OR REPLACE FUNCTION storefront.coa_logo_files_due(p_limit int)
+-- The storefront worker's sweep, step 1: claim up to p_limit files to
+-- delete: not in use, reserved 15 minutes ago (first delete) or a day ago
+-- (the second, after which none can land again), not stamped deleted, and
+-- not under a claim taken in the last 10 minutes. SKIP LOCKED passes over a
+-- file a save holds; a save that comes after the claim is refused.
+CREATE OR REPLACE FUNCTION storefront.coa_logo_files_claim(p_limit int)
 RETURNS TABLE (key text)
-LANGUAGE sql STABLE AS $fn$
-  SELECT f.key
-    FROM storefront.coa_logo_files f
-   WHERE f.deleted_at IS NULL
-     AND f.reserved_at < now() - interval '15 minutes'
-     AND NOT EXISTS (SELECT 1 FROM storefront.order_coa_details d WHERE d.logo_key = f.key)
-   ORDER BY f.reserved_at
-   LIMIT greatest(1, least(coalesce(p_limit, 50), 500))
+LANGUAGE sql VOLATILE AS $fn$
+  UPDATE storefront.coa_logo_files f
+     SET claimed_at = clock_timestamp()
+   WHERE f.key IN (
+           SELECT x.key
+             FROM storefront.coa_logo_files x
+            WHERE x.deleted_at IS NULL AND NOT x.in_use
+              AND (x.claimed_at IS NULL OR x.claimed_at < clock_timestamp() - interval '10 minutes')
+              AND ((x.swept_at IS NULL AND x.reserved_at < clock_timestamp() - interval '15 minutes')
+                OR (x.swept_at IS NOT NULL AND x.reserved_at < clock_timestamp() - interval '1 day'))
+            ORDER BY x.reserved_at
+            LIMIT greatest(1, least(coalesce(p_limit, 50), 500))
+            FOR UPDATE SKIP LOCKED)
+     AND NOT f.in_use AND f.deleted_at IS NULL
+  RETURNING f.key
 $fn$;
 
--- Stamp a file the bucket confirmed deleted; false when it was already
--- stamped, or is pointed at after all (then it stays).
-CREATE OR REPLACE FUNCTION storefront.coa_logo_file_deleted(p_key text)
+-- Step 2, once the bucket confirmed the delete of a file this worker
+-- claimed: the first delete stamps swept_at (the file comes round once more
+-- a day after it was reserved), the second deleted_at. False when the claim
+-- was not there any more.
+CREATE OR REPLACE FUNCTION storefront.coa_logo_file_swept(p_key text)
 RETURNS boolean
 LANGUAGE sql VOLATILE AS $fn$
   WITH x AS (
     UPDATE storefront.coa_logo_files f
-       SET deleted_at = now()
-     WHERE f.key = p_key AND f.deleted_at IS NULL
-       AND NOT EXISTS (SELECT 1 FROM storefront.order_coa_details d WHERE d.logo_key = f.key)
+       SET swept_at = coalesce(f.swept_at, clock_timestamp()),
+           deleted_at = CASE WHEN f.swept_at IS NOT NULL THEN clock_timestamp() END,
+           claimed_at = NULL
+     WHERE f.key = p_key AND f.claimed_at IS NOT NULL AND f.deleted_at IS NULL AND NOT f.in_use
     RETURNING 1)
   SELECT EXISTS (SELECT 1 FROM x)
 $fn$;
@@ -438,14 +511,14 @@ REVOKE EXECUTE ON FUNCTION storefront.order_coa_details_save(uuid, text, text, t
 REVOKE EXECUTE ON FUNCTION storefront.set_coa_details_locked(bigint, boolean, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.order_coa_details_guard(bigint) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.order_coa_logo_reserve(uuid, text) FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION storefront.coa_logo_files_due(int) FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION storefront.coa_logo_file_deleted(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.coa_logo_files_claim(int) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.coa_logo_file_swept(text) FROM PUBLIC;
 
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p2_storefront') THEN
     GRANT EXECUTE ON FUNCTION storefront.order_coa_details_save(uuid, text, text, text, text, text, text, int, int, int) TO p2_storefront;
     GRANT EXECUTE ON FUNCTION storefront.order_coa_logo_reserve(uuid, text) TO p2_storefront;
-    GRANT EXECUTE ON FUNCTION storefront.coa_logo_files_due(int), storefront.coa_logo_file_deleted(text) TO p2_storefront;
+    GRANT EXECUTE ON FUNCTION storefront.coa_logo_files_claim(int), storefront.coa_logo_file_swept(text) TO p2_storefront;
     GRANT SELECT, UPDATE ON storefront.coa_logo_files TO p2_storefront;
     GRANT SELECT ON storefront.order_coa_details, storefront.campaign_coa_details_locks TO p2_storefront;
     -- the account-deletion scrub drops a deleted member's details once their order is finished

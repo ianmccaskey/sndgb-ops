@@ -766,11 +766,16 @@ where the code fails to honour one; do not propose replacing the decision.
   stay out of `getOrder`, whose row feeds the assistant. The logo is
   public under a random key like the campaign images; the key is minted
   and recorded here before the upload (`order_coa_logo_reserve`,
-  `coa_logo_files`), the save takes only a key reserved for that order
-  in the last 10 minutes, and the storefront worker deletes every
-  recorded file nothing points at (`coa_logo_files_due` /
-  `coa_logo_file_deleted`, stamped once the bucket confirmed). Saves of
-  one order run one after the other (`'coa_details_order_'` key).
+  `coa_logo_files`, which also says whether a details row points at it,
+  for every writer, by trigger); a details row points only at a key
+  reserved for its order and never used, released, claimed or swept, and
+  the save also wants it under 10 minutes old by the wall clock. The
+  storefront worker claims every file nothing points at
+  (`coa_logo_files_claim`, 15 minutes after its key was minted, and once
+  more a day on) and stamps it only once the bucket confirmed
+  (`coa_logo_file_swept`); a claimed file can no longer be attached, and
+  uploads give up after 60 seconds. Saves of one order run one after the
+  other (`'coa_details_order_'` key).
   Flag a writer of the details
   other than the save function, a member path that names the order or
   user from the request, a lab export that carries member identity, or a
