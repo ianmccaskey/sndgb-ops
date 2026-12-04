@@ -38,9 +38,9 @@
 --     deferred constraint triggers on storefront.orders, storefront.order_items
 --     (a line deleted, made direct-ship or moved, the order row untouched) and
 --     public.products (a product turning digital), under advisory keys only
---     (one-bigint, seed 42060: per order, per product, and one for all
---     product checks; never a row lock, so no writer's own row-lock order is
---     inverted) so concurrent changes are checked one after the other: an
+--     (one-bigint, seed 42060: one for every order check, one per product,
+--     and one for all product checks; never a row lock, so no writer's own
+--     row-lock order is inverted) so concurrent changes are checked one after the other: an
 --     upgraded live order holds at least one line WE ship. A COA report
 --     (digital) and a vendor-direct line never go in our box, so an order of
 --     only those cannot pay for a faster one.
@@ -146,19 +146,23 @@ CREATE TRIGGER orders_ship_speed_offered
 -- change (each lock is taken BEFORE the read it protects, and every read below
 -- is its own statement, so under read committed it sees what the transaction
 -- it waited for committed):
---   * a per-order advisory key, one-bigint
---     hashtextextended('ship_box_order_' || order_id, 42060), exclusive: two
---     transactions that change one order's lines, or one changing its lines
---     while another upgrades it, are checked one after the other. It is an
---     advisory key, not the order's row lock, because these checks run at
---     commit, after the writer already holds item row locks: a row lock taken
---     here would invert the storefront edit's order (order row, then items)
---     and could deadlock. The key is held only by these checks, which take no
---     row lock after it. A line check always takes it (p_mode 'lines': a
---     concurrent upgrade may not be visible yet); an order-row check only once
---     its own row shows an upgrade (p_mode 'order': a standard order's status
---     or payment change cannot break the rule, and the upgrade's own check
---     takes the key);
+--   * ONE advisory key for every order and line check, one-bigint
+--     hashtextextended('ship_box_orders', 42060), exclusive: two transactions
+--     that change one order's lines, or one changing its lines while another
+--     upgrades it, are checked one after the other. One key, not one per
+--     order: a transaction's deferred checks run in the order its row events
+--     were queued, so per-order keys could be taken in opposite orders by two
+--     transactions that touch two orders, and deadlock. It is an advisory
+--     key, not the order's row lock, because these checks run at commit,
+--     after the writer already holds item row locks: a row lock taken here
+--     would invert the storefront edit's order (order row, then items). The
+--     key is held only by these checks, which take no row lock after it, and
+--     each check is a few indexed reads, so holding it to commit costs a
+--     commit at most that long. A line check always takes it (p_mode 'lines':
+--     a concurrent upgrade may not be visible yet); an order-row check only
+--     once its own row shows an upgrade (p_mode 'order': a standard order's
+--     status or payment change cannot break the rule, and the upgrade's own
+--     check takes the key);
 --   * a per-product advisory key, one-bigint
 --     hashtextextended('ship_box_product_' || product_id, 42060): the order
 --     and line checks hold it SHARED for every product of the order's lines
@@ -166,8 +170,8 @@ CREATE TRIGGER orders_ship_speed_offered
 --     looks for orders. Whichever comes second sees the first: a product
 --     check that runs after an order committed finds that order; an order
 --     check that runs after a product committed reads it digital. The product
---     path takes no order key (p_mode 'product'), so the paths never wait on
---     each other in a cycle;
+--     path takes no 'ship_box_orders' (p_mode 'product'), so the paths never
+--     wait on each other in a cycle;
 --   * one key for all product checks, 'ship_box_products' (same seed), taken
 --     exclusive before the per-product key by every product turning digital:
 --     two products of one order turning digital at once are checked one
@@ -190,7 +194,7 @@ BEGIN
     END IF;
   END IF;
   IF p_mode IN ('order', 'lines') THEN
-    PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_order_' || p_order_id, 42060));
+    PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_orders', 42060));
   END IF;
   -- a new statement after the key: what the transaction it waited for committed
   SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
@@ -245,8 +249,7 @@ BEGIN
   ELSIF TG_OP = 'DELETE' OR NEW.order_id = OLD.order_id THEN
     PERFORM storefront.assert_ship_speed_box(OLD.order_id, 'lines');
   ELSE
-    -- a line moved between orders: both checked, the two order keys taken
-    -- in ascending id so two opposite moves cannot deadlock
+    -- a line moved between orders: both checked (under the one orders key)
     PERFORM storefront.assert_ship_speed_box(LEAST(OLD.order_id, NEW.order_id), 'lines');
     PERFORM storefront.assert_ship_speed_box(GREATEST(OLD.order_id, NEW.order_id), 'lines');
   END IF;
