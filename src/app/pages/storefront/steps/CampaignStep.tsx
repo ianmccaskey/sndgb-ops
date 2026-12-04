@@ -294,9 +294,9 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
  */
 function ShippingSteps({ baseFee, drafts, onChange, conflict, onUseSaved }: {
   baseFee: string; drafts: TierDraft[]; onChange: (d: TierDraft[]) => void;
-}) {
   /** the stored steps changed elsewhere while these were being edited */
   conflict: boolean; onUseSaved: () => void;
+}) {
   const set = (i: number, patch: Partial<TierDraft>) => onChange(drafts.map((d, j) => (j === i ? { ...d, ...patch } : d)));
   const checked = checkSteps(drafts);
   const base = Number(baseFee);
@@ -310,13 +310,13 @@ function ShippingSteps({ baseFee, drafts, onChange, conflict, onUseSaved }: {
           A change reaches new orders and edits, never an order already placed.
         </p>
       </div>
-      {drafts.map((d, i) => (
       {conflict && (
         <div role="alert" className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">
           <p>The shipping steps were changed elsewhere while you were editing them. Yours are below, unsaved; the campaign is not saved until you pick the saved steps.</p>
           <Button size="sm" variant="outline" onClick={onUseSaved}>Use the saved steps</Button>
         </div>
       )}
+      {drafts.map((d, i) => (
         <div key={i} className="flex items-end gap-2">
           <Field label="Over kits" className="w-28">
             <Input inputMode="decimal" value={d.over} onChange={e => set(i, { over: e.target.value })} placeholder="30" className="h-9 w-full" aria-label={`Step ${i + 1}: over how many kits`} />
