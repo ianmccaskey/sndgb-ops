@@ -312,7 +312,9 @@ where the code fails to honour one; do not propose replacing the decision.
   `auth_user_id` NULL (CHECK `orders_owner_or_ops`): priced, capped,
   numbered and imported like any other, seen and emailed by nobody, and
   cancelled from its order sheet through `ops_order_cancel_ticket` (a
-  member's order stays theirs to cancel). The storefront refuses a placement
+  member's order stays theirs to cancel); it is refused, at placement and
+  again at commit, once an account uses its email, and an account that has
+  never opened the app (no profile) is asked to sign in once first. The storefront refuses a placement
   the member's own form would refuse (campaign shown to them, Group buys
   switch, caps, open-order question) and one for a suspended member. Flag a
   writer of `storefront.orders` in Ops, a member taken from anything but the

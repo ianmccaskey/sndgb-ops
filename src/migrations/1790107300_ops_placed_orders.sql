@@ -52,6 +52,14 @@
 --     whose customer was then changed). A no-account customer is told apart
 --     by the contact email Ops typed: the mint, the use and the commit check
 --     all compare it, so two no-account customers never share an order.
+--   * a no-account order is refused at commit when an account (a Neon Auth
+--     user or a storefront profile) uses its email: the customer signed up
+--     after the lookup, and the order belongs in their account. Neon Auth's
+--     own sign-up cannot take a lock of ours, so a sign-up committing in the
+--     same instant as the order is the one residual, and the storefront also
+--     checks before it places. ops_order_ticket refuses both paths for an
+--     account that has never opened the app (no profile yet: an order needs
+--     one to be theirs), asking for one sign-in first.
 -- A no-account order cannot be cancelled on the app by anyone, so Ops cancels
 -- it the same way: ops_order_cancel_ticket() for that order only (a member
 -- cancels their own, including one Ops placed for them), claimed and used
@@ -154,6 +162,11 @@ BEGIN
 
   -- deleted members' profiles carry a rewritten email, so they never match
   SELECT cp.auth_user_id INTO v_member FROM storefront.customer_profiles cp WHERE cp.email = v_email::public.citext;
+  -- signed up but never opened the app: no profile yet, so an order can't be theirs, and it isn't "no account"
+  IF v_member IS NULL AND EXISTS (SELECT 1 FROM neon_auth."user" u WHERE u.email = v_email) THEN
+    RAISE EXCEPTION 'They have a p2collective.app account but haven''t opened the app since signing up. Ask them to sign in once, then look them up again.'
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'account-without-profile';
+  END IF;
   IF coalesce(p_no_account, false) THEN
     IF v_member IS NOT NULL THEN
       RAISE EXCEPTION 'A p2collective.app account uses that email. Place the order for that member instead.'
@@ -297,7 +310,7 @@ CREATE OR REPLACE FUNCTION storefront.orders_ops_placed_ticket()
 RETURNS trigger
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = pg_catalog, storefront
+SET search_path = pg_catalog, storefront, neon_auth
 AS $fn$
 BEGIN
   IF NOT EXISTS (
@@ -309,6 +322,14 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'An order placed from Ops needs the one-time request Ops made for it.'
       USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  -- no account: the customer may have signed up since Ops looked them up; then the order belongs in their account
+  IF NEW.auth_user_id IS NULL AND (
+       EXISTS (SELECT 1 FROM neon_auth."user" u WHERE u.email = lower(NEW.contact_email::text))
+    OR EXISTS (SELECT 1 FROM storefront.customer_profiles cp WHERE lower(cp.email::text) = lower(NEW.contact_email::text))
+  ) THEN
+    RAISE EXCEPTION 'A p2collective.app account now uses that email. Look the customer up again and place the order in their account.'
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'account-exists';
   END IF;
   RETURN NULL;
 END
