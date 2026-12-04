@@ -6,6 +6,8 @@ function listGroupBuys() {
     query: `
       SELECT gb.id, gb.external_id, gb.name, gb.status, gb.starts_on, gb.ends_on,
              gb.admin_fee_usd, gb.shipping_fee_usd, gb.shipping_tiers::text AS shipping_tiers_json,
+             -- faster UPS labels a member may pay for (1790107100); NULL = not offered
+             gb.ups_second_day_air_usd, gb.ups_next_day_air_usd,
              gb.cash_processor_fee_pct,
              gb.reconcile_tolerance_usd, gb.notes, gb.created_at,
              -- storefront (p2collective.app) publishing state; NULL = never set up

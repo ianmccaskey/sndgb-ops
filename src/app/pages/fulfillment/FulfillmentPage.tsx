@@ -39,9 +39,10 @@ import { productChipClass } from '@/app/pages/receiving/shared';
 import type { RxAddress } from '@/app/pages/receiving/shared';
 import { ShippingModal } from './ShippingModal';
 import type { QueueOrder } from './ShippingModal';
-import { Truck, PauseCircle, Filter, Check, X, ChevronDown } from 'lucide-react';
+import { Truck, PauseCircle, Filter, Check, X, ChevronDown, Zap } from 'lucide-react';
 import { Field } from '@/components/Field';
 import { TrackingLink } from '@/components/TrackingLink';
+import { isExpedited, shipSpeedLabel } from '@/lib/shipSpeed';
 
 type QueueRow = QueueOrder & {
   hold_shipping: boolean; admin_note: string | null;
@@ -776,9 +777,11 @@ export function FulfillmentPage() {
     const byMode = (a: QueueRow, b: QueueRow) => sessionSort === 'largest'
       ? rowNeed(b) - rowNeed(a) || a.order_number.localeCompare(b.order_number)
       : a.order_number.localeCompare(b.order_number);
+    // orders paid for a faster label stay first within each packability rank
+    const fast = (r: QueueRow) => (isExpedited(r.ship_speed) ? 0 : 1);
     return queue
       .filter(r => { const p = packability(r); return p === 'full' || (showPartials && p === 'partial'); })
-      .sort((a, b) => rank[packability(a)] - rank[packability(b)] || byMode(a, b));
+      .sort((a, b) => rank[packability(a)] - rank[packability(b)] || fast(a) - fast(b) || byMode(a, b));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queue, sessionActive, stage, showPartials, sessionSort, allocation]);
   const sessionHiddenCount = sessionActive && stage === 'ready' ? queue.length - displayQueue.length : 0;
@@ -894,8 +897,21 @@ export function FulfillmentPage() {
     }
   };
 
+  // an order the member paid to send faster (1790107100): solid, first, on
+  // every tab that ships from here (the Direct ship tab is the vendor's
+  // shipping, which the upgrade does not cover)
+  const fastToShip = (r: QueueRow) => isExpedited(r.ship_speed) && stage !== 'direct'
+    && !['shipped', 'delivered', 'reshipped'].includes(r.shipment_state || '');
+  // counted over the whole loaded stage: a search or session must not hide one
+  const fastCount = queue.filter(fastToShip).length;
   const rowBadges = (r: QueueRow) => (
     <span className="inline-flex flex-wrap gap-1 align-middle">
+      {isExpedited(r.ship_speed) && stage !== 'direct' && (
+        <span className="inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase tracking-wide"
+          title={`The member paid $${Number(r.expedite_fee_usd || 0).toFixed(2)} for ${shipSpeedLabel(r.ship_speed)}. Buy that UPS service for every box of this order.`}>
+          <Zap className="w-3 h-3" />{shipSpeedLabel(r.ship_speed)}
+        </span>
+      )}
       {r.shipment_state === 'partial' && <span className="rounded bg-blue-400/10 text-blue-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase">partial</span>}
       {r.has_draft && !r.draft_needs_recovery && <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase" title="An unfinished shipment draft exists — open Ship to continue or delete it">draft</span>}
       {r.draft_needs_recovery && <span className="rounded bg-rose-400/10 text-rose-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase" title="A draft's Shippo purchase was dispatched but never saved — it may hold a PAID label. Open Ship to recover.">needs recovery</span>}
@@ -1244,10 +1260,22 @@ export function FulfillmentPage() {
         </div>
       )}
 
+      {fastCount > 0 && (
+        <div role="alert" className="rounded-lg border-2 border-rose-500 bg-rose-500/15 px-3 py-2 text-sm flex items-start gap-2">
+          <Zap className="w-4 h-4 mt-0.5 shrink-0 text-rose-300" />
+          <span>
+            <span className="font-semibold text-rose-200">
+              {fastCount === 1 ? '1 order here was' : `${fastCount} orders here were`} paid for faster shipping.
+            </span>{' '}
+            They are listed first and marked in red. Buy the UPS service named on each one, for every box of the order.
+          </span>
+        </div>
+      )}
+
       {/* mobile: cards (same data, packing-first) */}
       <div className="md:hidden space-y-2">
         {visibleQueue.map(r => (
-          <div key={r.id} className="rounded-lg border p-3 space-y-1.5">
+          <div key={r.id} className={`rounded-lg p-3 space-y-1.5 ${fastToShip(r) ? 'border-2 border-rose-500 bg-rose-500/10' : 'border'}`}>
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="font-medium">{r.order_number} {r.hold_shipping && <PauseCircle className="inline w-3.5 h-3.5 text-amber-300" />}</p>
@@ -1313,7 +1341,7 @@ export function FulfillmentPage() {
           </TableHeader>
           <TableBody>
             {visibleQueue.map(r => (
-              <TableRow key={r.id}>
+              <TableRow key={r.id} className={fastToShip(r) ? 'bg-rose-500/10 hover:bg-rose-500/15 shadow-[inset_4px_0_0_0_rgb(244_63_94)]' : undefined}>
                 <TableCell className="font-medium whitespace-nowrap">
                   {r.order_number}
                   {r.hold_shipping && <PauseCircle className="inline w-3.5 h-3.5 ml-1 text-amber-300" />}

@@ -19,7 +19,7 @@
 | `/orders` | Orders | `orders/OrdersPage`, `OrderDetailSheet`, `AddOrderDialog` | assistant proposes / operator applies; manual orders (`README.md`); per-order receiving wallet |
 | `/import` | Import | `orders/ImportPage` | storefront is another upstream; one hash per order; auto-import |
 | `/recon` | Reconciliation | `recon/ReconPage` | auto-reconcile; per-order receiving wallet |
-| `/fulfillment` | Fulfillment | `fulfillment/FulfillmentPage`, `ShippingModal` (the Ship dialog) | paid order ships with a pending hash; cancel shipment + upstream lease; label return address; shipments pass |
+| `/fulfillment` | Fulfillment | `fulfillment/FulfillmentPage`, `ShippingModal` (the Ship dialog) | paid order ships with a pending hash; cancel shipment + upstream lease; label return address; shipments pass; expedited shipping is flagged |
 | `/receiving` | Receiving | `receiving/` (dashboard, import, inventory, transfers, history, addresses tabs) | label return address |
 | `/vendors` | Vendors | `vendors/VendorsPage` | vendor payment batches; Other items; kit line price; in-house vendors |
 | `/financials` | Financials | `financials/FinancialsPage`, `DispersionTab` | group stock payout; wallets |

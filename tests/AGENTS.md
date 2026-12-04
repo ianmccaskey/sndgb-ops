@@ -14,6 +14,7 @@
 | `order-receiving-wallet.test.ts` | `lib/receivingWallet.ts`, `lib/verifyPayment.ts`, `lib/autoRecon.ts`: checks against the wallet the order was told to pay |
 | `wallet-rows.test.ts` | `lib/walletRows.ts`: grouping, EVM twins, pools |
 | `shipping-tiers.test.ts` | `lib/shippingTiers.ts`: reading the stored steps, sorting and refusing a typed list, what members are told |
+| `ship-speed.test.ts` | `lib/shipSpeed.ts`: reading the paid-for speed, and which UPS rates meet it |
 | `server-auto-import.test.ts` | `server/`: SQL compiled as UI Bakery binds it, the passes wired as the browser wires them, the trigger-only handler |
 
 ## Local Contracts

@@ -56,6 +56,8 @@ import { StatusPill } from '@/components/StatusPill';
 import { Led } from '@/components/Led';
 import type { RxAddress } from '@/app/pages/receiving/shared';
 import { Field } from '@/components/Field';
+import { isExpedited, rateMeetsSpeed, shipSpeedLabel } from '@/lib/shipSpeed';
+import { Zap } from 'lucide-react';
 import { TrackingLink } from '@/components/TrackingLink';
 import { myShipFromId } from '@/lib/userDefaults';
 
@@ -114,6 +116,8 @@ export type QueueOrder = {
   state_code: string | null; postal_code: string | null; customer_note: string | null;
   shipping_insurance_usd: string | null; shipping_insurance_override_usd: string | null;
   hold_shipping?: boolean | null;
+  /** the label the member paid for (1790107100, src/lib/shipSpeed.ts); 'standard' when they did not upgrade */
+  ship_speed?: string | null; expedite_fee_usd?: string | number | null;
 };
 
 const QTY_RE = /^\d+(?:\.\d{1,2})?$/;
@@ -127,6 +131,11 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   settings: Record<string, string>; cfg: B44Config; userName: string; groupBuyId: number | null;
   onClose: () => void; onShipped: (items: { product_id: number; qty: number }[]) => void; reload: () => void;
 }) {
+  // the member paid for a faster label (1790107100): the dialog says so first,
+  // picks and lists that UPS service first, and asks before any other is bought
+  const fast = isExpedited(order.ship_speed);
+  const fastLabel = shipSpeedLabel(order.ship_speed);
+  const paidFor = (token: string | null | undefined) => rateMeetsSpeed(token, order.ship_speed);
   const [rawPackable, , , reloadPackable] = useLoadAction(getPackableItems, [], { order_id: order.id });
   const [rawShipments, , , reloadShipments] = useLoadAction(listOrderShipments, [], { order_id: order.id });
   // row boundary: the transport re-types digit-only text — re-string
@@ -773,6 +782,11 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
         distance_unit: 'in', weight: weight.trim(), mass_unit: 'lb',
       }, insureBox ? { amount: insuredValue.trim(), currency: 'USD' } : null, shippoReturn(true));
       setRatesResult({ ...res, sig: quoteSig });
+      if (fast) {
+        const cheapest = res.rates.filter(r => paidFor(r.servicelevel?.token))
+          .sort((a, b) => Number(a.amount) - Number(b.amount))[0];
+        if (cheapest) setPickedRate(cheapest.object_id);
+      }
     } catch (e: unknown) {
       setMsg(e instanceof Error ? e.message : 'Failed to fetch rates');
     } finally {
@@ -853,6 +867,10 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     try {
       const rate = ratesResult?.rates.find(r => r.object_id === pickedRate);
       if (!rate || !shipTo || !fromRow) { setPurchaseMsg('Pick a rate first.'); return; }
+      if (fast && !paidFor(rate.servicelevel?.token)
+        && !window.confirm(`This member paid for ${fastLabel}. You picked ${rate.provider} ${rate.servicelevel?.name || rate.servicelevel?.token || 'another service'}, which is not that. Buy it anyway?`)) {
+        return;
+      }
       // Shippo refuses purchases whose address_from has no phone or no
       // email ("address_from.phone/email must not be empty") — refuse
       // HERE, before a draft is created, so the fix is one field instead
@@ -1036,6 +1054,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
       if (shipBlockers.length > 0) { setMsg(shipBlockers.join(' ')); return; }
       const carrier = mCarrier === 'other' ? mCarrierOther.trim() : mCarrier;
       if (!carrier) { setMsg('Pick or type the carrier.'); return; }
+      if (fast && !window.confirm(`This member paid for ${fastLabel}. Record this box only if its label is ${fastLabel}. Record it?`)) return;
       // tracking stays a string end-to-end; a re-typed JS number past safe
       // range would be silently rounded — fail closed (platform precedent)
       if (typeof (mTracking as unknown) === 'number' && !Number.isSafeInteger(mTracking as unknown as number)) { setMsg('Tracking number unreadable — re-enter it.'); return; }
@@ -1494,9 +1513,21 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     <Dialog open onOpenChange={v => { if (!v) onClose(); }}>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Ship — {order.order_number} · {order.customer_name}{testMode && <span className="ml-2 rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase align-middle">Shippo test mode</span>}</DialogTitle>
+          <DialogTitle>Ship — {order.order_number} · {order.customer_name}{fast && <span className="ml-2 inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase align-middle"><Zap className="w-3 h-3" />{fastLabel}</span>}{testMode &&<span className="ml-2 rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase align-middle">Shippo test mode</span>}</DialogTitle>
         </DialogHeader>
         <div className="space-y-4">
+          {fast && (
+            <div role="alert" className="rounded-lg border-2 border-rose-500 bg-rose-500/15 p-3 flex items-start gap-2">
+              <Zap className="w-5 h-5 mt-0.5 shrink-0 text-rose-300" />
+              <div className="text-sm">
+                <p className="font-bold uppercase tracking-wide text-rose-200">Ship by {fastLabel}</p>
+                <p>
+                  The member paid {fmtUSD(Number(order.expedite_fee_usd || 0))} for {fastLabel}. Buy that UPS service for every box of this order, not Ground.
+                  {!manualMode && ' Get rates picks the cheapest one for you and lists it first.'}
+                </p>
+              </div>
+            </div>
+          )}
           {/* ship-to, stated clearly — this is what goes on the label */}
           <div className="rounded border p-3 text-sm">
             <p className="text-xs font-semibold uppercase text-muted-foreground mb-1">Ship to</p>
@@ -1847,6 +1878,9 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
               {ratesResult && ratesResult.messages.length > 0 && (
                 <div className="text-[11px] text-amber-300 space-y-0.5">{ratesResult.messages.map((m, i) => <p key={i}>{m}</p>)}</div>
               )}
+              {fast && ratesResult && ratesResult.rates.length > 0 && !ratesResult.rates.some(r => paidFor(r.servicelevel?.token)) && (
+                <p className="text-xs text-rose-400">Shippo returned no {fastLabel} rate for this box. Check that UPS air services are on for the Shippo account, or buy the label at UPS and record it with the manual option.</p>
+              )}
               {ratesResult && ratesResult.rates.length === 0 && (
                 <p className="text-xs text-rose-400">No UPS/USPS rates returned{ratesResult.allRateCount > 0 ? ` (${ratesResult.allRateCount} other-carrier rates were filtered)` : ''} — check the addresses above{ratesResult.allRateCount === 0 ? ' and that UPS/USPS are enabled on your Shippo account' : ''}.</p>
               )}
@@ -1857,11 +1891,19 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                       <TableRow><TableHead className="w-8"></TableHead><TableHead>Carrier</TableHead><TableHead>Service</TableHead><TableHead className="text-right">Price</TableHead><TableHead className="text-right">Days</TableHead></TableRow>
                     </TableHeader>
                     <TableBody>
-                      {ratesResult.rates.map(r => (
-                        <TableRow key={r.object_id} className="cursor-pointer" onClick={() => setPickedRate(r.object_id)}>
+                      {(fast
+                        ? [...ratesResult.rates.filter(r => paidFor(r.servicelevel?.token)), ...ratesResult.rates.filter(r => !paidFor(r.servicelevel?.token))]
+                        : ratesResult.rates
+                      ).map(r => (
+                        <TableRow key={r.object_id}
+                          className={`cursor-pointer ${fast ? (paidFor(r.servicelevel?.token) ? 'bg-rose-500/10 hover:bg-rose-500/15' : 'opacity-60') : ''}`}
+                          onClick={() => setPickedRate(r.object_id)}>
                           <TableCell><input type="radio" readOnly checked={pickedRate === r.object_id} /></TableCell>
                           <TableCell>{r.provider}</TableCell>
-                          <TableCell className="text-xs">{r.servicelevel?.name || r.servicelevel?.token || '—'}</TableCell>
+                          <TableCell className="text-xs">
+                            {r.servicelevel?.name || r.servicelevel?.token || '—'}
+                            {fast && paidFor(r.servicelevel?.token) && <span className="ml-1.5 rounded bg-rose-600 text-white text-[10px] font-bold px-1 py-0.5 uppercase">paid for</span>}
+                          </TableCell>
                           <TableCell className="text-right font-medium">{fmtUSD(r.amount)}</TableCell>
                           <TableCell className="text-right text-xs">{r.estimated_days ?? '—'}</TableCell>
                         </TableRow>

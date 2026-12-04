@@ -17,6 +17,7 @@
 | `payout.ts` | per-party payout math | Financials, Dispersion, dashboard |
 | `campaignReadiness.ts` | Campaign Setup's done / to do / needs | Campaign Setup page and steps |
 | `shippingTiers.ts` | a campaign's shipping steps as Ops edits and shows them (parse, why a typed list would be refused, the members' line); p2collective.app prices them, never this | Campaign step, assistant |
+| `shipSpeed.ts` | the label a member paid for (`storefront.orders.ship_speed`, 1790107100): its name, and whether a Shippo rate's service token is that label or faster; p2collective.app prices the upgrade, never this | Fulfillment, Ship dialog, order sheet |
 | `verifyPayment.ts` · `txNet.ts` · `receivingWallet.ts` · `chains.ts` | on-chain lookup of one hash: what our wallet netted per token, against the wallet the order was told to pay; hash shape → networks | Verify buttons, `autoRecon`, assistant |
 | `walletRows.ts` | our wallets as `public.wallets` rows: grouping, EVM twins, pools | Settings, Financials, Planner, Payment options |
 | `parseOrderImport.ts` · `mapB44Order.ts` · `mapStorefrontOrder.ts` | paste / base44 / storefront rows → one `ParsedOrder` shape | Import page, the import, the passes |
@@ -40,7 +41,7 @@
 ## Verification
 
 - `cd src && bun x tsc --noEmit`
-- `bun test tests` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`
+- `bun test tests` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`
 - `bun server/build.ts` when a module on the server path changed
 
 ## Child DOX Index

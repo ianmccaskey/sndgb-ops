@@ -19,6 +19,14 @@ function updateGroupBuy() {
         shipping_fee_usd = {{params.shipping_fee_usd}}::numeric,
         -- the steps above the shipping fee (1790106900); a blank keeps what is stored
         shipping_tiers = COALESCE(NULLIF({{params.shipping_tiers}}::text, '')::jsonb, shipping_tiers),
+        -- what each faster UPS label costs a member (1790107100): a blank keeps
+        -- what is stored, 'off' stops offering it, a number is the new price
+        -- (the nested NULLIFs keep 'off' from ever reaching a numeric cast, even
+        -- when the planner folds the branch with the bound literal)
+        ups_second_day_air_usd = CASE WHEN COALESCE({{params.ups_second_day_air_usd}}::text, '') = '' THEN ups_second_day_air_usd
+          ELSE NULLIF(NULLIF({{params.ups_second_day_air_usd}}::text, 'off'), '')::numeric END,
+        ups_next_day_air_usd = CASE WHEN COALESCE({{params.ups_next_day_air_usd}}::text, '') = '' THEN ups_next_day_air_usd
+          ELSE NULLIF(NULLIF({{params.ups_next_day_air_usd}}::text, 'off'), '')::numeric END,
         cash_processor_fee_pct = {{params.cash_processor_fee_pct}}::numeric,
         reconcile_tolerance_usd = {{params.reconcile_tolerance_usd}}::numeric,
         notes = NULLIF({{params.notes}}::text, '')

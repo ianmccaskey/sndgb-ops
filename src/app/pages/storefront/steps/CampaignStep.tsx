@@ -23,6 +23,11 @@ const dateOf = (v: string | null | undefined) => (v ? String(v).slice(0, 10) : '
 const numOf = (v: string | null | undefined) => String(Number(v));
 /** a fee typed as a number, 0 or more; '' is never a silent zero */
 const feeOk = (v: string) => v.trim() !== '' && Number.isFinite(Number(v)) && Number(v) >= 0;
+/** a faster-shipping price as stored (1790107100): '' when the campaign does not offer it */
+const upgradeOf = (v: string | null | undefined) => (v == null || v === '' ? '' : String(Number(v)));
+/** blank (not offered) or a price above $0 up to $1,000 in whole cents, as the database's CHECK takes it */
+const upgradeOk = (v: string) => v.trim() === ''
+  || (Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 1000 && Math.abs(Number(v) * 100 - Math.round(Number(v) * 100)) < 1e-6);
 
 export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onDirty }: {
   /** true while the page is on ?new=1: the form creates a campaign instead of editing the selected one */
@@ -93,6 +98,9 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
   const [gbTolerance, setGbTolerance] = useState('1');
   // shipping steps above the shipping fee (1790106900), as typed
   const [gbTiers, setGbTiers] = useState<TierDraft[]>([]);
+  // what each faster UPS label costs a member on top of shipping (1790107100); '' = not offered
+  const [gbSecondDay, setGbSecondDay] = useState('');
+  const [gbNextDay, setGbNextDay] = useState('');
   // the stored steps changed (another tab or operator) while steps typed here were unsaved: both kept apart, nothing saved
   const [tierConflict, setTierConflict] = useState(false);
   const [gbMsg, setGbMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -115,11 +123,13 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       admin: numOf(groupBuy.admin_fee_usd), ship: numOf(groupBuy.shipping_fee_usd),
       cash: numOf(groupBuy.cash_processor_fee_pct), tolerance: numOf(groupBuy.reconcile_tolerance_usd),
       tiers: JSON.stringify(parseTiers(groupBuy.shipping_tiers_json)),
+      secondDay: upgradeOf(groupBuy.ups_second_day_air_usd), nextDay: upgradeOf(groupBuy.ups_next_day_air_usd),
     };
     const setters: Record<string, (v: string) => void> = {
       name: setGbName, status: setGbStatus, start: setGbStart, end: setGbEnd,
       admin: setGbAdminFee, ship: setGbShipFee, cash: setGbCashPct, tolerance: setGbTolerance,
       tiers: v => setGbTiers(toDrafts(parseTiers(v))),
+      secondDay: setGbSecondDay, nextDay: setGbNextDay,
     };
     const prev = seeded.current && seeded.current.id === Number(groupBuy.id) ? seeded.current.v : null;
     if (!prev) setTierConflict(false);
@@ -134,7 +144,7 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       setters[k](stored[k]);
     }
     seeded.current = { id: Number(groupBuy.id), v: stored };
-  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json, groupBuy?.ups_second_day_air_usd, groupBuy?.ups_next_day_air_usd]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setGbMsg(null); }, [groupBuy?.id]);
 
   const dirty = !!groupBuy && !creating && (
@@ -142,7 +152,9 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
     || gbStart !== dateOf(groupBuy.starts_on) || gbEnd !== dateOf(groupBuy.ends_on)
     || gbAdminFee !== numOf(groupBuy.admin_fee_usd) || gbShipFee !== numOf(groupBuy.shipping_fee_usd)
     || gbCashPct !== numOf(groupBuy.cash_processor_fee_pct) || gbTolerance !== numOf(groupBuy.reconcile_tolerance_usd)
-    || !sameSteps(gbTiers, parseTiers(groupBuy.shipping_tiers_json)));
+    || !sameSteps(gbTiers, parseTiers(groupBuy.shipping_tiers_json))
+    || upgradeOf(gbSecondDay) !== upgradeOf(groupBuy.ups_second_day_air_usd)
+    || upgradeOf(gbNextDay) !== upgradeOf(groupBuy.ups_next_day_air_usd));
   useEffect(() => { onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveCampaign = async (confirmed = false) => {
@@ -160,6 +172,10 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
     }
     const steps = checkSteps(gbTiers);
     if (!steps.ok) { setGbMsg({ ok: false, text: steps.error }); return; }
+    if (!upgradeOk(gbSecondDay) || !upgradeOk(gbNextDay)) {
+      setGbMsg({ ok: false, text: 'A faster-shipping price is dollars and cents above $0 (at most $1,000). Leave it blank to not offer it.' });
+      return;
+    }
     const leavingOpen = groupBuy.status === 'open' && gbStatus !== 'open';
     if (leavingOpen && !confirmed) { setConfirmStatus(true); return; }
     setConfirmStatus(false);
@@ -171,6 +187,9 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
         shipping_tiers: JSON.stringify(steps.tiers),
         // saved only while the stored steps are still the ones this page loaded
         expected_shipping_tiers: groupBuy.shipping_tiers_json ?? '',
+        // faster UPS labels (1790107100): 'off' stops offering one; a base44 campaign sends '' (kept as stored)
+        ups_second_day_air_usd: platformOf(groupBuy) === 'base44' ? '' : gbSecondDay.trim() === '' ? 'off' : String(Number(gbSecondDay)),
+        ups_next_day_air_usd: platformOf(groupBuy) === 'base44' ? '' : gbNextDay.trim() === '' ? 'off' : String(Number(gbNextDay)),
         cash_processor_fee_pct: Number(gbCashPct), reconcile_tolerance_usd: Number(gbTolerance),
         notes: groupBuy.notes || '',
       }) as { id: number | string }[] | { id: number | string } | null;
@@ -259,6 +278,21 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
         {platform !== 'base44' && (
           <ShippingSteps baseFee={gbShipFee} drafts={gbTiers} onChange={setGbTiers} conflict={tierConflict}
             onUseSaved={() => { setGbTiers(toDrafts(parseTiers(groupBuy.shipping_tiers_json))); setTierConflict(false); setGbMsg(null); }} />
+        )}
+        {platform !== 'base44' && (
+          <div className="space-y-2">
+            <div>
+              <h3 className="text-sm font-medium">Faster shipping</h3>
+              <p className="text-xs text-muted-foreground">
+                What a member pays on top of shipping to have the box sent by UPS 2nd Day Air or Next Day Air. Leave one blank to not offer it.
+                Fulfillment marks every order that paid for it in red, and the Ship dialog picks that UPS service.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <Field label="UPS 2nd Day Air +$"><Input inputMode="decimal" placeholder="not offered" value={gbSecondDay} onChange={e => setGbSecondDay(e.target.value)} className="h-9 w-full" /></Field>
+              <Field label="UPS Next Day Air +$"><Input inputMode="decimal" placeholder="not offered" value={gbNextDay} onChange={e => setGbNextDay(e.target.value)} className="h-9 w-full" /></Field>
+            </div>
+          </div>
         )}
         {confirmStatus ? (
           <div className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">

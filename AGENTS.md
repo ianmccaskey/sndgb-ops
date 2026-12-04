@@ -356,6 +356,41 @@ where the code fails to honour one; do not propose replacing the decision.
   lists. Flag a writer that prices an order without it, a reader that shows
   the member `shipping_fee_usd` as "Shipping" without taking it out, or a
   second state list.
+- **A group-buy order may pay for a faster UPS label, and Fulfillment
+  cannot miss it** (`1790107100`, Ian 2026-12-04: "+$20 for 2nd day air UPS.
+  +$50 for next day air UPS. This needs to be highlighted in fulfillment so
+  that the person fulfilling the order cannot miss it"). The campaign's
+  offer is `group_buys.ups_second_day_air_usd` / `ups_next_day_air_usd`
+  (every campaign starts at $20 / $50; NULL = not offered; Campaign Setup →
+  Campaign, "Faster shipping"). The order's choice is
+  `storefront.orders.ship_speed` (`standard` | `ups_second_day_air` |
+  `ups_next_day_air`, the Shippo service tokens) with `expedite_fee_usd`,
+  which, like the remote surcharge, is INSIDE `shipping_fee_usd` and kept
+  only to show as its own line, so Ops imports shipping as stated with no
+  change. For every writer: CHECK `orders_ship_speed_shape` (no fee on
+  standard, a fee on an upgrade, fee + surcharge within shipping), trigger
+  `orders_ship_speed_offered` (a speed or fee that changes must be one the
+  campaign offers now, at its price now) and deferred trigger
+  `orders_ship_speed_needs_box` (an upgraded live order holds a line WE
+  ship: never COA-only or all vendor-direct). Rollback floor: an upgraded
+  order's shipping, speed or fee is written only by a transaction that set
+  `storefront.ship_speed` to `'expedite-1'` (the storefront's
+  `loadFreshInputs`, beside the steps and surcharge marks), so an older
+  build cannot re-price an edit without the upgrade. The upgrade covers our box
+  only; the vendor ships direct lines as usual. Ops reads the speed LIVE
+  from `storefront.orders` by number and campaign (`listFulfillmentQueue`,
+  `getOrder`; no import or server change), and `src/lib/shipSpeed.ts` names
+  it and says which Shippo rates meet it (a faster UPS service counts).
+  Fulfillment lists those orders first with a solid red badge, a red row
+  and a count banner; the Ship dialog opens with a red banner, picks the
+  cheapest matching UPS rate and lists matching rates first, and asks
+  before a label of another service is bought or a manual box recorded;
+  the order sheet shows the badge and the fee inside shipping. Flag a
+  reader that shows an upgraded order without the flag, a writer that
+  prices the upgrade from anything but the campaign row read under the
+  campaign lock, a Ship path that buys another service without asking, or
+  a reader that shows the member `shipping_fee_usd` as "Shipping" without
+  taking the upgrade out.
 - **The assistant is read-only: it proposes, the operator applies.**
   `src/lib/assistant.ts` + `AskAssistant` explain records and draft text;
   its tools are read tools pinned to the selected campaign

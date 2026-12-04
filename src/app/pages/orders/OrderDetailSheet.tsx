@@ -77,7 +77,8 @@ import type { ProposedFix } from '@/lib/assistant';
 /** What a payment control reports back — to the sheet's message line and to an assistant proposal card. */
 type FixResult = { ok: boolean; message: string };
 import { useAssistantTools } from '@/lib/useAssistantTools';
-import { Sparkles } from 'lucide-react';
+import { Sparkles, Zap } from 'lucide-react';
+import { isExpedited, shipSpeedLabel } from '@/lib/shipSpeed';
 
 type OrderRow = {
   id: number; order_number: string; external_id: string | null; status: string; group_buy_id: number;
@@ -91,6 +92,8 @@ type OrderRow = {
   shipping_insurance_override_usd: string | null; tip_override_usd: string | null;
   customer_note: string | null; admin_note: string | null; hold_shipping: boolean;
   customer_name: string; customer_email: string | null;
+  /** the label the member paid for (1790107100, src/lib/shipSpeed.ts); its fee is inside shipping_fee_usd */
+  ship_speed?: string | null; expedite_fee_usd?: string | null;
   /** import provenance; source 'manual' = created in this app (createManualOrder), no upstream */
   raw_import: { source?: string; created_by?: string } | null;
   recon_status: string | null; received_usd: string | null; override_usd: string | null;
@@ -1556,6 +1559,12 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
             <SheetHeader>
               <SheetTitle className="flex items-center gap-2">
                 {o.order_number} <StatusPill value={o.recon_status || 'awaiting'} />
+                {isExpedited(o.ship_speed) && (
+                  <span className="inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase tracking-wide"
+                    title={`The member paid ${fmtUSD(o.expedite_fee_usd || 0)} for ${shipSpeedLabel(o.ship_speed)}; ship every box of this order by it.`}>
+                    <Zap className="w-3 h-3" />{shipSpeedLabel(o.ship_speed)}
+                  </span>
+                )}
                 <Button size="sm" variant="outline" className="ml-auto mr-6 h-7 text-xs gap-1" onClick={() => setAskOpen(true)}>
                   <Sparkles className="h-3.5 w-3.5 text-cyan-300" /> Ask
                 </Button>
@@ -1839,6 +1848,9 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                   )}
                   <div className="flex justify-between"><span>Admin fee{o.admin_fee_override_usd != null && <span className="text-amber-300" title={`Ordering app: ${fmtUSD(o.admin_fee_usd)}`}> (edited)</span>}</span><span>{fmtUSD(eff(o.admin_fee_override_usd, o.admin_fee_usd))}</span></div>
                   <div className="flex justify-between"><span>Shipping fee{o.shipping_fee_override_usd != null && <span className="text-amber-300" title={`Ordering app: ${fmtUSD(o.shipping_fee_usd)}`}> (edited)</span>}</span><span>{fmtUSD(eff(o.shipping_fee_override_usd, o.shipping_fee_usd))}</span></div>
+                  {isExpedited(o.ship_speed) && (
+                    <div className="text-[11px] text-rose-300 -mt-0.5">includes {fmtUSD(o.expedite_fee_usd || 0)} for {shipSpeedLabel(o.ship_speed)}</div>
+                  )}
                   {(eff(o.shipping_insurance_override_usd, o.shipping_insurance_usd) > 0 || o.shipping_insurance_override_usd != null) && (
                     <div className="flex justify-between"><span>Shipping insurance{o.shipping_insurance_override_usd != null && <span className="text-amber-300" title={`Ordering app: ${fmtUSD(o.shipping_insurance_usd)}`}> (edited)</span>}</span><span>{fmtUSD(eff(o.shipping_insurance_override_usd, o.shipping_insurance_usd))}</span></div>
                   )}

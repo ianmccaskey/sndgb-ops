@@ -33,6 +33,10 @@ import { action } from '@uibakery/data';
  * Both modes read packable_json (exactly the remaining>0, non-direct,
  * non-digital, non-removed lines) instead of re-summing shipments per
  * order — same semantics, none of the correlated work.
+ *
+ * ship_speed (1790107100): an order the member paid to send by UPS 2nd Day
+ * Air or Next Day Air, read live from storefront.orders; such orders sort
+ * first and Fulfillment flags them (src/lib/shipSpeed.ts).
  */
 function listFulfillmentQueue() {
   return action('listFulfillmentQueue', 'SQL', {
@@ -166,11 +170,22 @@ function listFulfillmentQueue() {
              COALESCE(s.out_for_delivery_count, 0) AS out_for_delivery_count,
              COALESCE(s.moving_count, 0) AS moving_count,
              s.next_eta,
-             s.last_delivered_at
+             s.last_delivered_at,
+             -- the label the member paid for (1790107100), read live from the
+             -- storefront order the registry matches by number and campaign;
+             -- 'standard' for base44, pasted and manual orders
+             COALESCE(sp.ship_speed, 'standard') AS ship_speed,
+             COALESCE(sp.expedite_fee_usd, 0) AS expedite_fee_usd
       FROM orders o
       JOIN customers c ON c.id = o.customer_id
       LEFT JOIN v_order_reconciliation r ON r.order_id = o.id
       LEFT JOIN it ON it.order_id = o.id
+      LEFT JOIN LATERAL (
+        SELECT so.ship_speed, so.expedite_fee_usd
+        FROM storefront.orders so
+        WHERE COALESCE(o.raw_import->>'source', '') = 'storefront'
+          AND so.order_number = o.order_number AND so.group_buy_id = o.group_buy_id
+      ) sp ON true
       LEFT JOIN LATERAL (
         SELECT count(*) AS ship_count,
                bool_or(sh.finalized_at IS NULL) AS has_draft,
@@ -257,7 +272,8 @@ function listFulfillmentQueue() {
           OR ({{params.stage}}::text = 'held' AND o.hold_shipping)
           OR ({{params.stage}}::text = 'packed' AND COALESCE(s.any_packed, false))
           OR ({{params.stage}}::text = 'shipped' AND COALESCE(s.any_shipped, false)))
-      ORDER BY o.order_number
+      -- orders paid for a faster label head every list, so they are packed first
+      ORDER BY (COALESCE(sp.ship_speed, 'standard') <> 'standard') DESC, o.order_number
       LIMIT 1000
     `,
   });

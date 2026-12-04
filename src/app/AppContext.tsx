@@ -16,6 +16,9 @@ export type GroupBuyRow = {
   shipping_fee_usd: string;
   /** group_buys.shipping_tiers as JSON text (1790106900); read it through lib/shippingTiers.ts parseTiers */
   shipping_tiers_json: string | null;
+  /** what UPS 2nd Day Air / Next Day Air cost a member on top of shipping (1790107100); null = not offered */
+  ups_second_day_air_usd: string | null;
+  ups_next_day_air_usd: string | null;
   cash_processor_fee_pct: string;
   reconcile_tolerance_usd: string;
   notes: string | null;

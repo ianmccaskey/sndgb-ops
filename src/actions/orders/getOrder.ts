@@ -14,8 +14,19 @@ function getOrder() {
              (SELECT COALESCE(SUM(oi2.split_fee_usd), 0)
               FROM order_items oi2
               WHERE oi2.order_id = o.id AND oi2.removed_at IS NULL
-                AND oi2.split_fee_usd > 0) AS split_fee_usd
+                AND oi2.split_fee_usd > 0) AS split_fee_usd,
+             -- the label the member paid for (1790107100), live from the
+             -- storefront order the registry matches by number and campaign;
+             -- its fee is already inside shipping_fee_usd
+             COALESCE(sp.ship_speed, 'standard') AS ship_speed,
+             COALESCE(sp.expedite_fee_usd, 0) AS expedite_fee_usd
       FROM orders o
+      LEFT JOIN LATERAL (
+        SELECT so.ship_speed, so.expedite_fee_usd
+        FROM storefront.orders so
+        WHERE COALESCE(o.raw_import->>'source', '') = 'storefront'
+          AND so.order_number = o.order_number AND so.group_buy_id = o.group_buy_id
+      ) sp ON true
       JOIN customers c ON c.id = o.customer_id
       LEFT JOIN v_order_reconciliation r ON r.order_id = o.id
       WHERE o.id = {{params.order_id}}::bigint
