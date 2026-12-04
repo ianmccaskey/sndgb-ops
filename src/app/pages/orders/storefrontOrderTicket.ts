@@ -21,9 +21,9 @@ export type StorefrontOrderAnswer =
       /** false: this form had already placed it (a retry after a lost answer) */
       created?: boolean;
       forAccount?: boolean;
-      totalUsd?: string;
-      adminFeeUsd?: string;
-      shippingFeeUsd?: string;
+      totalUsd?: string | null;
+      adminFeeUsd?: string | null;
+      shippingFeeUsd?: string | null;
       cancelled?: boolean;
     }
   | { ok: false; error: string; lost?: boolean; openOrders?: OpenStorefrontOrder[]; lineId?: number };

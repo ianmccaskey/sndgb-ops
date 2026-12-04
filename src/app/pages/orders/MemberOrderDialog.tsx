@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLoadAction, useMutateAction } from '@uibakery/data';
 import findStorefrontMember from '@/actions/storefront/findStorefrontMember';
 import createOpsOrderTicket from '@/actions/storefront/createOpsOrderTicket';
@@ -57,8 +57,9 @@ type Member = {
 type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null };
 type CampaignRow = { published: boolean; tester_preview: boolean; insurance_rate_pct: string };
 type Line = { key: number; gbp: string; qty: string; direct: boolean };
-type Lookup = { state: 'idle' } | { state: 'loading' } | { state: 'found'; member: Member } | { state: 'none' } | { state: 'error'; text: string };
-type Placed = { orderNumber: string; created: boolean; forAccount: boolean; totalUsd?: string; adminFeeUsd?: string; shippingFeeUsd?: string };
+/** `email`: the normalized address the answer is for; any edit of the field drops the answer (and any still in flight) */
+type Lookup = { state: 'idle' } | { state: 'loading' } | { state: 'found'; member: Member; email: string } | { state: 'none'; email: string } | { state: 'error'; text: string };
+type Placed = { orderNumber: string; created: boolean; forAccount: boolean; totalUsd?: string | null; adminFeeUsd?: string | null; shippingFeeUsd?: string | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ZIP = /^\d{5}(-\d{4})?$/;
@@ -134,10 +135,13 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   const [msg, setMsg] = useState('');
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [importedId, setImportedId] = useState<number | null>(null);
+  // bumped by every lookup and every edit of the email: a lookup answering after either is dropped
+  const lookupSeq = useRef(0);
 
   // a fresh form per open: nothing from the last order leaks into the next
   useEffect(() => {
     if (!open) return;
+    lookupSeq.current += 1;
     setEmail(''); setLookup({ state: 'idle' }); setNoAccount(false); setUseAccountAddress(true);
     setName(''); setPhone(''); setLine1(''); setLine2(''); setCity(''); setState(''); setZip('');
     setOptionId(''); setSpeed('standard'); setInsurance(false); setNote('');
@@ -180,16 +184,20 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   const find = async () => {
     const e = email.trim().toLowerCase();
     if (!EMAIL.test(e)) { setLookup({ state: 'error', text: 'Enter the email on the customer\'s p2collective.app account.' }); return; }
+    const seq = ++lookupSeq.current;
     setLookup({ state: 'loading' }); setNoAccount(false); setAckOpen(false); setStoreOpen(null); setMsg('');
     try {
       const m = firstRow<Member>(await doFind({ email: e, group_buy_id: groupBuyId }) as unknown);
+      // the email was edited, or another lookup started, while this one was out: its answer is not for the field
+      if (seq !== lookupSeq.current) return;
       if (m) {
-        setLookup({ state: 'found', member: m });
+        setLookup({ state: 'found', member: m, email: e });
         setUseAccountAddress(true);
       } else {
-        setLookup({ state: 'none' });
+        setLookup({ state: 'none', email: e });
       }
     } catch (err: unknown) {
+      if (seq !== lookupSeq.current) return;
       setLookup({ state: 'error', text: err instanceof Error ? err.message : 'The lookup failed. Try again.' });
     }
   };
@@ -202,6 +210,9 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   }, 0);
 
   const validate = (): string => {
+    // the answer on screen must be for the address in the field (an edit drops it; this is the last check)
+    const typed = email.trim().toLowerCase();
+    if ((lookup.state === 'found' || lookup.state === 'none') && lookup.email !== typed) return 'The email changed since the lookup: look it up again.';
     if (!member && !(lookup.state === 'none' && noAccount)) return lookup.state === 'none' ? 'No account uses that email: confirm placing it with no account, or look up another email.' : 'Look the customer up by the email on their p2collective.app account first.';
     if (blocker) return blocker;
     if (typedAddress) {
@@ -250,16 +261,18 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     };
     setSaving(true); setMsg('');
     try {
+      // the address the accepted lookup answered for (validate() checked it is still the one in the field)
+      const forEmail = lookup.state === 'found' || lookup.state === 'none' ? lookup.email : email.trim().toLowerCase();
       let ticket: string | null;
       try {
         ticket = ticketOf(await doTicket({
-          group_buy_id: groupBuyId, email: (member?.email ?? email).trim().toLowerCase(),
+          group_buy_id: groupBuyId, email: forEmail,
           no_account: member ? '' : 'true', request: JSON.stringify(request), actor: userName,
         }) as unknown);
       } catch (e: unknown) {
         const text = e instanceof Error ? e.message : 'The order request could not be made.';
         // the account went away, or appeared, since the lookup: look again
-        if (/No p2collective\.app account uses that email/.test(text)) setLookup({ state: 'none' });
+        if (/No p2collective\.app account uses that email/.test(text)) { lookupSeq.current += 1; setLookup({ state: 'none', email: forEmail }); setNoAccount(false); }
         setMsg(text);
         return;
       }
@@ -335,7 +348,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
               <div className="flex items-end gap-2">
                 <Field label="Email on their p2collective.app account" className="flex-1">
                   <Input type="email" inputMode="email" value={email} autoComplete="off"
-                    onChange={e => { setEmail(e.target.value); if (lookup.state !== 'idle') { setLookup({ state: 'idle' }); setNoAccount(false); } }}
+                    onChange={e => { setEmail(e.target.value); lookupSeq.current += 1; if (lookup.state !== 'idle') { setLookup({ state: 'idle' }); setNoAccount(false); } }}
                     onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); find(); } }} />
                 </Field>
                 <Button type="button" variant="outline" className="gap-1" onClick={find} disabled={lookup.state === 'loading'}>

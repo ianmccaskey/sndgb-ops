@@ -268,10 +268,15 @@ $fn$;
 -- An order placed from Ops (placed_by) commits only beside the placing ticket
 -- that same transaction used for it: minted by that Ops user, for that member
 -- or for no account. Deferred, because the ticket is consumed with the new
--- order's id after the insert.
+-- order's id after the insert. SECURITY DEFINER: the inserting role (the
+-- least-privilege storefront role, once it exists) has no read of the
+-- tickets table, only the claim and use functions.
 CREATE OR REPLACE FUNCTION storefront.orders_ops_placed_ticket()
 RETURNS trigger
-LANGUAGE plpgsql AS $fn$
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, storefront
+AS $fn$
 BEGIN
   IF NOT EXISTS (
     SELECT 1 FROM storefront.ops_order_tickets t
