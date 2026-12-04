@@ -736,8 +736,14 @@ where the code fails to honour one; do not propose replacing the decision.
   sheet carries what goes on the COA, never the member's name or email,
   and every cell is formula-guarded (`lib/csv.ts` `csvCell`). The details
   stay out of `getOrder`, whose row feeds the assistant. The logo is
-  public under a random key like the campaign images; a replaced or
-  removed one is deleted from the bucket. Flag a writer of the details
+  public under a random key like the campaign images; the key is minted
+  and recorded here before the upload (`order_coa_logo_reserve`,
+  `coa_logo_files`), the save takes only a key reserved for that order
+  in the last 10 minutes, and the storefront worker deletes every
+  recorded file nothing points at (`coa_logo_files_due` /
+  `coa_logo_file_deleted`, stamped once the bucket confirmed). Saves of
+  one order run one after the other (`'coa_details_order_'` key).
+  Flag a writer of the details
   other than the save function, a member path that names the order or
   user from the request, a lab export that carries member identity, or a
   change accepted after the lock.

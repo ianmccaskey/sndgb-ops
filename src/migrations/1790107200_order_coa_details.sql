@@ -29,16 +29,21 @@
 --   * storefront.campaign_coa_details_locks — a row = the campaign's details
 --     went to the lab; written only by storefront.set_coa_details_locked()
 --     (Ops, owner-only, audited).
---   * Lock (one-bigint 42070, 'coa_details_' || group_buy_id): every write
---     of a campaign's details holds it SHARED, locking and reopening hold it
+--   * Locks (one-bigint 42070): every write of a campaign's details holds
+--     'coa_details_' || group_buy_id SHARED, locking and reopening hold it
 --     EXCLUSIVE, so a save in flight when the organizers lock either
---     commits first (and is in the list they export) or is refused.
+--     commits first (and is in the list they export) or is refused; a save
+--     then holds 'coa_details_order_' || order_id EXCLUSIVE, so two saves of
+--     one order run one after the other even before its row exists.
 --
 -- The storefront checks the logo's bytes (a PNG of exactly 300 x 300 pixels,
 -- not animated, at most 512 KB: the member's browser fits any image into
--- that square first) and stores it under coa-logos/<campaign>/<uuid>.png
--- before calling the save; this function holds the same type, size, pixel
--- and key rules, and the storefront deletes the file again if it refuses.
+-- that square first), asks order_coa_logo_reserve() for the key, stores the
+-- file under it (coa-logos/<campaign>/<uuid>.png) and calls the save, which
+-- holds the same type, size, pixel and key rules and takes only a key
+-- reserved for that order minutes ago. storefront.coa_logo_files records
+-- every key before its upload, so the worker deletes any file nothing
+-- points at (see that table).
 -- Audit rows say what changed, never the name, the website or email, or
 -- the key. Rows are only ever deleted with their order, or by the
 -- storefront's account-deletion scrub once a deleted member's order is
@@ -91,9 +96,12 @@ CREATE TABLE IF NOT EXISTS storefront.order_coa_details (
   CONSTRAINT order_coa_details_order_fkey FOREIGN KEY (order_id, group_buy_id)
     REFERENCES storefront.orders (id, group_buy_id) ON DELETE CASCADE,
   CONSTRAINT order_coa_details_name CHECK (storefront.coa_details_name_problem(display_name) IS NULL),
+  -- the derived kind is tested for NULL on its own: a bare "kind = f(contact)" would pass (NULL) for a value
+  -- that is neither a website nor an email
   CONSTRAINT order_coa_details_contact CHECK (
     (contact IS NULL AND contact_kind IS NULL)
-    OR (contact IS NOT NULL AND contact_kind = storefront.coa_details_contact_kind(contact))),
+    OR (contact IS NOT NULL AND storefront.coa_details_contact_kind(contact) IS NOT NULL
+        AND contact_kind = storefront.coa_details_contact_kind(contact))),
   CONSTRAINT order_coa_details_logo CHECK (
     (logo_key IS NULL AND logo_bytes IS NULL AND logo_set_at IS NULL)
     OR (logo_key IS NOT NULL AND logo_bytes IS NOT NULL AND logo_set_at IS NOT NULL
@@ -103,6 +111,26 @@ CREATE TABLE IF NOT EXISTS storefront.order_coa_details (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS order_coa_details_logo_key ON storefront.order_coa_details (logo_key) WHERE logo_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS order_coa_details_campaign ON storefront.order_coa_details (group_buy_id);
+
+-- Every logo file the storefront stores, recorded BEFORE it is stored: this
+-- database mints the key (order_coa_logo_reserve), the storefront uploads
+-- under it, and only a key reserved for that order in the last 10 minutes
+-- can be saved onto it. A recorded file that no details row points at, 15
+-- minutes or more after it was reserved, is deleted by the storefront
+-- worker (coa_logo_files_due / coa_logo_file_deleted) and stamped only once
+-- the bucket confirmed: an upload whose save was refused or whose answer
+-- was lost, the losing one of two simultaneous saves, a replaced or removed
+-- logo, and the logo of a scrubbed order all leave the bucket that way,
+-- and a failed delete is simply tried again. A key once due can never be
+-- pointed at again (saves take only keys under 10 minutes old). No foreign
+-- key to the order: a file must stay on record even if its order goes.
+CREATE TABLE IF NOT EXISTS storefront.coa_logo_files (
+  key TEXT PRIMARY KEY CHECK (key ~ '^coa-logos/[0-9]+/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$'),
+  order_id BIGINT NOT NULL,
+  reserved_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  deleted_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS coa_logo_files_live ON storefront.coa_logo_files (reserved_at) WHERE deleted_at IS NULL;
 
 -- Does the order hold a COA line? The one rule for both apps.
 CREATE OR REPLACE FUNCTION storefront.order_has_coa(p_order_id bigint)
@@ -234,6 +262,9 @@ BEGIN
     END IF;
   END IF;
 
+  -- one save of this order at a time, row or no row yet: a second first save waits here and then reads
+  -- the row the first one wrote, so the logo it replaces is the one it releases
+  PERFORM pg_advisory_xact_lock(hashtextextended('coa_details_order_' || v_order, 42070));
   SELECT * INTO v_old FROM storefront.order_coa_details d WHERE d.order_id = v_order FOR UPDATE;
   v_had := FOUND;
 
@@ -255,6 +286,15 @@ BEGIN
       IF p_logo_key IS NULL OR p_logo_key !~ ('^coa-logos/' || v_gb
            || '/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.png$') THEN
         RAISE EXCEPTION 'logo key does not match the order''s campaign' USING ERRCODE = 'invalid_parameter_value';
+      END IF;
+      -- only a key this database minted for this order, minutes ago and never swept
+      PERFORM 1 FROM storefront.coa_logo_files f
+        WHERE f.key = p_logo_key AND f.order_id = v_order AND f.deleted_at IS NULL
+          AND f.reserved_at > now() - interval '10 minutes'
+        FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'That logo upload took too long. Pick the image again.'
+          USING ERRCODE = 'invalid_parameter_value', HINT = 'field:logo';
       END IF;
       v_key := p_logo_key; v_bytes := p_logo_bytes; v_set_at := now();
     ELSE
@@ -282,6 +322,64 @@ BEGIN
 
   RETURN QUERY SELECT CASE WHEN v_old.logo_key IS DISTINCT FROM v_key THEN v_old.logo_key END;
 END
+$fn$;
+
+-- The key a logo for the member's own order is stored under: minted and
+-- recorded here before the storefront uploads anything, and only while the
+-- order is open for details (the same guard as the save).
+CREATE OR REPLACE FUNCTION storefront.order_coa_logo_reserve(p_auth_user_id uuid, p_order_number text)
+RETURNS text
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, storefront
+AS $fn$
+DECLARE
+  v_order bigint;
+  v_gb    bigint;
+  v_key   text;
+BEGIN
+  IF p_auth_user_id IS NULL THEN
+    RAISE EXCEPTION 'Sign in first.' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  SELECT o.id INTO v_order FROM storefront.orders o
+   WHERE o.order_number = p_order_number AND o.auth_user_id = p_auth_user_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'We could not find that order on your account.' USING ERRCODE = 'no_data_found';
+  END IF;
+  v_gb := storefront.order_coa_details_guard(v_order);
+  v_key := 'coa-logos/' || v_gb || '/' || gen_random_uuid()::text || '.png';
+  INSERT INTO storefront.coa_logo_files (key, order_id) VALUES (v_key, v_order);
+  RETURN v_key;
+END
+$fn$;
+
+-- The storefront worker's sweep: recorded logo files nothing points at,
+-- reserved 15 minutes or more ago (a save takes only keys under 10 minutes
+-- old, so none of these can be pointed at again), oldest first.
+CREATE OR REPLACE FUNCTION storefront.coa_logo_files_due(p_limit int)
+RETURNS TABLE (key text)
+LANGUAGE sql STABLE AS $fn$
+  SELECT f.key
+    FROM storefront.coa_logo_files f
+   WHERE f.deleted_at IS NULL
+     AND f.reserved_at < now() - interval '15 minutes'
+     AND NOT EXISTS (SELECT 1 FROM storefront.order_coa_details d WHERE d.logo_key = f.key)
+   ORDER BY f.reserved_at
+   LIMIT greatest(1, least(coalesce(p_limit, 50), 500))
+$fn$;
+
+-- Stamp a file the bucket confirmed deleted; false when it was already
+-- stamped, or is pointed at after all (then it stays).
+CREATE OR REPLACE FUNCTION storefront.coa_logo_file_deleted(p_key text)
+RETURNS boolean
+LANGUAGE sql VOLATILE AS $fn$
+  WITH x AS (
+    UPDATE storefront.coa_logo_files f
+       SET deleted_at = now()
+     WHERE f.key = p_key AND f.deleted_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM storefront.order_coa_details d WHERE d.logo_key = f.key)
+    RETURNING 1)
+  SELECT EXISTS (SELECT 1 FROM x)
 $fn$;
 
 -- Ops (COA Reports): lock a campaign's details for the lab, or reopen them.
@@ -339,10 +437,16 @@ $fn$;
 REVOKE EXECUTE ON FUNCTION storefront.order_coa_details_save(uuid, text, text, text, text, text, text, int, int, int) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.set_coa_details_locked(bigint, boolean, text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.order_coa_details_guard(bigint) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.order_coa_logo_reserve(uuid, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.coa_logo_files_due(int) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.coa_logo_file_deleted(text) FROM PUBLIC;
 
 DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'p2_storefront') THEN
     GRANT EXECUTE ON FUNCTION storefront.order_coa_details_save(uuid, text, text, text, text, text, text, int, int, int) TO p2_storefront;
+    GRANT EXECUTE ON FUNCTION storefront.order_coa_logo_reserve(uuid, text) TO p2_storefront;
+    GRANT EXECUTE ON FUNCTION storefront.coa_logo_files_due(int), storefront.coa_logo_file_deleted(text) TO p2_storefront;
+    GRANT SELECT, UPDATE ON storefront.coa_logo_files TO p2_storefront;
     GRANT SELECT ON storefront.order_coa_details, storefront.campaign_coa_details_locks TO p2_storefront;
     -- the account-deletion scrub drops a deleted member's details once their order is finished
     GRANT DELETE ON storefront.order_coa_details TO p2_storefront;
