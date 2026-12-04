@@ -34,16 +34,16 @@
 --     rollback would re-price an edit without the upgrade, so it is refused.
 --     The same holds for a write that takes an upgrade AWAY (OLD upgraded),
 --     so no writer can drop the speed and keep the charge.
---   * storefront.assert_ship_speed_box(order), run at commit by deferred
---     constraint triggers on storefront.orders, storefront.order_items (a
---     line deleted, made direct-ship or moved, the order row untouched) and
---     public.products (a product turning digital), under the order's row
---     lock and a per-product advisory lock (one-bigint, seed 42060, key
---     'ship_box_product_' || product_id: shared by order checks, exclusive
---     for a product turning digital) so concurrent changes are checked one
---     after the other: an upgraded live order holds at least one line WE ship. A COA report (digital) and a
---     vendor-direct line never go in our box, so an order of only those
---     cannot pay for a faster one.
+--   * storefront.assert_ship_speed_box(order, mode), run at commit by
+--     deferred constraint triggers on storefront.orders, storefront.order_items
+--     (a line deleted, made direct-ship or moved, the order row untouched) and
+--     public.products (a product turning digital), under advisory keys only
+--     (one-bigint, seed 42060: per order, per product, and one for all
+--     product checks; never a row lock, so no writer's own row-lock order is
+--     inverted) so concurrent changes are checked one after the other: an
+--     upgraded live order holds at least one line WE ship. A COA report
+--     (digital) and a vendor-direct line never go in our box, so an order of
+--     only those cannot pay for a faster one.
 --
 -- Applies after 1790107000, whose storefront.orders.remote_shipping_usd the
 -- shape CHECK reads.
@@ -146,24 +146,35 @@ CREATE TRIGGER orders_ship_speed_offered
 -- change (each lock is taken BEFORE the read it protects, and every read below
 -- is its own statement, so under read committed it sees what the transaction
 -- it waited for committed):
---   * the order's row lock (p_lock_order, every order / line check): two
---     transactions that each take away a different line we ship of one order
---     are checked one after the other;
---   * a per-product advisory lock, one-bigint
+--   * a per-order advisory key, one-bigint
+--     hashtextextended('ship_box_order_' || order_id, 42060), exclusive: two
+--     transactions that change one order's lines, or one changing its lines
+--     while another upgrades it, are checked one after the other. It is an
+--     advisory key, not the order's row lock, because these checks run at
+--     commit, after the writer already holds item row locks: a row lock taken
+--     here would invert the storefront edit's order (order row, then items)
+--     and could deadlock. The key is held only by these checks, which take no
+--     row lock after it. A line check always takes it (p_mode 'lines': a
+--     concurrent upgrade may not be visible yet); an order-row check only once
+--     its own row shows an upgrade (p_mode 'order': a standard order's status
+--     or payment change cannot break the rule, and the upgrade's own check
+--     takes the key);
+--   * a per-product advisory key, one-bigint
 --     hashtextextended('ship_box_product_' || product_id, 42060): the order
---     check holds it SHARED for every product of its lines (ascending id), a
---     product turning digital takes it EXCLUSIVE before it looks for orders.
---     Whichever comes second sees the first: a product check that runs after
---     an order committed finds that order; an order check that runs after a
---     product committed reads it digital. The product path takes no order
---     row lock (p_lock_order false), so the two paths never wait on each other
---     in a cycle;
+--     and line checks hold it SHARED for every product of the order's lines
+--     (ascending id), a product turning digital takes it EXCLUSIVE before it
+--     looks for orders. Whichever comes second sees the first: a product
+--     check that runs after an order committed finds that order; an order
+--     check that runs after a product committed reads it digital. The product
+--     path takes no order key (p_mode 'product'), so the paths never wait on
+--     each other in a cycle;
 --   * one key for all product checks, 'ship_box_products' (same seed), taken
 --     exclusive before the per-product key by every product turning digital:
 --     two products of one order turning digital at once are checked one
---     after the other. Order checks never take it.
+--     after the other. Order and line checks never take it.
 DROP FUNCTION IF EXISTS storefront.assert_ship_speed_box(bigint);
-CREATE OR REPLACE FUNCTION storefront.assert_ship_speed_box(p_order_id bigint, p_lock_order boolean DEFAULT true) RETURNS void
+DROP FUNCTION IF EXISTS storefront.assert_ship_speed_box(bigint, boolean);
+CREATE OR REPLACE FUNCTION storefront.assert_ship_speed_box(p_order_id bigint, p_mode text) RETURNS void
 LANGUAGE plpgsql AS $fn$
 DECLARE
   v_speed text;
@@ -171,18 +182,23 @@ DECLARE
   v_number text;
   v_product bigint;
 BEGIN
-  IF p_lock_order THEN
-    SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
-    FROM storefront.orders o WHERE o.id = p_order_id
-    FOR NO KEY UPDATE;
-  ELSE
-    SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
-    FROM storefront.orders o WHERE o.id = p_order_id;
+  IF p_mode = 'order' THEN
+    -- this transaction's own row: standard or cancelled needs nothing
+    SELECT o.ship_speed, o.status::text INTO v_speed, v_status FROM storefront.orders o WHERE o.id = p_order_id;
+    IF NOT FOUND OR v_speed = 'standard' OR v_status = 'cancelled' THEN
+      RETURN;
+    END IF;
   END IF;
+  IF p_mode IN ('order', 'lines') THEN
+    PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_order_' || p_order_id, 42060));
+  END IF;
+  -- a new statement after the key: what the transaction it waited for committed
+  SELECT o.ship_speed, o.status::text, o.order_number INTO v_speed, v_status, v_number
+  FROM storefront.orders o WHERE o.id = p_order_id;
   IF NOT FOUND OR v_speed = 'standard' OR v_status = 'cancelled' THEN
     RETURN;
   END IF;
-  IF p_lock_order THEN
+  IF p_mode IN ('order', 'lines') THEN
     FOR v_product IN
       SELECT DISTINCT gbp.product_id
       FROM storefront.order_items i
@@ -209,7 +225,7 @@ $fn$;
 CREATE OR REPLACE FUNCTION storefront.orders_ship_speed_needs_box() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
 BEGIN
-  PERFORM storefront.assert_ship_speed_box(NEW.id);
+  PERFORM storefront.assert_ship_speed_box(NEW.id, 'order');
   RETURN NULL;
 END
 $fn$;
@@ -225,14 +241,14 @@ CREATE OR REPLACE FUNCTION storefront.order_items_ship_speed_needs_box() RETURNS
 LANGUAGE plpgsql AS $fn$
 BEGIN
   IF TG_OP = 'INSERT' THEN
-    PERFORM storefront.assert_ship_speed_box(NEW.order_id);
+    PERFORM storefront.assert_ship_speed_box(NEW.order_id, 'lines');
   ELSIF TG_OP = 'DELETE' OR NEW.order_id = OLD.order_id THEN
-    PERFORM storefront.assert_ship_speed_box(OLD.order_id);
+    PERFORM storefront.assert_ship_speed_box(OLD.order_id, 'lines');
   ELSE
-    -- a line moved between orders: both checked, the two order locks taken
+    -- a line moved between orders: both checked, the two order keys taken
     -- in ascending id so two opposite moves cannot deadlock
-    PERFORM storefront.assert_ship_speed_box(LEAST(OLD.order_id, NEW.order_id));
-    PERFORM storefront.assert_ship_speed_box(GREATEST(OLD.order_id, NEW.order_id));
+    PERFORM storefront.assert_ship_speed_box(LEAST(OLD.order_id, NEW.order_id), 'lines');
+    PERFORM storefront.assert_ship_speed_box(GREATEST(OLD.order_id, NEW.order_id), 'lines');
   END IF;
   RETURN NULL;
 END
@@ -269,7 +285,7 @@ BEGIN
     WHERE gbp.product_id = NEW.id AND o.ship_speed <> 'standard' AND o.status::text <> 'cancelled'
     ORDER BY i.order_id
   LOOP
-    PERFORM storefront.assert_ship_speed_box(v_order, false);
+    PERFORM storefront.assert_ship_speed_box(v_order, 'product');
   END LOOP;
   RETURN NULL;
 END
