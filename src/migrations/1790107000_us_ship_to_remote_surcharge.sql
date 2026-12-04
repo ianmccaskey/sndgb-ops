@@ -31,13 +31,20 @@
 -- INSERT, and BEFORE UPDATE OF state_code, shipping_fee_usd,
 -- remote_shipping_usd) refuses a row whose surcharge is not its state's, or
 -- is more than its shipping: every writer prices it and none can drop it.
--- A status, payment or note update never re-checks it.
+-- A status, payment or note update never re-checks it. On a group-buy order
+-- to a remote state it also refuses any such write unless the transaction
+-- set storefront.ship_region = 'remote-10' (the storefront's pricing
+-- transaction does): an older build editing that order would otherwise keep
+-- remote_shipping_usd at $10 while rewriting shipping and the total without
+-- it. This is the surcharge's own rollback floor, beside 1790106900's
+-- storefront.pricing mark for shipping steps; a later change an older build
+-- can't honour bumps 'remote-10' here and in the storefront together.
 --
 -- Order of release: this file first, then p2collective-app (which lists it in
 -- REQUIRED_MIGRATIONS). Between the two, the running storefront still writes
--- remote_shipping_usd = 0, so an order to a remote state is refused with the
--- sentence below until the new build is live; the contiguous states are
--- unaffected. Idempotent.
+-- remote_shipping_usd = 0 and no mark, so an order to a remote state is
+-- refused with a plain sentence until the new build is live; the contiguous
+-- states are unaffected. Idempotent.
 
 CREATE OR REPLACE FUNCTION storefront.ship_state_ok(p_code text) RETURNS boolean
 LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
@@ -78,10 +85,43 @@ BEGIN
 END
 $$;
 
+-- An UNPAID order already shipping to a remote state would go on to be paid at
+-- a total without the surcharge (the trigger below checks only writes of the
+-- shipping). There are none when this file is written (no group-buy order
+-- exists yet, and no store order ships outside the lower 48); if one appears
+-- before it is applied, applying refuses and names it, for the organizers to
+-- settle by hand first. Paid, shipped and cancelled orders keep what they
+-- were charged.
+DO $$
+DECLARE v_list text;
+BEGIN
+  SELECT string_agg(order_number, ', ' ORDER BY order_number) INTO v_list FROM (
+    SELECT order_number FROM storefront.orders
+     WHERE status = 'unpaid' AND storefront.remote_shipping_usd(state_code) > 0 AND remote_shipping_usd = 0
+    UNION ALL
+    SELECT order_number FROM storefront.store_orders
+     WHERE status = 'unpaid' AND storefront.remote_shipping_usd(state_code) > 0 AND remote_shipping_usd = 0
+  ) unpaid_remote;
+  IF v_list IS NOT NULL THEN
+    RAISE EXCEPTION '1790107000: unpaid orders ship outside the lower 48 without the $10 surcharge: %. Cancel or settle them first.', v_list;
+  END IF;
+END
+$$;
+
 CREATE OR REPLACE FUNCTION storefront.orders_remote_shipping_check() RETURNS trigger
 LANGUAGE plpgsql AS $$
 DECLARE v_due numeric(12,2) := storefront.remote_shipping_usd(NEW.state_code);
 BEGIN
+  -- the rollback floor for an EDIT: an older storefront build that rewrites a remote group-buy order's
+  -- shipping would leave remote_shipping_usd at $10 while dropping it from shipping_fee_usd and the total.
+  -- Only a build that charges the surcharge marks its pricing transaction (p2collective-app loadFreshInputs),
+  -- so any other write of such an order's shipping is refused. Store orders are written once, at placement,
+  -- where an older build's $0 is refused below.
+  IF TG_TABLE_NAME = 'orders' AND v_due > 0
+     AND current_setting('storefront.ship_region', true) IS DISTINCT FROM 'remote-10' THEN
+    RAISE EXCEPTION 'Orders shipped to Alaska, Hawaii or a US territory now add $10 shipping. Reload the page and try again.'
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'ship-region';
+  END IF;
   IF NEW.remote_shipping_usd IS DISTINCT FROM v_due THEN
     IF v_due > 0 THEN
       RAISE EXCEPTION 'Orders shipped to Alaska, Hawaii or a US territory add $10 shipping, and this one was priced without it. Reload the page and place it again.'

@@ -343,7 +343,13 @@ where the code fails to honour one; do not propose replacing the decision.
   `store_orders_remote_shipping` (BEFORE INSERT, and UPDATE OF state_code,
   shipping_fee_usd, remote_shipping_usd) refuse a row whose surcharge is not
   its state's or exceeds its shipping. That is its own rollback floor: an
-  older storefront writes 0 and cannot place a remote order at all. A group
+  older storefront writes 0 and cannot place a remote order at all, and it
+  cannot EDIT one either, because on a group-buy order to a remote state the
+  trigger also refuses a shipping write unless the transaction set
+  `storefront.ship_region` = `'remote-10'` (the storefront's
+  `loadFreshInputs`; bumped in both places by a change an older build can't
+  honour). Applying the file refuses while any unpaid order ships to a remote
+  state without the surcharge, so settle any such order first. A group
   buy adds it on top of the shipping step, never inside it. A store order
   adds it on top of the shop's fee, and a free-shipping count never waives
   it. The storefront's `lib/customers/ship-region.ts` holds the same two
