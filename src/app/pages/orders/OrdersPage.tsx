@@ -10,6 +10,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { StatusPill } from '@/components/StatusPill';
 import { OrderDetailSheet } from './OrderDetailSheet';
 import { AddOrderDialog } from './AddOrderDialog';
+import { MemberOrderDialog } from './MemberOrderDialog';
 import { Button } from '@/components/ui/button';
 import { ShoppingCart, PauseCircle, Plus } from 'lucide-react';
 
@@ -33,11 +34,14 @@ export function OrdersPage() {
   const [addOpen, setAddOpen] = useState(false);
 
   const enabled = groupBuyId != null;
-  // Manual orders (created here, never upstream) are for base44-linked or
-  // unlinked campaigns only: a storefront campaign takes orders from
-  // p2collective.app alone (one platform per campaign, 1790101100), and the
-  // database refuses the insert — so the button is not offered at all.
-  const canAdd = enabled && !groupBuy?.storefront_code;
+  // Add order: on a base44-linked or unlinked campaign, a manual order that
+  // exists only here (AddOrderDialog). A storefront campaign takes orders
+  // from p2collective.app alone (one platform per campaign, 1790101100), so
+  // there the order is placed ON p2collective.app for the customer's account
+  // through a one-time ticket and imports like any other (MemberOrderDialog,
+  // 1790107300).
+  const isStorefront = !!groupBuy?.storefront_code;
+  const canAdd = enabled;
   const [raw, loading, , reload] = useLoadAction(
     listOrders,
     [],
@@ -189,11 +193,18 @@ export function OrdersPage() {
       </div>
 
       <OrderDetailSheet orderId={openOrderId} onClose={() => { setOpenOrderId(null); reload(); }} />
-      {canAdd && (
+      {canAdd && !isStorefront && (
         <AddOrderDialog
           open={addOpen}
           onClose={() => setAddOpen(false)}
           onCreated={id => { setAddOpen(false); reload(); setOpenOrderId(id); }}
+        />
+      )}
+      {canAdd && isStorefront && (
+        <MemberOrderDialog
+          open={addOpen}
+          onClose={() => { setAddOpen(false); reload(); }}
+          onOpenOrder={id => { setAddOpen(false); reload(); setOpenOrderId(id); }}
         />
       )}
     </div>

@@ -1,0 +1,526 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useLoadAction, useMutateAction } from '@uibakery/data';
+import findStorefrontMember from '@/actions/storefront/findStorefrontMember';
+import createOpsOrderTicket from '@/actions/storefront/createOpsOrderTicket';
+import listStorefrontPaymentOptions from '@/actions/storefront/listStorefrontPaymentOptions';
+import getStorefrontCampaign from '@/actions/storefront/getStorefrontCampaign';
+import listCampaignProducts from '@/actions/campaign/listCampaignProducts';
+import listOrders from '@/actions/orders/listOrders';
+import { useApp } from '@/app/AppContext';
+import { useAutoImport } from '@/app/AutoImport';
+import { dbText, firstRow, rows } from '@/lib/rows';
+import { fmtUSD } from '@/lib/fmt';
+import { shipSpeedLabel, type ShipSpeed } from '@/lib/shipSpeed';
+import { RAIL_LABEL, type OptionRow } from '@/app/pages/storefront/steps/types';
+import { sendStorefrontOrderTicket, ticketOf, type OpenStorefrontOrder } from './storefrontOrderTicket';
+import { Field } from '@/components/Field';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Loader2, Plus, Search, Trash2 } from 'lucide-react';
+
+/**
+ * Orders → Add order on a campaign that runs on p2collective.app (1790107300;
+ * Ian 2026-12-04: "If they have an account on the p2 collective app I would
+ * like the manual order to link to their account so they can see the order
+ * confirmation in their orders history as if the customer placed it
+ * normally"). The order becomes the MEMBER's p2collective.app order:
+ *
+ *  1. the operator looks the customer up by the email on their account
+ *     (findStorefrontMember) and fills the order;
+ *  2. Place order mints a one-time ticket in the database
+ *     (createOpsOrderTicket: the database resolves the member from the email
+ *     again, and keeps the operator's name) and sends only the ticket to
+ *     p2collective.app, which prices and places the order through the same
+ *     code a member's own form uses (every rule, the price and the organizer
+ *     fee are the storefront's; this page only shows the items at campaign
+ *     price) and emails the member as usual;
+ *  3. the order imports into Ops like any storefront order (the import is
+ *     nudged here), unpaid until the member pays it on the app or someone
+ *     records the payment on its order sheet.
+ *
+ * No account uses the email: refused unless the operator confirms placing it
+ * with no account. Such an order is priced and imported the same, nobody
+ * sees it on the app and nothing is emailed; its order sheet can cancel it
+ * on p2collective.app. One client token per open: a retry after a lost
+ * answer gets back the order the first try placed, never a second one.
+ */
+
+type MemberOrder = { order_number: string; status: string; total_usd: string; admin_fee_usd: string; placed_at: string; placed_by: string | null };
+type Member = {
+  auth_user_id: string; email: string; display_name: string; phone: string | null;
+  address_line1: string | null; address_line2: string | null; city: string | null; state_code: string | null; postal_code: string | null;
+  suspended: boolean; group_buys_open: boolean; is_tester: boolean; orders: MemberOrder[] | string | null;
+};
+type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null };
+type CampaignRow = { published: boolean; tester_preview: boolean; insurance_rate_pct: string };
+type Line = { key: number; gbp: string; qty: string; direct: boolean };
+type Lookup = { state: 'idle' } | { state: 'loading' } | { state: 'found'; member: Member } | { state: 'none' } | { state: 'error'; text: string };
+type Placed = { orderNumber: string; created: boolean; forAccount: boolean; totalUsd?: string; adminFeeUsd?: string; shippingFeeUsd?: string };
+
+const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const ZIP = /^\d{5}(-\d{4})?$/;
+
+const mintClientToken = (): string => {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
+  const h = Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16));
+  h[12] = '4';
+  h[16] = ((parseInt(h[16], 16) & 0x3) | 0x8).toString(16);
+  const s = h.join('');
+  return `${s.slice(0, 8)}-${s.slice(8, 12)}-${s.slice(12, 16)}-${s.slice(16, 20)}-${s.slice(20)}`;
+};
+
+const ordersOf = (m: Member): MemberOrder[] => {
+  if (Array.isArray(m.orders)) return m.orders;
+  if (typeof m.orders === 'string') { try { const v = JSON.parse(m.orders); return Array.isArray(v) ? v : []; } catch { return []; } }
+  return [];
+};
+
+const accountAddress = (m: Member) => {
+  const zip = dbText(m.postal_code);
+  if (!m.address_line1 || !m.city || !m.state_code || !zip) return null;
+  return [m.address_line1, m.address_line2, `${m.city}, ${m.state_code} ${zip}`].filter(Boolean).join(' · ');
+};
+
+export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
+  open: boolean;
+  onClose: () => void;
+  /** the order once it has imported into Ops: open its sheet */
+  onOpenOrder: (orderId: number) => void;
+}) {
+  const { groupBuyId, groupBuy, userName } = useApp();
+  const autoImport = useAutoImport();
+  const enabled = open && groupBuyId != null;
+  const [rawProducts, productsLoading, , reloadProducts] = useLoadAction(listCampaignProducts, [], { group_buy_id: groupBuyId }, { enabled });
+  const [rawOptions, , , reloadOptions] = useLoadAction(listStorefrontPaymentOptions, [], { group_buy_id: groupBuyId }, { enabled });
+  const [rawCampaign, , , reloadCampaign] = useLoadAction(getStorefrontCampaign, [], { group_buy_id: groupBuyId }, { enabled });
+  const [doFind] = useMutateAction(findStorefrontMember);
+  const [doTicket] = useMutateAction(createOpsOrderTicket);
+  const [findOrders] = useMutateAction(listOrders);
+
+  const products = useMemo(() => rows<Product>(rawProducts).filter(p => p.status === 'active'), [rawProducts]);
+  const options = useMemo(() => rows<OptionRow>(rawOptions).filter(o => o.active), [rawOptions]);
+  const campaign = firstRow<CampaignRow>(rawCampaign);
+  const insurancePct = Number(campaign?.insurance_rate_pct || 0);
+  const speeds = useMemo(() => {
+    const out: { value: ShipSpeed; usd: number }[] = [];
+    if (groupBuy?.ups_second_day_air_usd != null) out.push({ value: 'ups_second_day_air', usd: Number(groupBuy.ups_second_day_air_usd) });
+    if (groupBuy?.ups_next_day_air_usd != null) out.push({ value: 'ups_next_day_air', usd: Number(groupBuy.ups_next_day_air_usd) });
+    return out;
+  }, [groupBuy?.ups_second_day_air_usd, groupBuy?.ups_next_day_air_usd]);
+
+  const [email, setEmail] = useState('');
+  const [lookup, setLookup] = useState<Lookup>({ state: 'idle' });
+  const [noAccount, setNoAccount] = useState(false);
+  const [useAccountAddress, setUseAccountAddress] = useState(true);
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [line1, setLine1] = useState('');
+  const [line2, setLine2] = useState('');
+  const [city, setCity] = useState('');
+  const [state, setState] = useState('');
+  const [zip, setZip] = useState('');
+  const [optionId, setOptionId] = useState('');
+  const [speed, setSpeed] = useState<ShipSpeed>('standard');
+  const [insurance, setInsurance] = useState(false);
+  const [note, setNote] = useState('');
+  const [lines, setLines] = useState<Line[]>([{ key: 1, gbp: '', qty: '1', direct: false }]);
+  const [ackOpen, setAckOpen] = useState(false);
+  const [storeOpen, setStoreOpen] = useState<OpenStorefrontOrder[] | null>(null);
+  const [clientToken, setClientToken] = useState(mintClientToken);
+  const [saving, setSaving] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [placed, setPlaced] = useState<Placed | null>(null);
+  const [importedId, setImportedId] = useState<number | null>(null);
+
+  // a fresh form per open: nothing from the last order leaks into the next
+  useEffect(() => {
+    if (!open) return;
+    setEmail(''); setLookup({ state: 'idle' }); setNoAccount(false); setUseAccountAddress(true);
+    setName(''); setPhone(''); setLine1(''); setLine2(''); setCity(''); setState(''); setZip('');
+    setOptionId(''); setSpeed('standard'); setInsurance(false); setNote('');
+    setLines([{ key: 1, gbp: '', qty: '1', direct: false }]);
+    setAckOpen(false); setStoreOpen(null); setClientToken(mintClientToken());
+    setSaving(false); setMsg(''); setPlaced(null); setImportedId(null);
+    if (groupBuyId != null) { reloadProducts(); reloadOptions(); reloadCampaign(); }
+  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // once placed, every import look may have brought it in: find its Ops copy to open
+  useEffect(() => {
+    if (!placed || importedId != null || groupBuyId == null) return;
+    let live = true;
+    (async () => {
+      try {
+        const res = await findOrders({ group_buy_id: groupBuyId, search: placed.orderNumber, status: 'all', rail: 'all', recon: 'all' }) as unknown;
+        const hit = rows<{ id: number; order_number: string }>(res).find(o => o.order_number === placed.orderNumber);
+        if (live && hit) setImportedId(Number(hit.id));
+      } catch { /* the next look tries again */ }
+    })();
+    return () => { live = false; };
+  }, [placed, autoImport.state.version]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const member = lookup.state === 'found' ? lookup.member : null;
+  const memberOrders = member ? ordersOf(member) : [];
+  const openOrders = memberOrders.filter(o => o.status === 'unpaid');
+  const address = member ? accountAddress(member) : null;
+  const typedAddress = noAccount || !member || !useAccountAddress || !address;
+  const visibility = !campaign ? null : campaign.published ? 'members' : campaign.tester_preview ? 'testers' : 'hidden';
+
+  // why the order can't be placed for this customer, before anything is sent (p2collective.app decides again)
+  const blocker = (() => {
+    if (visibility === 'hidden') return 'This buy is hidden on p2collective.app. Show it to testers or members in Campaign Setup first.';
+    if (member?.suspended) return 'This member\'s sign-in is suspended. Reinstate them in P2 Collective Orders before placing an order for them.';
+    if (member && !member.group_buys_open) return 'Group buys are closed to this member (P2 Collective Orders → Members). Open them there first.';
+    if (member && visibility === 'testers' && !member.is_tester) return 'This buy is shown to testers only, and this member isn\'t on the tester list (Campaign Setup → Tester preview).';
+    return null;
+  })();
+
+  const find = async () => {
+    const e = email.trim().toLowerCase();
+    if (!EMAIL.test(e)) { setLookup({ state: 'error', text: 'Enter the email on the customer\'s p2collective.app account.' }); return; }
+    setLookup({ state: 'loading' }); setNoAccount(false); setAckOpen(false); setStoreOpen(null); setMsg('');
+    try {
+      const m = firstRow<Member>(await doFind({ email: e, group_buy_id: groupBuyId }) as unknown);
+      if (m) {
+        setLookup({ state: 'found', member: m });
+        setUseAccountAddress(true);
+      } else {
+        setLookup({ state: 'none' });
+      }
+    } catch (err: unknown) {
+      setLookup({ state: 'error', text: err instanceof Error ? err.message : 'The lookup failed. Try again.' });
+    }
+  };
+
+  const productOf = (id: string) => products.find(p => String(p.group_buy_product_id) === id);
+  const itemsUsd = lines.reduce((s, l) => {
+    const p = productOf(l.gbp);
+    const q = Number(l.qty);
+    return p && Number.isFinite(q) && q > 0 ? s + Number(p.gb_price_usd) * q : s;
+  }, 0);
+
+  const validate = (): string => {
+    if (!member && !(lookup.state === 'none' && noAccount)) return lookup.state === 'none' ? 'No account uses that email: confirm placing it with no account, or look up another email.' : 'Look the customer up by the email on their p2collective.app account first.';
+    if (blocker) return blocker;
+    if (typedAddress) {
+      if (name.trim().length < 2) return 'Enter the recipient\'s name.';
+      if (line1.trim().length < 3) return 'Enter the street address.';
+      if (city.trim().length < 2) return 'Enter the city.';
+      if (!/^[A-Za-z]{2}$/.test(state.trim())) return 'Use the 2-letter state code (e.g. CA).';
+      if (!ZIP.test(zip.trim())) return 'Enter a 5-digit ZIP (or ZIP+4).';
+    }
+    if (!optionId) return 'Pick the payment option the customer will pay on.';
+    if (lines.length === 0) return 'Add at least one line.';
+    const seen = new Set<string>();
+    for (const l of lines) {
+      const p = productOf(l.gbp);
+      if (!p) return 'Every line needs a product (remove empty lines).';
+      if (!/^\d+(\.5)?$/.test(l.qty.trim()) || !(Number(l.qty) > 0)) return `${p.sku_code}: the quantity is a number of kits (a half kit as .5).`;
+      if (!Number.isInteger(Number(l.qty)) && !(Number(p.split_fee_usd || 0) > 0)) return `${p.sku_code} isn't sold in half kits: use a whole number.`;
+      const key = `${l.gbp}:${l.direct}`;
+      if (seen.has(key)) return `${p.sku_code} is listed twice: one line per product (change the quantity instead).`;
+      seen.add(key);
+    }
+    if (openOrders.length > 0 && !ackOpen) return 'This member already has an open order in this buy: tick "Place a separate order" to go ahead.';
+    return '';
+  };
+
+  const submit = async () => {
+    if (groupBuyId == null) return;
+    const err = validate();
+    if (err) { setMsg(err); return; }
+    const option = options.find(o => String(o.id) === optionId);
+    if (!option) { setMsg('That payment option is no longer active. Pick another.'); return; }
+    const chosen = speeds.find(s => s.value === speed);
+    const request = {
+      client_token: clientToken,
+      lines: lines.map(l => ({ group_buy_product_id: Number(l.gbp), qty: Number(l.qty), direct_ship: l.direct })),
+      rail: option.rail,
+      payment_option_id: Number(option.id),
+      insurance: insurancePct > 0 && insurance,
+      ship_speed: chosen ? speed : 'standard',
+      expect_expedite_usd: chosen ? chosen.usd : null,
+      customer_note: note.trim() || null,
+      acknowledge_open: ackOpen,
+      ship_to: typedAddress
+        ? { contact_name: name.trim(), phone: phone.trim(), address_line1: line1.trim(), address_line2: line2.trim(), city: city.trim(), state_code: state.trim().toUpperCase(), postal_code: zip.trim() }
+        : null,
+    };
+    setSaving(true); setMsg('');
+    try {
+      let ticket: string | null;
+      try {
+        ticket = ticketOf(await doTicket({
+          group_buy_id: groupBuyId, email: (member?.email ?? email).trim().toLowerCase(),
+          no_account: member ? '' : 'true', request: JSON.stringify(request), actor: userName,
+        }) as unknown);
+      } catch (e: unknown) {
+        const text = e instanceof Error ? e.message : 'The order request could not be made.';
+        // the account went away, or appeared, since the lookup: look again
+        if (/No p2collective\.app account uses that email/.test(text)) setLookup({ state: 'none' });
+        setMsg(text);
+        return;
+      }
+      if (!ticket) { setMsg('No order request came back. Reload the page and try again.'); return; }
+      const answer = await sendStorefrontOrderTicket(ticket);
+      if (!answer.ok) {
+        if (answer.openOrders && answer.openOrders.length > 0) {
+          setStoreOpen(answer.openOrders); setAckOpen(false);
+          setMsg('This member already has an open order in this buy. Tick "Place a separate order" to place this one too, or add to theirs on p2collective.app.');
+          return;
+        }
+        setMsg(answer.error);
+        return;
+      }
+      setPlaced({ orderNumber: answer.orderNumber, created: answer.created !== false, forAccount: answer.forAccount !== false, totalUsd: answer.totalUsd, adminFeeUsd: answer.adminFeeUsd, shippingFeeUsd: answer.shippingFeeUsd });
+      // bring it into Ops now rather than at the next scheduled look
+      autoImport.runNow(groupBuyId, 'Order placed from Ops');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setLine = (key: number, patch: Partial<Line>) => setLines(ls => ls.map(l => (l.key === key ? { ...l, ...patch } : l)));
+  const addLine = () => setLines(ls => [...ls, { key: (ls[ls.length - 1]?.key || 0) + 1, gbp: '', qty: '1', direct: false }]);
+  const removeLine = (key: number) => setLines(ls => ls.filter(l => l.key !== key));
+  const anyOpen = openOrders.length > 0 || (storeOpen?.length ?? 0) > 0;
+
+  return (
+    <Dialog open={open} onOpenChange={v => { if (!v && !saving) onClose(); }}>
+      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Add order — {groupBuy?.name}</DialogTitle>
+          <DialogDescription>
+            Placed on p2collective.app for the customer, as if they placed it themselves: it shows in their Orders, they get the usual order email, and it imports here. p2collective.app prices it.
+          </DialogDescription>
+        </DialogHeader>
+
+        {placed ? (
+          <div className="space-y-3">
+            <div className="rounded-md border border-emerald-400/40 bg-emerald-400/10 p-3 text-sm space-y-1">
+              <p className="font-semibold text-emerald-200">
+                {placed.created ? 'Placed' : 'Already placed by this form'} <span className="font-mono">{placed.orderNumber}</span>
+                {placed.totalUsd != null && <> · total <span className="tabular-nums">{fmtUSD(placed.totalUsd)}</span></>}
+              </p>
+              {placed.totalUsd != null && (
+                <p className="text-xs text-muted-foreground">
+                  Includes shipping {fmtUSD(placed.shippingFeeUsd)} and organizer fee {fmtUSD(placed.adminFeeUsd)}{Number(placed.adminFeeUsd || 0) === 0 ? ' (another of their orders in this buy carries it)' : ''}, as p2collective.app priced it.
+                </p>
+              )}
+              <p className="text-xs">
+                {placed.forAccount
+                  ? (placed.created ? 'It is in their Orders on p2collective.app now, and the order email is on its way.' : 'Nothing new was placed: the earlier try had already gone through.')
+                  : 'No account: nobody sees it on p2collective.app and no email goes out.'}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                It is unpaid until they pay it on p2collective.app or you record the payment on its order sheet here. {importedId == null ? 'Importing it now…' : 'It has imported.'}
+              </p>
+            </div>
+            <div className="flex justify-end gap-2">
+              {importedId == null && (
+                <Button variant="outline" onClick={() => groupBuyId != null && autoImport.runNow(groupBuyId, 'Order placed from Ops')} disabled={autoImport.state.running}>
+                  {autoImport.state.running ? <><Loader2 className="h-4 w-4 animate-spin mr-1" /> Importing…</> : 'Check now'}
+                </Button>
+              )}
+              <Button variant="outline" onClick={onClose}>Done</Button>
+              {importedId != null && <Button onClick={() => onOpenOrder(importedId)}>Open {placed.orderNumber}</Button>}
+            </div>
+          </div>
+        ) : (
+          <form className="space-y-5" onSubmit={e => { e.preventDefault(); submit(); }}>
+            <fieldset className="space-y-3">
+              <legend className="text-sm font-medium">Customer</legend>
+              <div className="flex items-end gap-2">
+                <Field label="Email on their p2collective.app account" className="flex-1">
+                  <Input type="email" inputMode="email" value={email} autoComplete="off"
+                    onChange={e => { setEmail(e.target.value); if (lookup.state !== 'idle') { setLookup({ state: 'idle' }); setNoAccount(false); } }}
+                    onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); find(); } }} />
+                </Field>
+                <Button type="button" variant="outline" className="gap-1" onClick={find} disabled={lookup.state === 'loading'}>
+                  {lookup.state === 'loading' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />} Look up
+                </Button>
+              </div>
+
+              {lookup.state === 'error' && <p className="text-xs text-rose-400">{lookup.text}</p>}
+
+              {member && (
+                <div className="rounded-md border border-white/10 p-3 text-sm space-y-1">
+                  <p className="font-medium">{member.display_name} <span className="text-xs text-muted-foreground">· {member.email}</span></p>
+                  <p className="text-xs text-muted-foreground">{address ? `Account ship-to: ${address}` : 'No ship-to on their account yet: enter one below.'}</p>
+                  {memberOrders.length > 0 && (
+                    <div className="text-xs">
+                      <p className="text-muted-foreground">Their orders in this buy:</p>
+                      <ul className="ml-4 list-disc">
+                        {memberOrders.map(o => (
+                          <li key={o.order_number}>
+                            <span className="font-mono">{o.order_number}</span> · {o.status.replace('_', ' ')} · {fmtUSD(o.total_usd)}
+                            {Number(o.admin_fee_usd) > 0 && ' · carries the organizer fee'}
+                            {o.placed_by && <span className="text-muted-foreground"> · placed from Ops by {o.placed_by}</span>}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {lookup.state === 'none' && (
+                <div className="rounded-md border border-amber-400/40 bg-amber-400/10 p-3 text-sm space-y-2">
+                  <p className="font-semibold text-amber-200">No p2collective.app account uses that email.</p>
+                  <p className="text-xs text-amber-100">Ask them to sign up and look them up again, so the order shows in their account. Or place it with no account: it is priced and imported the same, but nobody sees it on p2collective.app and no email goes out.</p>
+                  <label className="flex items-start gap-2 text-xs">
+                    <input type="checkbox" className="mt-0.5" checked={noAccount} onChange={e => setNoAccount(e.target.checked)} />
+                    <span>I've checked the email: place this order with no account.</span>
+                  </label>
+                </div>
+              )}
+            </fieldset>
+
+            {(member || noAccount) && (
+              <>
+                {blocker && <p className="rounded-md border border-rose-400/40 bg-rose-400/10 p-3 text-sm text-rose-200">{blocker}</p>}
+
+                <fieldset className="space-y-3">
+                  <legend className="text-sm font-medium">Ship to</legend>
+                  {member && address && (
+                    <Select value={useAccountAddress ? 'account' : 'other'} onValueChange={v => setUseAccountAddress(v === 'account')}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="account">Their account ship-to</SelectItem>
+                        <SelectItem value="other">Another address for this order</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  )}
+                  {typedAddress && (
+                    <div className="grid grid-cols-1 sm:grid-cols-6 gap-3">
+                      <Field label="Recipient name" className="sm:col-span-3">
+                        <Input value={name} onChange={e => setName(e.target.value)} autoComplete="off" />
+                      </Field>
+                      <Field label="Phone (optional)" className="sm:col-span-3">
+                        <Input type="tel" inputMode="tel" value={phone} onChange={e => setPhone(e.target.value)} autoComplete="off" />
+                      </Field>
+                      <Field label="Address" className="sm:col-span-4">
+                        <Input value={line1} onChange={e => setLine1(e.target.value)} autoComplete="off" />
+                      </Field>
+                      <Field label="Apt / unit" className="sm:col-span-2">
+                        <Input value={line2} onChange={e => setLine2(e.target.value)} autoComplete="off" />
+                      </Field>
+                      <Field label="City" className="sm:col-span-3">
+                        <Input value={city} onChange={e => setCity(e.target.value)} autoComplete="off" />
+                      </Field>
+                      <Field label="State" className="sm:col-span-1" hint="US only, e.g. CA">
+                        <Input value={state} onChange={e => setState(e.target.value.toUpperCase())} maxLength={2} autoComplete="off" />
+                      </Field>
+                      <Field label="ZIP" className="sm:col-span-2">
+                        <Input inputMode="numeric" value={zip} onChange={e => setZip(e.target.value)} autoComplete="off" />
+                      </Field>
+                    </div>
+                  )}
+                </fieldset>
+
+                <fieldset className="space-y-3">
+                  <legend className="text-sm font-medium">Order</legend>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <Field label="Payment option" hint="What the order page tells them to pay on. Record a cash or crypto payment on the order sheet once it imports.">
+                      <Select value={optionId} onValueChange={setOptionId}>
+                        <SelectTrigger><SelectValue placeholder={options.length ? 'Pick an option' : 'No active payment option'} /></SelectTrigger>
+                        <SelectContent>
+                          {options.map(o => (
+                            <SelectItem key={o.id} value={String(o.id)}>
+                              {RAIL_LABEL[o.rail] ?? o.rail} · {o.token}{o.label ? ` · ${o.label}` : o.wallet_name ? ` · ${o.wallet_name}` : ''}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                    <Field label="Shipping speed" hint={speeds.length ? 'A faster UPS label for the box we ship, at the price members see.' : 'This buy offers standard shipping only.'}>
+                      <Select value={speed} onValueChange={v => setSpeed(v as ShipSpeed)} disabled={speeds.length === 0}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="standard">Standard</SelectItem>
+                          {speeds.map(s => <SelectItem key={s.value} value={s.value}>{shipSpeedLabel(s.value)} · +{fmtUSD(s.usd)}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    </Field>
+                  </div>
+                  {insurancePct > 0 && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <input type="checkbox" checked={insurance} onChange={e => setInsurance(e.target.checked)} />
+                      Shipping insurance ({insurancePct}% of the items)
+                    </label>
+                  )}
+                  <Field label="Order note (optional)" hint="Shown on the order like a note the member typed.">
+                    <Textarea value={note} onChange={e => setNote(e.target.value)} rows={2} maxLength={1000} />
+                  </Field>
+                </fieldset>
+
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium">Items</legend>
+                  {!productsLoading && products.length === 0 && <p className="text-xs text-amber-300">This campaign has no active products.</p>}
+                  {lines.map(l => {
+                    const p = productOf(l.gbp);
+                    const canDirect = Number(p?.direct_freight_usd || 0) > 0;
+                    return (
+                      <div key={l.key} className="flex flex-wrap items-center gap-2">
+                        <Select value={l.gbp} onValueChange={v => setLine(l.key, { gbp: v, direct: false })}>
+                          <SelectTrigger className="flex-1 min-w-[12rem]"><SelectValue placeholder="Pick a product" /></SelectTrigger>
+                          <SelectContent>
+                            {products.map(x => (
+                              <SelectItem key={x.group_buy_product_id} value={String(x.group_buy_product_id)}>
+                                {x.sku_code} · {x.product_name}{x.mass_label ? ` ${x.mass_label}` : ''} · {fmtUSD(x.gb_price_usd)}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <Input inputMode="decimal" aria-label="Quantity (kits)" value={l.qty} onChange={e => setLine(l.key, { qty: e.target.value })} className="w-20" />
+                        {canDirect && (
+                          <label className="flex items-center gap-1 text-xs text-muted-foreground">
+                            <input type="checkbox" checked={l.direct} onChange={e => setLine(l.key, { direct: e.target.checked })} /> vendor ships direct
+                          </label>
+                        )}
+                        <Button type="button" size="icon" variant="ghost" className="h-8 w-8" aria-label="Remove line" disabled={lines.length === 1} onClick={() => removeLine(l.key)}>
+                          <Trash2 className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    );
+                  })}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Button type="button" size="sm" variant="outline" className="h-8 text-xs gap-1" onClick={addLine} disabled={products.length === 0}>
+                      <Plus className="h-3.5 w-3.5" /> Add line
+                    </Button>
+                    <p className="text-sm">Items <span className="font-semibold tabular-nums">{fmtUSD(itemsUsd)}</span> <span className="text-xs text-muted-foreground">at campaign price; p2collective.app adds shipping and fees</span></p>
+                  </div>
+                </fieldset>
+
+                {anyOpen && (
+                  <div className="rounded-md border border-amber-400/40 bg-amber-400/10 p-3 text-sm space-y-2">
+                    {storeOpen && storeOpen.length > 0 && (
+                      <ul className="ml-4 list-disc text-xs">
+                        {storeOpen.map(o => <li key={o.orderNumber}><span className="font-mono">{o.orderNumber}</span> · {o.kits} kits · {fmtUSD(o.totalUsd)} · unpaid</li>)}
+                      </ul>
+                    )}
+                    <label className="flex items-start gap-2 text-xs">
+                      <input type="checkbox" className="mt-0.5" checked={ackOpen} onChange={e => setAckOpen(e.target.checked)} />
+                      <span>They already have an open order in this buy. Place a separate order anyway (they can add to the open one themselves on p2collective.app).</span>
+                    </label>
+                  </div>
+                )}
+              </>
+            )}
+
+            {msg && <p className="text-sm text-rose-400">{msg}</p>}
+
+            <div className="flex items-center justify-end gap-2">
+              <Button type="button" variant="outline" disabled={saving} onClick={onClose}>Cancel</Button>
+              <Button type="submit" disabled={saving || !!blocker || (!member && !noAccount) || products.length === 0}>
+                {saving ? 'Placing…' : 'Place order'}
+              </Button>
+            </div>
+          </form>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

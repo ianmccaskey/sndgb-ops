@@ -19,10 +19,16 @@ function getOrder() {
              -- storefront order the registry matches by number and campaign;
              -- its fee is already inside shipping_fee_usd
              COALESCE(sp.ship_speed, 'standard') AS ship_speed,
-             COALESCE(sp.expedite_fee_usd, 0) AS expedite_fee_usd
+             COALESCE(sp.expedite_fee_usd, 0) AS expedite_fee_usd,
+             -- an order the organizers placed from Ops (1790107300): who
+             -- placed it, whether it has no p2collective.app account (then
+             -- only Ops can cancel it there), and its status there
+             sp.id AS storefront_order_id, sp.placed_by AS storefront_placed_by,
+             (sp.id IS NOT NULL AND sp.auth_user_id IS NULL) AS storefront_no_account,
+             sp.status::text AS storefront_status
       FROM orders o
       LEFT JOIN LATERAL (
-        SELECT so.ship_speed, so.expedite_fee_usd
+        SELECT so.ship_speed, so.expedite_fee_usd, so.id, so.placed_by, so.auth_user_id, so.status
         FROM storefront.orders so
         WHERE COALESCE(o.raw_import->>'source', '') = 'storefront'
           AND so.order_number = o.order_number AND so.group_buy_id = o.group_buy_id

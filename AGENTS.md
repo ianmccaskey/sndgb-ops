@@ -286,6 +286,34 @@ where the code fails to honour one; do not propose replacing the decision.
   a non-storefront order in a storefront campaign; Campaign Setup and
   `linkGroupBuyExternal` refuse first and say why. The storefront is for NEW
   campaigns.
+- **Ops places a storefront campaign's order FOR the customer on
+  p2collective.app, never writes it** (`1790107300`, Ian 2026-12-04: "If
+  they have an account on the p2 collective app I would like the manual
+  order to link to their account so they can see the order confirmation in
+  their orders history as if the customer placed it normally"; group buys
+  only; unpaid until the member pays or an admin records the payment on the
+  order sheet; the usual email; no account → refused unless the operator
+  confirms the override). Orders → Add order on a storefront campaign
+  (`MemberOrderDialog`) mints a one-time ticket
+  (`storefront.ops_order_ticket`: the member resolved in the database from
+  the email on their account, the order, the Ops user; only its sha256
+  kept, claimable 10 minutes) and POSTs only the token to p2collective.app
+  `/api/ops/group-buy-orders`, which claims it and places the order through
+  the member form's own `placeOrder` (the storefront stays the only
+  pricer), consuming the ticket in the same transaction
+  (`ops_order_ticket_use`). `storefront.orders.placed_by` names the Ops
+  user (null = the member placed it); a deferred trigger refuses an order
+  with `placed_by` and no used ticket for that user and member, and neither
+  it nor `auth_user_id` ever changes. The no-account override stores
+  `auth_user_id` NULL (CHECK `orders_owner_or_ops`): priced, capped,
+  numbered and imported like any other, seen and emailed by nobody, and
+  cancelled from its order sheet through `ops_order_cancel_ticket` (a
+  member's order stays theirs to cancel). The storefront refuses a placement
+  the member's own form would refuse (campaign shown to them, Group buys
+  switch, caps, open-order question) and one for a suspended member. Flag a
+  writer of `storefront.orders` in Ops, a member taken from anything but the
+  ticket, or an Ops-only order in a storefront campaign; do not propose
+  relaxing the one-platform rule for these orders.
 - **Direct ship is routing only** (no customer surcharge); **split-kit fees are
   per-line snapshots**; **cash processor fee is a true gross-up** defined by
   the storefront and imported as stated. **On p2collective.app the admin fee

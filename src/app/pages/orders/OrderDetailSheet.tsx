@@ -72,6 +72,7 @@ import { TxHash } from '@/components/TxHash';
 import { Field } from '@/components/Field';
 import { TrackingLink } from '@/components/TrackingLink';
 import { AskAssistant } from '@/components/AskAssistant';
+import { StorefrontPlacedNote } from './StorefrontPlacedNote';
 import { orderFacts } from '@/lib/assistant';
 import type { ProposedFix } from '@/lib/assistant';
 
@@ -100,6 +101,9 @@ type OrderRow = {
   ship_speed?: string | null; expedite_fee_usd?: string | null;
   /** import provenance; source 'manual' = created in this app (createManualOrder), no upstream */
   raw_import: { source?: string; created_by?: string } | null;
+  /** the storefront order, live (1790107300): who placed it from Ops (null = the member), no account, its status there */
+  storefront_order_id?: number | null; storefront_placed_by?: string | null;
+  storefront_no_account?: boolean | null; storefront_status?: string | null;
   recon_status: string | null; received_usd: string | null; override_usd: string | null;
   effective_received_usd: string | null; diff_usd: string | null;
   comp_usd: string | null; writeoff_usd: string | null; due_usd: string | null;
@@ -1582,6 +1586,15 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                 <p className="text-xs text-amber-300">
                   Manual order — exists only in this app{o.raw_import.created_by ? ` (added by ${o.raw_import.created_by})` : ''}. Its lines are local items; it is billed at their value plus any fees set below, and no pull or paste will ever touch it.
                 </p>
+              )}
+              {o.storefront_placed_by && (
+                <StorefrontPlacedNote
+                  key={o.id}
+                  placedBy={o.storefront_placed_by}
+                  noAccount={!!o.storefront_no_account}
+                  storefrontOrderId={o.storefront_order_id == null ? null : Number(o.storefront_order_id)}
+                  storefrontStatus={o.storefront_status ?? null}
+                />
               )}
             </SheetHeader>
             <AskAssistant
