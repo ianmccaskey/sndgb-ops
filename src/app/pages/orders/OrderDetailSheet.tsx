@@ -104,6 +104,8 @@ type OrderRow = {
   /** the storefront order, live (1790107300): who placed it from Ops (null = the member), no account, its status there */
   storefront_order_id?: number | null; storefront_placed_by?: string | null;
   storefront_no_account?: boolean | null; storefront_status?: string | null;
+  /** a no-account order whose email an account uses now: cancel it and place it again in their account */
+  storefront_account_now?: boolean | null;
   recon_status: string | null; received_usd: string | null; override_usd: string | null;
   effective_received_usd: string | null; diff_usd: string | null;
   comp_usd: string | null; writeoff_usd: string | null; due_usd: string | null;
@@ -1594,6 +1596,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                   noAccount={!!o.storefront_no_account}
                   storefrontOrderId={o.storefront_order_id == null ? null : Number(o.storefront_order_id)}
                   storefrontStatus={o.storefront_status ?? null}
+                  accountNow={!!o.storefront_account_now}
                 />
               )}
             </SheetHeader>

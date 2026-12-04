@@ -19,11 +19,13 @@ import { sendStorefrontOrderTicket, ticketOf } from './storefrontOrderTicket';
  * for it. A member's order, one placed for them here included, is theirs to
  * cancel on the app.
  */
-export function StorefrontPlacedNote({ placedBy, noAccount, storefrontOrderId, storefrontStatus }: {
+export function StorefrontPlacedNote({ placedBy, noAccount, storefrontOrderId, storefrontStatus, accountNow }: {
   placedBy: string;
   noAccount: boolean;
   storefrontOrderId: number | null;
   storefrontStatus: string | null;
+  /** an account uses this no-account order's email now (the customer signed up after it was placed) */
+  accountNow: boolean;
 }) {
   const { userName, groupBuyId } = useApp();
   const autoImport = useAutoImport();
@@ -61,6 +63,13 @@ export function StorefrontPlacedNote({ placedBy, noAccount, storefrontOrderId, s
         Placed on p2collective.app from Ops by {placedBy}
         {noAccount ? ' with no account: nobody sees it on the app and no email goes out.' : ', in the member\'s account: it shows in their Orders there.'}
       </p>
+      {noAccount && accountNow && (
+        <p className="rounded border border-amber-400/40 bg-amber-400/10 px-2 py-1 text-amber-200">
+          A p2collective.app account uses this order's email now: the customer signed up after it was placed. {storefrontStatus === 'unpaid'
+            ? 'Cancel it here and place it again from Orders → Add order, so it shows in their account.'
+            : 'It already has a payment, so it stays as it is; place any further order in their account.'}
+        </p>
+      )}
       {noAccount && storefrontStatus === 'unpaid' && !msg?.ok && (
         asking ? (
           <div className="flex flex-wrap items-center gap-2">

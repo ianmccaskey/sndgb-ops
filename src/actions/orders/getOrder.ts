@@ -25,10 +25,16 @@ function getOrder() {
              -- only Ops can cancel it there), and its status there
              sp.id AS storefront_order_id, sp.placed_by AS storefront_placed_by,
              (sp.id IS NOT NULL AND sp.auth_user_id IS NULL) AS storefront_no_account,
-             sp.status::text AS storefront_status
+             sp.status::text AS storefront_status,
+             -- a no-account order whose email an account uses NOW (the customer signed up after it was placed):
+             -- the operator cancels it and places it again in their account
+             (sp.id IS NOT NULL AND sp.auth_user_id IS NULL AND (
+                EXISTS (SELECT 1 FROM neon_auth."user" u WHERE u.email = lower(sp.contact_email::text))
+                OR EXISTS (SELECT 1 FROM storefront.customer_profiles cp WHERE lower(cp.email::text) = lower(sp.contact_email::text))
+             )) AS storefront_account_now
       FROM orders o
       LEFT JOIN LATERAL (
-        SELECT so.ship_speed, so.expedite_fee_usd, so.id, so.placed_by, so.auth_user_id, so.status
+        SELECT so.ship_speed, so.expedite_fee_usd, so.id, so.placed_by, so.auth_user_id, so.status, so.contact_email
         FROM storefront.orders so
         WHERE COALESCE(o.raw_import->>'source', '') = 'storefront'
           AND so.order_number = o.order_number AND so.group_buy_id = o.group_buy_id

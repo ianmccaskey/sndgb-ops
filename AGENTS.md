@@ -314,7 +314,13 @@ where the code fails to honour one; do not propose replacing the decision.
   cancelled from its order sheet through `ops_order_cancel_ticket` (a
   member's order stays theirs to cancel); it is refused, at placement and
   again at commit, once an account uses its email, and an account that has
-  never opened the app (no profile) is asked to sign in once first. The storefront refuses a placement
+  never opened the app (no profile) is asked to sign in once first. Neon
+  Auth's sign-up can't share a lock with us, so a sign-up in the same
+  instant can still leave one ownerless: its order sheet flags any
+  no-account order whose email an account uses now, and the operator
+  cancels it and places it again in their account (never moved
+  automatically: Ian chose no-account orders, and the organizer fee is
+  decided per account). The storefront refuses a placement
   the member's own form would refuse (campaign shown to them, Group buys
   switch, caps, open-order question) and one for a suspended member. Flag a
   writer of `storefront.orders` in Ops, a member taken from anything but the
