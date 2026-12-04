@@ -145,6 +145,9 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   const [pending, setPending] = useState<Pending | null>(null);
   // bumped by every lookup and every edit of the email: a lookup answering after either is dropped
   const lookupSeq = useRef(0);
+  // one attempt at a time, taken synchronously before anything else: a double click or a second submit while a
+  // request is out can never become a second "first try" (state updates land too late to stop it)
+  const inFlight = useRef(false);
 
   // a fresh form per open: nothing from the last order leaks into the next
   useEffect(() => {
@@ -247,8 +250,18 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   };
 
   const submit = async () => {
-    if (groupBuyId == null) return;
-    if (pending) { await send(pending); return; }
+    if (groupBuyId == null || inFlight.current) return;
+    inFlight.current = true;
+    try {
+      if (pending) { await send(pending); return; }
+      await sendNew();
+    } finally {
+      inFlight.current = false;
+    }
+  };
+
+  // the form's first try: validate, build the request, send it
+  const sendNew = async () => {
     const err = validate();
     if (err) { setMsg(err); return; }
     const option = options.find(o => String(o.id) === optionId);
@@ -374,7 +387,8 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
                 <p className="text-xs text-amber-100">p2collective.app didn't give a clear answer. Send the same order again to find out: if the first try went through you get that order back, never a second one. The form is locked until then; to place a different order, close this and start again after checking Orders.</p>
               </div>
             )}
-            <fieldset disabled={!!pending} className="space-y-5 disabled:opacity-60">
+            {/* frozen while a request is out, and after an unknown outcome until a resend settles it */}
+            <fieldset disabled={!!pending || saving} className="space-y-5 disabled:opacity-60">
             <fieldset className="space-y-3">
               <legend className="text-sm font-medium">Customer</legend>
               <div className="flex items-end gap-2">
