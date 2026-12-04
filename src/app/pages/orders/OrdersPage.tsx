@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useLoadAction } from '@uibakery/data';
 import listOrders from '@/actions/orders/listOrders';
+import listNoAccountOrdersWithAccount from '@/actions/storefront/listNoAccountOrdersWithAccount';
 import { useApp } from '@/app/AppContext';
 import { rows } from '@/lib/rows';
 import { fmtUSD, fmtDateTime } from '@/lib/fmt';
@@ -49,9 +50,30 @@ export function OrdersPage() {
     { enabled },
   );
   const orders = rows<OrderListRow>(raw);
+  // orders placed from Ops with no account whose email an account uses now (1790107300): the customer signed
+  // up after, so the order belongs in their account. Read on every visit and after the dialog closes.
+  const [rawStray, , , reloadStray] = useLoadAction(
+    listNoAccountOrdersWithAccount, [], { group_buy_id: groupBuyId }, { enabled: enabled && isStorefront },
+  );
+  const stray = rows<{ storefront_order_id: number; order_number: string; status: string; placed_by: string; order_id: number | null }>(rawStray);
 
   return (
     <div className="p-4 sm:p-6 space-y-4">
+      {isStorefront && stray.length > 0 && (
+        <div className="rounded-md border border-amber-400/40 bg-amber-400/10 p-3 text-sm space-y-1">
+          <p className="font-semibold text-amber-200">
+            {stray.length === 1 ? 'An order placed here with no account now matches' : `${stray.length} orders placed here with no account now match`} a p2collective.app account
+          </p>
+          <p className="text-xs text-amber-100">The customer signed up after it was placed, so it isn't in their account. Open it, cancel it on p2collective.app (while unpaid) and place it again with Add order.</p>
+          <div className="flex flex-wrap gap-2 pt-1">
+            {stray.map(s => (
+              s.order_id != null
+                ? <Button key={s.storefront_order_id} size="sm" variant="outline" className="h-7 text-xs font-mono" onClick={() => setOpenOrderId(Number(s.order_id))}>{s.order_number}</Button>
+                : <span key={s.storefront_order_id} className="text-xs font-mono text-amber-100" title="Not imported yet">{s.order_number} (importing)</span>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold flex items-center gap-2 text-gradient">
@@ -192,7 +214,7 @@ export function OrdersPage() {
         </Table>
       </div>
 
-      <OrderDetailSheet orderId={openOrderId} onClose={() => { setOpenOrderId(null); reload(); }} />
+      <OrderDetailSheet orderId={openOrderId} onClose={() => { setOpenOrderId(null); reload(); if (isStorefront) reloadStray(); }} />
       {canAdd && !isStorefront && (
         <AddOrderDialog
           open={addOpen}
@@ -203,8 +225,8 @@ export function OrdersPage() {
       {canAdd && isStorefront && (
         <MemberOrderDialog
           open={addOpen}
-          onClose={() => { setAddOpen(false); reload(); }}
-          onOpenOrder={id => { setAddOpen(false); reload(); setOpenOrderId(id); }}
+          onClose={() => { setAddOpen(false); reload(); reloadStray(); }}
+          onOpenOrder={id => { setAddOpen(false); reload(); reloadStray(); setOpenOrderId(id); }}
         />
       )}
     </div>

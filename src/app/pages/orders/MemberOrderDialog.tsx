@@ -66,7 +66,7 @@ type Line = { key: number; gbp: string; qty: string; direct: boolean };
 type Lookup = { state: 'idle' } | { state: 'loading' } | { state: 'found'; member: Member; email: string } | { state: 'none'; email: string } | { state: 'error'; text: string };
 /** An order sent whose outcome is unknown: only this exact request may be sent again. */
 type Pending = { forEmail: string; noAccount: boolean; requestJson: string };
-type Placed = { orderNumber: string; created: boolean; forAccount: boolean; totalUsd?: string | null; adminFeeUsd?: string | null; shippingFeeUsd?: string | null };
+type Placed = { orderNumber: string; created: boolean; forAccount: boolean; email: string; totalUsd?: string | null; adminFeeUsd?: string | null; shippingFeeUsd?: string | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ZIP = /^\d{5}(-\d{4})?$/;
@@ -143,6 +143,8 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [importedId, setImportedId] = useState<number | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
+  // a no-account order whose email an account uses right after placing (a sign-up in the same instant)
+  const [accountAppeared, setAccountAppeared] = useState(false);
   // bumped by every lookup and every edit of the email: a lookup answering after either is dropped
   const lookupSeq = useRef(0);
   // one attempt at a time, taken synchronously before anything else: a double click or a second submit while a
@@ -158,7 +160,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     setOptionId(''); setSpeed('standard'); setInsurance(false); setNote('');
     setLines([{ key: 1, gbp: '', qty: '1', direct: false }]);
     setAckOpen(false); setStoreOpen(null); setClientToken(mintClientToken());
-    setSaving(false); setMsg(''); setPlaced(null); setImportedId(null); setPending(null);
+    setSaving(false); setMsg(''); setPlaced(null); setImportedId(null); setPending(null); setAccountAppeared(false);
     if (groupBuyId != null) { reloadProducts(); reloadOptions(); reloadCampaign(); }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -325,7 +327,13 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
         return;
       }
       setPending(null);
-      setPlaced({ orderNumber: answer.orderNumber, created: answer.created !== false, forAccount: answer.forAccount !== false, totalUsd: answer.totalUsd, adminFeeUsd: answer.adminFeeUsd, shippingFeeUsd: answer.shippingFeeUsd });
+      setPlaced({ orderNumber: answer.orderNumber, created: answer.created !== false, forAccount: answer.forAccount !== false, email: req.forEmail, totalUsd: answer.totalUsd, adminFeeUsd: answer.adminFeeUsd, shippingFeeUsd: answer.shippingFeeUsd });
+      // no account: look once more now that it is placed, in case the customer signed up in the same instant
+      if (answer.forAccount === false) {
+        try {
+          if (firstRow<Member>(await doFind({ email: req.forEmail, group_buy_id: groupBuyId }) as unknown)) setAccountAppeared(true);
+        } catch { /* the Orders page lists such orders too */ }
+      }
       // bring it into Ops now rather than at the next scheduled look
       autoImport.runNow(groupBuyId, 'Order placed from Ops');
     } finally {
@@ -368,6 +376,11 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
               <p className="text-xs text-muted-foreground">
                 It is unpaid until they pay it on p2collective.app or you record the payment on its order sheet here. {importedId == null ? 'Importing it now…' : 'It has imported.'}
               </p>
+              {accountAppeared && (
+                <p className="text-xs text-amber-200">
+                  An account was just created with {placed.email}, so this order isn't in it. Open the order, cancel it on p2collective.app, and place it again for them.
+                </p>
+              )}
             </div>
             <div className="flex justify-end gap-2">
               {importedId == null && (
