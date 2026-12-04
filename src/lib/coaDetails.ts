@@ -1,4 +1,4 @@
-import { toCsv } from './csv';
+import { spreadsheetWouldConvert, toCsv } from './csv';
 import { dbText } from './dbText';
 
 /**
@@ -31,12 +31,16 @@ export function coaWebsiteHref(contact: string | null, kind: string | null): str
   return /^https?:\/\//i.test(contact) ? contact : `https://${contact}`;
 }
 
+const asTyped = (s: string) => (spreadsheetWouldConvert(s) ? { text: s } : s);
+
 export const COA_LAB_HEADERS = ['Order', 'COA', 'Name on the COA', 'Website or email', 'Logo (300 x 300 PNG)', 'Paid'];
 
 /**
  * The lab's sheet: what goes on each COA and nothing about the member (no
  * ship-to name or email). An order with no details is listed with blank
- * cells, so the lab knows that COA prints plain.
+ * cells, so the lab knows that COA prints plain. A name a spreadsheet would
+ * turn into a number or a date ("007", "3/4") is written so it shows as
+ * typed (csv.ts `CsvText`).
  */
 export function coaLabCsv(rows: CoaDetailsRow[], logoUrl: (key: string) => string): string {
   return toCsv([
@@ -44,7 +48,7 @@ export function coaLabCsv(rows: CoaDetailsRow[], logoUrl: (key: string) => strin
     ...rows.map(r => [
       r.order_number,
       r.coa_lines ?? '',
-      r.display_name == null ? '' : dbText(r.display_name),
+      r.display_name == null ? '' : asTyped(dbText(r.display_name)),
       r.contact ?? '',
       r.logo_key ? logoUrl(r.logo_key) : '',
       r.paid ? 'yes' : 'no',
