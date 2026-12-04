@@ -370,13 +370,19 @@ where the code fails to honour one; do not propose replacing the decision.
   change. For every writer: CHECK `orders_ship_speed_shape` (no fee on
   standard, a fee on an upgrade, fee + surcharge within shipping), trigger
   `orders_ship_speed_offered` (a speed or fee that changes must be one the
-  campaign offers now, at its price now) and deferred trigger
-  `orders_ship_speed_needs_box` (an upgraded live order holds a line WE
-  ship: never COA-only or all vendor-direct). Rollback floor: an upgraded
-  order's shipping, speed or fee is written only by a transaction that set
+  campaign offers now, at its price now) and
+  `storefront.assert_ship_speed_box(order)` run at commit by deferred
+  constraint triggers on `storefront.orders`, `storefront.order_items` and
+  `public.products` (a product turning digital): an upgraded live order
+  holds a line WE ship, never COA-only or all vendor-direct. Rollback floor:
+  the shipping, speed or fee of an order that has an upgrade, or had one
+  before the write, is written only by a transaction that set
   `storefront.ship_speed` to `'expedite-1'` (the storefront's
   `loadFreshInputs`, beside the steps and surcharge marks), so an older
-  build cannot re-price an edit without the upgrade. The upgrade covers our box
+  build cannot re-price an edit without the upgrade and no writer can drop
+  the speed and keep the charge. The member's form never drops a chosen
+  speed on its own: with nothing left in the box it refuses and offers
+  "Use standard shipping instead". The upgrade covers our box
   only; the vendor ships direct lines as usual. Ops reads the speed LIVE
   from `storefront.orders` by number and campaign (`listFulfillmentQueue`,
   `getOrder`; no import or server change), and `src/lib/shipSpeed.ts` names
