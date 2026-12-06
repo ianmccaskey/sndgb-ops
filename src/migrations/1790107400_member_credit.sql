@@ -58,7 +58,9 @@
 -- A give or take-back carries a one-time request key (op_token, unique):
 -- the organizers' screen mints it per confirmed request and keeps it across
 -- retries, so a request whose answer was lost and is sent again returns the
--- first result instead of moving the credit twice (Codex review).
+-- first result instead of moving the credit twice (Codex review). The screen
+-- also keeps a request whose answer it never got, across closing the dialog,
+-- and asks member_credit_request whether it landed before it allows another.
 --
 -- Ops' copy of a group-buy order's credit only ever errs high on due: when
 -- an order's credit goes DOWN (an edit, a cancel), the order trigger lowers
@@ -386,6 +388,26 @@ BEGIN
 END
 $fn$;
 
+-- Did the request with this key go through? Takes the member's credit lock
+-- first, so a give / take back still running for them finishes before the
+-- answer: no row = it never landed and the screen may start a new request.
+-- The organizers' screen keeps an unanswered request and asks this before
+-- it lets anyone send another (Codex review).
+CREATE OR REPLACE FUNCTION storefront.member_credit_request(p_member_id text, p_op_token text)
+RETURNS TABLE (entry_id bigint, kind text, amount_usd numeric, created_at timestamptz, balance_usd numeric)
+LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_id    uuid := storefront.member_credit_member(p_member_id);
+  v_token uuid := storefront.member_credit_op_token(p_op_token);
+BEGIN
+  PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
+  RETURN QUERY
+    SELECT e.id, e.kind, e.amount_usd, e.created_at, storefront.member_credit_balance(v_id)
+    FROM storefront.member_credit_entries e
+    WHERE e.op_token = v_token AND e.auth_user_id = v_id;
+END
+$fn$;
+
 -- p_op_token: the organizers' screen mints one per confirmed request and sends
 -- it again on a retry (a replay returns the first result, replayed = true)
 CREATE OR REPLACE FUNCTION storefront.give_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
@@ -513,9 +535,17 @@ BEGIN
   IF v_sf_txt IS NULL OR v_sf_txt !~ '^[0-9]{1,18}$' THEN
     RAISE EXCEPTION 'Order % names no storefront order, so its member credit can''t be read.', v_number USING ERRCODE = 'no_data_found';
   END IF;
+  -- FOR SHARE: a storefront write of the credit (an edit, a cancel) takes the
+  -- row FOR UPDATE, so it either commits first (this read waits and sees the
+  -- new figure, and its lowering trigger already moved the Ops row) or waits
+  -- for this sync to commit (and then lowers what this wrote). Without it an
+  -- edit could commit between this read and the write below, and the sync
+  -- would put the stale, higher credit back (Codex review). Same order as
+  -- every Ops writer: 42001, then the storefront order row.
   SELECT so.credit_usd INTO v_want
   FROM storefront.orders so
-  WHERE so.id = v_sf_txt::bigint AND so.group_buy_id = v_gb AND so.order_number = v_number;
+  WHERE so.id = v_sf_txt::bigint AND so.group_buy_id = v_gb AND so.order_number = v_number
+  FOR SHARE OF so;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Order %''s storefront order was not found in the same buy under the same number.', v_number USING ERRCODE = 'no_data_found';
   END IF;

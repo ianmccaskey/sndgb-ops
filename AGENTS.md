@@ -1213,7 +1213,9 @@ where the code fails to honour one; do not propose replacing the decision.
   `give_member_credit` / `take_back_member_credit`, owner-only, from P2
   Collective Orders → Members, each with a one-time request key `op_token`
   so a retried request returns its first result instead of moving the
-  credit twice; spent / returned written only by the order
+  credit twice (the screen keeps a request with no answer and asks
+  `member_credit_request`, under the member's lock, before it sends
+  another); spent / returned written only by the order
   triggers when an order's `credit_usd` changes), rows never change or go
   away (the "credit added" email stamps `notified_at` once), and the
   balance (`member_credit_balance`) never goes below zero: every movement
@@ -1240,7 +1242,9 @@ where the code fails to honour one; do not propose replacing the decision.
   order trigger lowers the Ops row in the same transaction
   (`gb_order_credit_lower_ops`), so no importer, old or new, can leave an
   order reading more paid than it is; a credit that goes up reaches Ops at the
-  next import. Flag a payment
+  next import. The sync reads the storefront order `FOR SHARE` (42001,
+  then that row, then the credit row), so a lowering and a sync never
+  interleave into a stale figure. Flag a payment
   lane that asks for `total_usd` on a credited group-buy order, a writer of
   the ledger other than the functions and triggers, a credit path into PRT
   or a member's shop, or an Ops reader that counts a member credit as money
