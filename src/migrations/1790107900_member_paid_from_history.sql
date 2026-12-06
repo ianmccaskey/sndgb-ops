@@ -72,9 +72,10 @@ CROSS JOIN LATERAL (
   FROM (SELECT COALESCE(NULLIF(p.onchain->>'network', ''), p.rail::text) AS network) r
 ) n
 -- the tokens behind the money: what the wallet KEPT (onchain.gains above 0), the stablecoins among them when
--- there are any, else the rest (a native coin); NULL on the few early claims recorded before gains existed
+-- there are any, else the rest (a native coin). A claim recorded before the storefront kept gains (three, on
+-- 2026-11-05…10) has no proof of what stayed, so it names no sender: an empty list, never "every transfer"
 CROSS JOIN LATERAL (
-  SELECT CASE WHEN jsonb_typeof(p.onchain->'gains') IS DISTINCT FROM 'array' THEN NULL
+  SELECT CASE WHEN jsonb_typeof(p.onchain->'gains') IS DISTINCT FROM 'array' THEN '{}'::text[]
               ELSE COALESCE(
                 NULLIF(ARRAY(SELECT g->>'token' FROM jsonb_array_elements(p.onchain->'gains') g
                              WHERE g->>'token' IN ('USDC', 'USDT', 'PYUSD')
@@ -93,7 +94,7 @@ CROSS JOIN LATERAL (
   ) t
   WHERE t->>'amount' ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' AND (t->>'amount')::numeric > 0
     AND btrim(COALESCE(t->>'from', '')) <> ''
-    AND (k.tokens IS NULL OR t->>'token' = ANY (k.tokens))
+    AND t->>'token' = ANY (k.tokens)
 ) s
 WHERE p.status IN ('verified', 'mismatch')
   AND p.conversion_of IS NULL

@@ -620,7 +620,8 @@ where the code fails to honour one; do not propose replacing the decision.
   recorded swap or a `self_signed` claim) and sending address: only a
   transfer of more than nothing of a token the wallet KEPT (its
   stablecoins, else the native coin) names a sender, the rule `payersOf`
-  follows, and never one of our wallets (`customer_wallet_is_ours` for
+  follows (a claim recorded before the storefront kept `gains` names
+  none), and never one of our wallets (`customer_wallet_is_ours` for
   that member, so a seller's own shop wallet stays theirs, flagged
   `own_shop`). Saved wallets show beside it and are rechecked the same
   way at read time (`now_ours`, counted for no one). Readers are
