@@ -104,12 +104,16 @@ CROSS JOIN LATERAL (
 -- a sender is the `from` of a transfer INTO the wallet (onchain.transfers is the inbound list) that carried
 -- more than nothing of one of those tokens: a zero-value "address poisoning" send names nobody, nor does a
 -- hop that passed straight through (its token was not kept), nor a signer that sent nothing. And only when it
--- is clear whose money STAYED (Ops' keptAttributable): the wallet sent none of that token out in the
--- transaction (onchain.outgoing, which must be recorded), or that one address alone sent the token in
+-- is clear whose money STAYED (Ops' keptAttributable), judged on the whole transaction rather than per token
+-- (a token name that is missing, malformed or unknown can never make an outflow look like another token's):
+--   (a) nothing left the wallet: onchain.outgoing is recorded and holds no entry that is not a well-formed
+--       zero, so every sender's money of a kept token is still there; or
+--   (b) one address alone: every inbound transfer that is not a well-formed zero, whatever its token, came from
+--       the same named address (a missing sender counts as another), so whatever stayed was that address's
 CROSS JOIN LATERAL (
   SELECT DISTINCT x.address
   FROM (
-    SELECT btrim(t->>'from') AS address, t->>'token' AS token
+    SELECT btrim(t->>'from') AS address
     FROM jsonb_array_elements(
       CASE WHEN jsonb_typeof(p.onchain->'transfers') = 'array' THEN p.onchain->'transfers' ELSE '[]'::jsonb END
     ) t
@@ -119,18 +123,11 @@ CROSS JOIN LATERAL (
   ) x
   WHERE (jsonb_typeof(p.onchain->'outgoing') = 'array'
          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p.onchain->'outgoing') o
-                         -- an entry naming no token may have been this one
-                         WHERE (o->>'token' = x.token OR btrim(COALESCE(o->>'token', '')) = '')
-                           -- a missing or malformed amount out counts as money that left
-                           AND (o->>'amount' IS NULL OR o->>'amount' !~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' OR storefront.json_amount_positive(o->>'amount'))))
-     -- one address alone: every transfer of the token (or naming no token) that is not a clear zero, a
-     -- missing or malformed amount or a missing sender included, must come from it; anything else leaves
-     -- whose money it was open
+                         WHERE NOT storefront.json_amount_zero(o->>'amount')))
      OR (SELECT count(DISTINCT CASE WHEN btrim(COALESCE(t2->>'from', '')) = '' THEN '(no sender named)'
                                     ELSE storefront.customer_wallet_key(n.chain, t2->>'from') END)
          FROM jsonb_array_elements(p.onchain->'transfers') t2
-         WHERE (t2->>'token' = x.token OR btrim(COALESCE(t2->>'token', '')) = '')
-           AND NOT storefront.json_amount_zero(t2->>'amount')) = 1
+         WHERE NOT storefront.json_amount_zero(t2->>'amount')) = 1
 ) s
 WHERE p.status IN ('verified', 'mismatch')
   AND p.conversion_of IS NULL
