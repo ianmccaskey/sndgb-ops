@@ -33,7 +33,7 @@
 
 import { getEvmTx } from '@/lib/moralis';
 import { getSolTx } from '@/lib/helius';
-import { netForWallet } from '@/lib/txNet';
+import { netForWallet, STABLES } from '@/lib/txNet';
 import type { NetTransfer, TxGain } from '@/lib/txNet';
 import { isWalletNetwork, missingWalletMessage, shortAddress, walletLabel, WALLETS_UNREAD } from '@/lib/receivingWallet';
 import type { ReceivingWallet, ReceivingWallets, WalletNetwork } from '@/lib/receivingWallet';
@@ -65,8 +65,8 @@ export type TxLookupResult = {
   wallet: { address: string; source: ReceivingWallet['source']; label: string; oursDigest: string };
   /**
    * Who paid (payersOf): `senders` are the addresses the money the
-   * receiving wallet KEPT came from (transfers into it of a token in
-   * `gains`), `signers` the transaction's signers; each once (EVM without
+   * receiving wallet KEPT came from (transfers into it of a token behind the
+   * reported amount, `countedTokens`), `signers` the transaction's signers; each once (EVM without
    * case), never the receiving wallet. A signer is not a sender: a relayer
    * or a second signer can sign without sending. The order sheet compares
    * them with the member's saved wallet (memberWallets.ts); evidence for a
@@ -117,13 +117,25 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
     signedByOurOtherWallet: n.ourOtherSigner != null,
     fromOurOtherWallet: n.ourOtherSender != null,
     wallet: { address: wallet.address, source: wallet.source, label, oursDigest: wallet.oursDigest },
-    payers: payersOf(transfers, network, wallet.address, signers, n.gains.map(g => g.token)),
+    payers: payersOf(transfers, network, wallet.address, signers, countedTokens(n.gains)),
     needsPerson,
   };
 }
 
+/**
+ * The tokens behind the amount the lookup reports, the only ones whose
+ * senders count as having paid: the stablecoins it counted, else (a
+ * native-only payment, recorded for a person to price) the gains it found.
+ * A little ETH or SOL from one wallet beside another's USDC never makes the
+ * first wallet a payer of the verified dollars.
+ */
+export function countedTokens(gains: TxGain[]): string[] {
+  const stable = gains.filter(g => STABLES.has(g.token)).map(g => g.token);
+  return stable.length ? stable : gains.map(g => g.token);
+}
+
 export type Payers = {
-  /** the senders of transfers into the wallet of a token it kept */
+  /** the senders of transfers into the wallet of a counted token (`countedTokens`) */
   senders: string[];
   /** false when some transfer into the wallet of a kept token names no sender: `senders` is then only part of the story */
   sendersComplete: boolean;
@@ -139,7 +151,7 @@ export type Payers = {
 
 /**
  * Who paid `wallet` in one transaction: the senders of transfers INTO it of
- * a token it kept (`keptTokens`, the gains), and apart from them the
+ * a token behind the reported amount (`keptTokens`, from countedTokens), and apart from them the
  * signers; each list once per address (EVM without case, Solana exactly),
  * never `wallet` itself. A token that passed straight through (a swap's
  * hop) is not kept and names no sender. Two things make the senders less

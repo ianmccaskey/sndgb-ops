@@ -572,7 +572,8 @@ where the code fails to honour one; do not propose replacing the decision.
   members saved it too. Verify then says, on screen only, whether the
   money came from the saved wallet for that network
   (`src/lib/memberWallets.ts` over `TxLookupResult.payers`: `senders` of
-  the tokens the receiving wallet kept, `signers` apart). Only a sender is
+  the tokens behind the verified amount — its stablecoins, or a
+  native-only payment's coin — `signers` apart). Only a sender is
   "sent from"; a signer that sent nothing is said to have signed, no
   named sender is "can't tell", never a non-match, and when the senders
   are not the whole answer (a paying transfer names none,

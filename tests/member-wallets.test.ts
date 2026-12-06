@@ -3,7 +3,7 @@
 // so UI Bakery never compiles it. Run from the repo root:  bun test tests
 import { describe, expect, test } from 'bun:test';
 import { familyOf, parseMemberWallets, payerSentence } from '../src/lib/memberWallets';
-import { fromTransfers, payersOf, walletToCheck } from '../src/lib/verifyPayment';
+import { countedTokens, fromTransfers, payersOf, walletToCheck } from '../src/lib/verifyPayment';
 import { parseReceivingWallets } from '../src/lib/receivingWallet';
 import type { NetTransfer } from '../src/lib/txNet';
 
@@ -40,6 +40,17 @@ describe('payersOf: who sent the money the receiving wallet kept, apart from who
   });
   test('Solana addresses compare exactly', () => {
     expect(payersOf([t(SOL_MEMBER, SOL_OURS)], 'sol', SOL_OURS, [SOL_MEMBER.toLowerCase()], ['USDC'])).toEqual({ senders: [SOL_MEMBER], sendersComplete: true, keptAttributable: true, signers: [SOL_MEMBER.toLowerCase()] });
+  });
+  test('only the tokens behind the reported amount make a payer: a little ETH beside USDC does not (mixed assets)', () => {
+    expect(countedTokens([{ token: 'USDC', amount: 100 }, { token: 'ETH', amount: 0.01 }])).toEqual(['USDC']);
+    // a native-only payment is still described by its native gain
+    expect(countedTokens([{ token: 'SOL', amount: 1.2 }])).toEqual(['SOL']);
+    const w = { address: OURS, source: 'order', ours: [OURS], ours_digest: 'd' };
+    const wallets = parseReceivingWallets({ eth: w, base: w, sol: { address: SOL_OURS, source: 'settings', ours: [SOL_OURS], ours_digest: 'd' } });
+    // the member sends 0.01 ETH, a stranger the 100 USDC the lookup counts
+    const r = fromTransfers([t(MEMBER, OURS, 0.01, 'ETH'), t(RELAYER, OURS, 100, 'USDC')], 'eth', walletToCheck('eth', wallets), [RELAYER]);
+    expect(r.amountUsd).toBe(100);
+    expect(r.payers.senders).toEqual([RELAYER]);
   });
   test('the lookup result carries them from the gains it computed', () => {
     const w = { address: OURS, source: 'order', ours: [OURS], ours_digest: 'd' };
