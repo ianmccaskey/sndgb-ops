@@ -358,9 +358,10 @@ where the code fails to honour one; do not propose replacing the decision.
   to another campaign; the commit-time order key `'ship_box_orders'`,
   42060, taken before it reads the size). A size, a line's freight or a
   product's digital flag changed later reaches orders written after it
-  only; the MODE (per line or whole order) can't switch while the
-  campaign has a live direct order (`group_buys_direct_ship_mode`), so no
-  order's freight is ever counted again. `v_direct_freight` counts such a
+  only; the MODE (per line or whole order) can't switch once any order
+  of the campaign has a direct line, cancelled or refunded ones included
+  (they can come back; `group_buys_direct_ship_mode`), so no order's
+  freight is ever counted again. `v_direct_freight` counts such a
   campaign's boxes per order, vendor, rate and box size (the group's
   boxes on its first physical line); every other campaign per line, as
   before. Campaign Setup saves the size compare-and-set

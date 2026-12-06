@@ -37,10 +37,11 @@
 -- choice per line, is refused at commit on such a campaign instead of placing
 -- a mixed order, so no writer mark is needed.
 --
--- The MODE (per line, or whole order) cannot switch while the campaign has a
--- live order shipping anything direct, here or in Ops' imported copy
--- (group_buys_direct_ship_mode): its vendor freight would be counted again
--- under the other rule. The number itself may change while the mode stays.
+-- The MODE (per line, or whole order) cannot switch once any order of the
+-- campaign has a direct line, here or in Ops' imported copy, whatever its
+-- status: a cancelled or refunded order may come back, and its vendor freight
+-- would then be counted under the other rule (group_buys_direct_ship_mode).
+-- The number itself may change while the mode stays.
 --
 -- Lock: the commit-time order checks share ONE advisory key, the one-bigint
 -- hashtextextended('ship_box_orders', 42060) of 1790107100's box rule, which
@@ -63,7 +64,8 @@
 -- freight sit on its first physical line (lowest campaign line id), which
 -- every reader sums per vendor and campaign anyway. Campaigns without a
 -- number are counted per line exactly as before, and since the mode can't
--- switch under live direct orders, no order's freight is ever repacked.
+-- switch once any order has a direct line, no order's freight is ever
+-- repacked, a cancelled one brought back included.
 
 ALTER TABLE public.group_buys
   ADD COLUMN IF NOT EXISTS direct_ship_over_kits integer;
@@ -161,8 +163,8 @@ CREATE CONSTRAINT TRIGGER orders_direct_ship_whole_order
   EXECUTE FUNCTION storefront.orders_direct_ship_whole_order();
 
 -- A campaign's number: taken under the order checks' key, and the mode (per
--- line or whole order) fixed while any live order of the campaign ships
--- anything direct, on the storefront or in Ops' imported copy.
+-- line or whole order) fixed once any order of the campaign, in any status,
+-- has a direct line, on the storefront or in Ops' imported copy.
 CREATE OR REPLACE FUNCTION public.group_buys_direct_ship_mode() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
 BEGIN
@@ -173,21 +175,20 @@ BEGIN
   -- one that runs later reads this number
   PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_orders', 42060));
   IF (OLD.direct_ship_over_kits IS NULL) <> (NEW.direct_ship_over_kits IS NULL)
+     -- every status and every line, removed ones too: what is cancelled, refunded or removed may come back
      AND (EXISTS (SELECT 1
                   FROM storefront.order_items i
                   JOIN storefront.orders o ON o.id = i.order_id
-                  WHERE o.group_buy_id = NEW.id AND i.direct_ship AND o.status::text <> 'cancelled')
+                  WHERE o.group_buy_id = NEW.id AND i.direct_ship)
           OR EXISTS (SELECT 1
                      FROM public.order_items oi
-                     JOIN public.orders o ON o.id = oi.order_id
                      JOIN public.group_buy_products gbp ON gbp.id = oi.group_buy_product_id
-                     WHERE gbp.group_buy_id = NEW.id AND oi.direct_ship AND oi.removed_at IS NULL
-                       AND o.status NOT IN ('cancelled', 'refunded'))) THEN
+                     WHERE gbp.group_buy_id = NEW.id AND oi.direct_ship)) THEN
     IF OLD.direct_ship_over_kits IS NULL THEN
-      RAISE EXCEPTION 'Orders on this group buy already ship direct line by line, so direct ship can''t become one choice per order now: their vendor freight would be counted again. Leave the size blank.'
+      RAISE EXCEPTION 'Orders on this group buy already have direct-ship lines chosen line by line (cancelled ones count: they can come back), so direct ship can''t become one choice per order now: their vendor freight would be counted again. Leave the size blank.'
         USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:directShipOverKits';
     ELSE
-      RAISE EXCEPTION 'Orders on this group buy already ship direct as whole orders, so direct ship can''t go back to a choice per line now. Change the size instead of clearing it.'
+      RAISE EXCEPTION 'Orders on this group buy already ship direct as whole orders (cancelled ones count: they can come back), so direct ship can''t go back to a choice per line now. Change the size instead of clearing it.'
         USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:directShipOverKits';
     END IF;
   END IF;
