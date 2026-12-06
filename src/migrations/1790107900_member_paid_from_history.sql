@@ -46,6 +46,17 @@
 -- wallets). Callers: P2 Collective Orders (listStoreMemberWallets,
 -- lookupStoreWalletAddress) and SND GB Ops (getOrderPaymentSenders).
 
+/**
+ * Whether a JSON amount (as text) is a plain number above zero. One CASE, so
+ * the cast runs only after the shape check: Postgres does not promise to
+ * evaluate an AND's sides in order, and a malformed amount must read as
+ * "not positive", never fail the read.
+ */
+CREATE OR REPLACE FUNCTION storefront.json_amount_positive(p_amount text)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT CASE WHEN p_amount ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' THEN p_amount::numeric > 0 ELSE false END
+$$;
+
 -- One row per (claim that stands, sending address that is not ours).
 CREATE OR REPLACE VIEW storefront.v_payment_senders AS
 SELECT
@@ -79,22 +90,37 @@ CROSS JOIN LATERAL (
               ELSE COALESCE(
                 NULLIF(ARRAY(SELECT g->>'token' FROM jsonb_array_elements(p.onchain->'gains') g
                              WHERE g->>'token' IN ('USDC', 'USDT', 'PYUSD')
-                               AND g->>'amount' ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' AND (g->>'amount')::numeric > 0), '{}'),
+                               AND storefront.json_amount_positive(g->>'amount')), '{}'),
                 ARRAY(SELECT g->>'token' FROM jsonb_array_elements(p.onchain->'gains') g
-                      WHERE g->>'amount' ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' AND (g->>'amount')::numeric > 0))
+                      WHERE storefront.json_amount_positive(g->>'amount')))
          END AS tokens
 ) k
 -- a sender is the `from` of a transfer INTO the wallet (onchain.transfers is the inbound list) that carried
 -- more than nothing of one of those tokens: a zero-value "address poisoning" send names nobody, nor does a
--- hop that passed straight through (its token was not kept), nor a signer that sent nothing
+-- hop that passed straight through (its token was not kept), nor a signer that sent nothing. And only when it
+-- is clear whose money STAYED (Ops' keptAttributable): the wallet sent none of that token out in the
+-- transaction (onchain.outgoing, which must be recorded), or that one address alone sent the token in
 CROSS JOIN LATERAL (
-  SELECT DISTINCT btrim(t->>'from') AS address
-  FROM jsonb_array_elements(
-    CASE WHEN jsonb_typeof(p.onchain->'transfers') = 'array' THEN p.onchain->'transfers' ELSE '[]'::jsonb END
-  ) t
-  WHERE t->>'amount' ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' AND (t->>'amount')::numeric > 0
-    AND btrim(COALESCE(t->>'from', '')) <> ''
-    AND t->>'token' = ANY (k.tokens)
+  SELECT DISTINCT x.address
+  FROM (
+    SELECT btrim(t->>'from') AS address, t->>'token' AS token
+    FROM jsonb_array_elements(
+      CASE WHEN jsonb_typeof(p.onchain->'transfers') = 'array' THEN p.onchain->'transfers' ELSE '[]'::jsonb END
+    ) t
+    WHERE storefront.json_amount_positive(t->>'amount')
+      AND btrim(COALESCE(t->>'from', '')) <> ''
+      AND t->>'token' = ANY (k.tokens)
+  ) x
+  WHERE (jsonb_typeof(p.onchain->'outgoing') = 'array'
+         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p.onchain->'outgoing') o
+                         WHERE o->>'token' = x.token
+                           -- a missing or malformed amount out counts as money that left
+                           AND (o->>'amount' IS NULL OR o->>'amount' !~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' OR storefront.json_amount_positive(o->>'amount'))))
+     OR (SELECT count(DISTINCT storefront.customer_wallet_key(n.chain, t2->>'from'))
+         FROM jsonb_array_elements(p.onchain->'transfers') t2
+         WHERE t2->>'token' = x.token
+           AND storefront.json_amount_positive(t2->>'amount')
+           AND btrim(COALESCE(t2->>'from', '')) <> '') = 1
 ) s
 WHERE p.status IN ('verified', 'mismatch')
   AND p.conversion_of IS NULL
@@ -369,6 +395,7 @@ REVOKE EXECUTE ON FUNCTION storefront.wallet_address_members(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.wallet_address_owner(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.order_payment_senders(bigint) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.wallet_lookup_chain(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.json_amount_positive(text) FROM PUBLIC;
 DO $$
 DECLARE r text;
 BEGIN
