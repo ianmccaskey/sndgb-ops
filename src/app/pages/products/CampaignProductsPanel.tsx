@@ -481,7 +481,9 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
                 <p className={pickerLabel}>Product</p>
                 <button type="button" className={newLink} disabled={cEditing != null} onClick={() => { setNpError(''); setNpOpen(true); }}>New…</button>
               </div>
-              <Select value={cProduct} onValueChange={setCProduct} disabled={cEditing != null}>
+              {/* text typed for one product never carries to another: the
+                  upsert would write it over that product's own line here */}
+              <Select value={cProduct} onValueChange={v => { if (v !== cProduct) setDescTyped(false); setCProduct(v); }} disabled={cEditing != null}>
                 <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Pick…" /></SelectTrigger>
                 <SelectContent>
                   {products.filter(p => p.active).map(p => <SelectItem key={p.id} value={String(p.id)}>{p.sku_code}</SelectItem>)}
