@@ -68,7 +68,7 @@ type Line = { key: number; gbp: string; qty: string; direct: boolean };
 type Lookup = { state: 'idle' } | { state: 'loading' } | { state: 'found'; member: Member; email: string } | { state: 'none'; email: string } | { state: 'error'; text: string };
 /** An order sent whose outcome is unknown: only this exact request may be sent again. */
 type Pending = { forEmail: string; noAccount: boolean; requestJson: string };
-type Placed = { orderNumber: string; created: boolean; forAccount: boolean; email: string; totalUsd?: string | null; adminFeeUsd?: string | null; shippingFeeUsd?: string | null };
+type Placed = { orderNumber: string; created: boolean; forAccount: boolean; email: string; totalUsd?: string | null; adminFeeUsd?: string | null; shippingFeeUsd?: string | null; addedTo?: string | null };
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ZIP = /^\d{5}(-\d{4})?$/;
@@ -271,7 +271,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
       if (seen.has(key)) return `${p.sku_code} is listed twice: one line per product (change the quantity instead).`;
       seen.add(key);
     }
-    if (openOrders.length > 0 && !ackOpen) return 'This member already has an open order in this buy: tick "Place a separate order" to go ahead.';
+    if (openOrders.length > 0 && !ackOpen) return 'This member already has an open order in this buy: tick "Place this one anyway" to go ahead.';
     return '';
   };
 
@@ -345,14 +345,14 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
         // there was no earlier try, so nothing was placed and the form can change
         if (answer.openOrders && answer.openOrders.length > 0) {
           setStoreOpen(answer.openOrders); setAckOpen(false);
-          setMsg('This member already has an open order in this buy. Tick "Place a separate order" to place this one too, or add to theirs on p2collective.app.');
+          setMsg('This member already has an open order in this buy. Tick "Place this one anyway" to place it too, or add to theirs on p2collective.app.');
           return;
         }
         setMsg(answer.error);
         return;
       }
       setPending(null);
-      setPlaced({ orderNumber: answer.orderNumber, created: answer.created !== false, forAccount: answer.forAccount !== false, email: req.forEmail, totalUsd: answer.totalUsd, adminFeeUsd: answer.adminFeeUsd, shippingFeeUsd: answer.shippingFeeUsd });
+      setPlaced({ orderNumber: answer.orderNumber, created: answer.created !== false, forAccount: answer.forAccount !== false, email: req.forEmail, totalUsd: answer.totalUsd, adminFeeUsd: answer.adminFeeUsd, shippingFeeUsd: answer.shippingFeeUsd, addedTo: answer.addedTo });
       // no account: look once more now that it is placed, in case the customer signed up in the same instant
       if (answer.forAccount === false) {
         try {
@@ -377,7 +377,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
         <DialogHeader>
           <DialogTitle>Add order — {groupBuy?.name}</DialogTitle>
           <DialogDescription>
-            Placed on p2collective.app for the customer, as if they placed it themselves: it shows in their Orders, they get the usual order email, and it imports here. p2collective.app prices it.
+            Placed on p2collective.app for the customer, as if they placed it themselves: it shows in their Orders, they get the usual order email, and it imports here. p2collective.app prices it, and adds it as a separate payment to their order to the same address when there is one not yet packed (shipping once).
           </DialogDescription>
         </DialogHeader>
 
@@ -391,6 +391,11 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
               {placed.totalUsd != null && (
                 <p className="text-xs text-muted-foreground">
                   Includes shipping {fmtUSD(placed.shippingFeeUsd)} and organizer fee {fmtUSD(placed.adminFeeUsd)}{Number(placed.adminFeeUsd || 0) === 0 ? ' (another of their orders in this buy carries it)' : ''}, as p2collective.app priced it.
+                </p>
+              )}
+              {placed.addedTo && (
+                <p className="text-xs">
+                  Added to their order <span className="font-mono">{placed.addedTo}</span> to the same address as a separate payment: shipping is charged once across its payments, so this one pays only what the order's shipping goes up by, and it ships to that order's name and address. They see one order with both payments.
                 </p>
               )}
               <p className="text-xs">
@@ -613,7 +618,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
                     )}
                     <label className="flex items-start gap-2 text-xs">
                       <input type="checkbox" className="mt-0.5" checked={ackOpen} onChange={e => setAckOpen(e.target.checked)} />
-                      <span>They already have an open order in this buy. Place a separate order anyway (they can add to the open one themselves on p2collective.app).</span>
+                      <span>They already have an open order in this buy. Place this one anyway (they can add to the open one themselves on p2collective.app). To the same address as one of their orders not yet packed, it is added to that order as a separate payment and shipping is charged once.</span>
                     </label>
                   </div>
                 )}

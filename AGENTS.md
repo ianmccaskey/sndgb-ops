@@ -324,7 +324,17 @@ where the code fails to honour one; do not propose replacing the decision.
   automatically: Ian chose no-account orders, and the organizer fee is
   decided per account). The storefront refuses a placement
   the member's own form would refuse (campaign shown to them, Group buys
-  switch, caps, open-order question) and one for a suspended member. Flag a
+  switch, caps, open-order question) and one for a suspended member. To an
+  address one of the member's orders in the buy ships to with no part of it
+  in a box here, the order is an ADDITION to it ("A member adds to a paid
+  order as a separate payment" below, `1790109200`): written with that
+  order's name and address and priced with
+  its other parts, so the address pays shipping once, even when the order
+  there is unpaid (once the operator answers the open-order question; the
+  storefront never merges an Ops placement into it). The dialog previews no
+  total (the storefront prices); the answer's total, shipping and `addedTo`
+  are shown after it is placed. A no-account order is never an addition.
+  Flag a
   writer of `storefront.orders` in Ops (the one exception is the ship-to
   correction below), a member taken from anything but the
   ticket, or an Ops-only order in a storefront campaign; do not propose
@@ -910,7 +920,10 @@ where the code fails to honour one; do not propose replacing the decision.
   `orders_group_writer` refuses an addition, or a write of a part's
   shipping, speed or cancel, from a transaction without
   `storefront.order_group = 'additions-1'`, so an older build can't price a
-  part as if it were alone. Ops imports each part's shipping as stated and
+  part as if it were alone. An order Ops places for the member
+  (`MemberOrderDialog`) is an addition the same way, with no total shown
+  first (see "Ops places a storefront campaign's order FOR the customer").
+  Ops imports each part's shipping as stated and
   reads no link: Fulfillment already offers the parts (one name and
   address) in one box. The member sees one order with several payments
   (order page, Orders list, Home). Flag a part priced without its others, a

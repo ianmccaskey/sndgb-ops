@@ -29,6 +29,8 @@ export type StorefrontOrderAnswer =
       totalUsd?: string | null;
       adminFeeUsd?: string | null;
       shippingFeeUsd?: string | null;
+      /** the member's order this one was added to as a separate payment, shipping charged once across them (1790109200); null / absent: an order of its own */
+      addedTo?: string | null;
       cancelled?: boolean;
     }
   | { ok: false; error: string; settled: boolean; openOrders?: OpenStorefrontOrder[]; lineId?: number };
