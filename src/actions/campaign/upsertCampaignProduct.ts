@@ -6,6 +6,11 @@ import { action } from '@uibakery/data';
  * group_buy_product_id, so silently moving the product to another vendor
  * would count old-vendor payments as the new vendor's progress (and eat its
  * kit allowance). Zero rows = refused; delete/reassign the payments first.
+ *
+ * `description` is what members read under the line on p2collective.app
+ * (1790108800): plain text, blank stored as NULL, at most 1,000 characters
+ * (CHECK `group_buy_products_description_shape`). The form always sends the
+ * line's current text, so a save never drops it.
  */
 function upsertCampaignProduct() {
   return action('upsertCampaignProduct', 'SQL', {
@@ -14,7 +19,7 @@ function upsertCampaignProduct() {
       INSERT INTO group_buy_products
         (group_buy_id, product_id, vendor_id, unit_cost_usd, margin_usd, target_moq,
          testing_cost_usd, freight_usd, qty_cap, cost_tier_qty, cost_tier_price,
-         direct_freight_usd, direct_box_kits, split_fee_usd)
+         direct_freight_usd, direct_box_kits, split_fee_usd, description)
       VALUES (
         {{params.group_buy_id}}::bigint,
         {{params.product_id}}::bigint,
@@ -29,7 +34,8 @@ function upsertCampaignProduct() {
         NULLIF({{params.cost_tier_price}}::text, '')::numeric,
         COALESCE(NULLIF({{params.direct_freight_usd}}::text, '')::numeric, 0),
         COALESCE(NULLIF({{params.direct_box_kits}}::text, '')::int, 30),
-        COALESCE(NULLIF({{params.split_fee_usd}}::text, '')::numeric, 0)
+        COALESCE(NULLIF({{params.split_fee_usd}}::text, '')::numeric, 0),
+        NULLIF(btrim({{params.description}}::text, ' ' || chr(9) || chr(10) || chr(13)), '')
       )
       ON CONFLICT (group_buy_id, product_id) DO UPDATE SET
         vendor_id = EXCLUDED.vendor_id,
@@ -43,7 +49,8 @@ function upsertCampaignProduct() {
         cost_tier_price = EXCLUDED.cost_tier_price,
         direct_freight_usd = EXCLUDED.direct_freight_usd,
         direct_box_kits = EXCLUDED.direct_box_kits,
-        split_fee_usd = EXCLUDED.split_fee_usd
+        split_fee_usd = EXCLUDED.split_fee_usd,
+        description = EXCLUDED.description
       WHERE (group_buy_products.vendor_id = EXCLUDED.vendor_id
          OR NOT EXISTS (
            SELECT 1 FROM vendor_payments vp

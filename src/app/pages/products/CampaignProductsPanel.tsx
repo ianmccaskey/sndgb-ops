@@ -1,12 +1,16 @@
 import React, { useEffect, useState } from 'react';
-import { useMutateAction } from '@uibakery/data';
+import { useLoadAction, useMutateAction } from '@uibakery/data';
 import upsertCampaignProduct from '@/actions/campaign/upsertCampaignProduct';
+import listLastLineDescriptions from '@/actions/campaign/listLastLineDescriptions';
 import markOrderedFromVendor from '@/actions/campaign/markOrderedFromVendor';
 import saveVendor from '@/actions/vendors/saveVendor';
 import addCatalogProduct from '@/actions/products/addCatalogProduct';
 import { fmtUSD, fmtNum, fmtDateTime } from '@/lib/fmt';
+import { rows } from '@/lib/rows';
+import { platformOf, useApp } from '@/app/AppContext';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -24,6 +28,12 @@ import { Field } from '@/components/Field';
  * ("New…" beside each picker: `saveVendor`, the Vendors page's write, and the
  * insert-only `addCatalogProduct`) and selected, so adding a
  * line never means leaving the form.
+ *
+ * A line's description (1790108800) is what members read under it on
+ * p2collective.app, so the field is not shown for a base44 campaign. A new
+ * line starts with what that product's line says in this campaign already,
+ * else in the most recent other campaign that gave it one
+ * (`listLastLineDescriptions`), until the operator types in the field.
  */
 
 export type Product = { id: number; external_id: string | null; sku_code: string; name: string; mass_label: string | null; unit_weight_oz: string | null; digital: boolean; active: boolean };
@@ -40,7 +50,13 @@ export type CampaignProduct = {
   qty_cap: string | null;
   cost_tier_qty: string | null; cost_tier_price: string | null;
   direct_freight_usd: string; direct_box_kits: string; split_fee_usd: string;
+  /** what members read under the line on p2collective.app (1790108800); null = none */
+  description: string | null;
 };
+
+/** The CHECK `group_buy_products_description_shape` allows this many characters. */
+const DESCRIPTION_MAX = 1000;
+type LastDescription = { product_id: number | string; description: string; group_buy_name: string };
 export type KitProgress = { group_buy_product_id: number; sku_code: string; kits_demand: string; kits_paid: string };
 
 /** Testing $ a new line starts with: a lab test per physical product we buy. */
@@ -113,6 +129,11 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
   const [cTierPrice, setCTierPrice] = useState(''); // optional tiered cost: $ per N units
   const [cTierQty, setCTierQty] = useState('');
   const [cEditing, setCEditing] = useState<number | null>(null); // group_buy_product_id being edited
+  const [cDesc, setCDesc] = useState('');
+  // a new line's description follows the product picked until the operator
+  // types in the field (as Testing $ does); descFrom names where it came from
+  const [descTyped, setDescTyped] = useState(false);
+  const [descFrom, setDescFrom] = useState<string | null>(null);
   const [cError, setCError] = useState('');
 
   const cVendorInHouse = vendors.find(v => String(v.id) === cVendor)?.in_house === true;
@@ -121,6 +142,25 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     if (cEditing != null || testingTyped) return;
     setCTesting(cProductDigital || cVendorInHouse ? '0' : DEFAULT_TESTING);
   }, [cProductDigital, cVendorInHouse, cEditing, testingTyped]);
+
+  // members read a line's description on p2collective.app only: a base44
+  // campaign never shows it, so its form neither offers the field nor fills
+  // it from other campaigns (a line's own text is still kept on save)
+  const { groupBuys } = useApp();
+  const showDescription = platformOf(groupBuys.find(g => Number(g.id) === groupBuyId)) !== 'base44';
+  const [rawLastDescriptions] = useLoadAction(listLastLineDescriptions, [], { group_buy_id: groupBuyId }, { enabled: groupBuyId != null && showDescription });
+  // the form saves through an upsert, so a product that already has a line
+  // here starts with THAT line's text: picking it never blanks what it says
+  const pickedSku = products.find(p => String(p.id) === cProduct)?.sku_code;
+  const ownLine = pickedSku ? campaign.find(c => c.sku_code === pickedSku) : undefined;
+  const lastElsewhere = rows<LastDescription>(rawLastDescriptions).find(r => String(r.product_id) === cProduct);
+  const startText = ownLine ? (ownLine.description ?? '') : (lastElsewhere?.description ?? '');
+  const startFrom = ownLine ? (ownLine.description ? 'this campaign' : null) : (lastElsewhere?.group_buy_name ?? null);
+  useEffect(() => {
+    if (cEditing != null || descTyped) return;
+    setCDesc(startText);
+    setDescFrom(startFrom);
+  }, [startText, startFrom, cEditing, descTyped, showDescription]);
 
   // a half-typed line belongs to the campaign it was typed on
   useEffect(() => { resetCampaignForm(); }, [groupBuyId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -156,6 +196,11 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
       margin = +(price - cost).toFixed(2);
       if (margin < 0) { setCError(`GB price ($${price}) can't be below your unit cost ($${cost}).`); return; }
     }
+    const description = cDesc.trim();
+    if (description.length > DESCRIPTION_MAX) {
+      setCError(`Keep the description to ${DESCRIPTION_MAX.toLocaleString()} characters (it has ${description.length.toLocaleString()}).`);
+      return;
+    }
     setCError('');
     try {
       const res = await doUpsertCampaign({
@@ -167,6 +212,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
         qty_cap: cCap.trim(),
         cost_tier_qty: tiered ? cTierQty.trim() : '',
         cost_tier_price: tiered ? cTierPrice.trim() : '',
+        description,
       }) as unknown[] | null;
       // Zero rows = the vendor-change guard refused (kit payments are already
       // attributed to this product under its current vendor).
@@ -187,6 +233,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCTesting(DEFAULT_TESTING); setTestingTyped(false);
     setCFreight('0'); setCDirectFreight('0'); setCDirectBox('30'); setCSplitFee('0');
     setCCap(''); setCTierPrice(''); setCTierQty('');
+    setCDesc(''); setDescTyped(false); setDescFrom(null);
     setCError('');
   };
 
@@ -212,6 +259,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCCap(c.qty_cap == null ? '' : String(Number(c.qty_cap)));
     setCTierQty(c.cost_tier_qty == null ? '' : String(Number(c.cost_tier_qty)));
     setCTierPrice(c.cost_tier_price == null ? '' : String(Number(c.cost_tier_price)));
+    setCDesc(c.description ?? ''); setDescTyped(false); setDescFrom(null);
     setCError('');
   };
 
@@ -333,7 +381,14 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
           <TableBody>
             {campaign.map(c => (
               <TableRow key={c.group_buy_product_id}>
-                <TableCell className="font-medium">{c.sku_code}</TableCell>
+                <TableCell className="font-medium">
+                  {c.sku_code}
+                  {c.description && (
+                    <span className="block max-w-[14rem] truncate text-[10px] font-normal text-muted-foreground" title={c.description}>
+                      {c.description}
+                    </span>
+                  )}
+                </TableCell>
                 <TableCell>
                   {c.vendor_code}
                   {c.vendor_in_house && <span className="block text-[10px] text-muted-foreground" title="Stock we already own: the cost is our cost of goods, owed to no one">in-house</span>}
@@ -514,6 +569,29 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
               </div>
             </div>
           </div>
+
+          {showDescription && (
+            <div className="space-y-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <label htmlFor="campaign-line-description" className={pickerLabel}>Description · members see it under the product (optional)</label>
+                <span className={`text-[10px] tabular-nums ${cDesc.trim().length > DESCRIPTION_MAX ? 'text-rose-400' : 'text-muted-foreground'}`}>
+                  {cDesc.trim().length.toLocaleString()}/{DESCRIPTION_MAX.toLocaleString()}
+                </span>
+              </div>
+              <Textarea
+                id="campaign-line-description"
+                rows={3}
+                value={cDesc}
+                onChange={e => { setDescTyped(true); setDescFrom(null); setCDesc(e.target.value); }}
+                placeholder="e.g. 10 vials of 10 mg per kit."
+              />
+              <p className="text-[10px] text-muted-foreground">
+                {descFrom
+                  ? `Filled in from this product's line in ${descFrom}. Edit or clear it for this buy.`
+                  : 'Plain text, line breaks kept. Shown on p2collective.app under the product name, for this campaign only.'}
+              </p>
+            </div>
+          )}
 
           <p className="text-xs text-muted-foreground">Max available caps a limited item (e.g. a COA product at 25) — the Available column flags SOLD OUT at that demand.</p>
           {cError && <p role="alert" className="text-sm text-rose-400">{cError}</p>}

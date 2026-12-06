@@ -13,6 +13,8 @@ function listCampaignProducts() {
              vpp.vendor_in_house,
              gbp.qty_cap, gbp.cost_tier_qty, gbp.cost_tier_price,
              gbp.direct_freight_usd, gbp.direct_box_kits, gbp.split_fee_usd,
+             -- what members read under the line on p2collective.app (1790108800)
+             gbp.description,
              -- a COA report: never counts toward a whole-order direct-ship size (1790107700)
              p.digital
       FROM v_product_profit vpp
