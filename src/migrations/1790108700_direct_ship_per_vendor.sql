@@ -49,7 +49,8 @@ BEGIN
   END IF;
   WITH line AS (
     SELECT i.direct_ship, i.qty, gbp.vendor_id,
-           (NOT p.digital AND gbp.direct_freight_usd > 0) AS direct_line
+           -- both columns are NOT NULL; read exactly as the storefront does (a null would be physical, no freight)
+           (NOT COALESCE(p.digital, false) AND COALESCE(gbp.direct_freight_usd, 0) > 0) AS direct_line
     FROM storefront.order_items i
     JOIN public.group_buy_products gbp ON gbp.id = i.group_buy_product_id
     JOIN public.products p ON p.id = gbp.product_id
