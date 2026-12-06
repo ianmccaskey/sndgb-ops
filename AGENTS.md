@@ -1213,11 +1213,13 @@ where the code fails to honour one; do not propose replacing the decision.
   never expires, the member is emailed). `storefront.member_credit_entries`
   is the ledger (given / taken_back by the organizers through
   `give_member_credit` / `take_back_member_credit`, owner-only, from P2
-  Collective Orders → Members, each with a one-time request key `op_token`
-  so a retried request returns its first result instead of moving the
-  credit twice (the screen keeps a request with no answer and asks
-  `member_credit_request`, under the member's lock, before it sends
-  another); spent / returned written only by the order
+  Collective Orders → Members, each under a request key this database
+  issues (`member_credit_ticket`, one member, valid 15 minutes): the same
+  request sent again returns its first result instead of moving the credit
+  twice, a key past its window is refused (clock read after the member's
+  lock), and `member_credit_request` answers landed / open / expired, so
+  the screen, which keeps an unanswered request, sends nothing else for that
+  member until it landed or its key expired; spent / returned written only by the order
   triggers when an order's `credit_usd` changes), rows never change or go
   away (the "credit added" email stamps `notified_at` once), and the
   balance (`member_credit_balance`) never goes below zero: every movement

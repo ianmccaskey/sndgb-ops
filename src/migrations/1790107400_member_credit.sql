@@ -55,12 +55,15 @@
 -- credit stays due too, so an import that skipped the sync (the Ops server
 -- bundle until it is redeployed) is settled by the next one that runs it.
 --
--- A give or take-back carries a one-time request key (op_token, unique):
--- the organizers' screen mints it per confirmed request and keeps it across
--- retries, so a request whose answer was lost and is sent again returns the
--- first result instead of moving the credit twice (Codex review). The screen
--- also keeps a request whose answer it never got, across closing the dialog,
--- and asks member_credit_request whether it landed before it allows another.
+-- A give or take-back carries a one-time request key that THIS DATABASE
+-- issues (storefront.member_credit_ticket, valid 15 minutes, one member):
+-- a request whose answer was lost and is sent again under its key returns
+-- the first result instead of moving the credit twice, and a key past its 15
+-- minutes is refused. So once a key is expired and unused, no request under
+-- it can still land: member_credit_request answers landed / open / expired,
+-- and the organizers' screen, which keeps an unanswered request across
+-- closing the dialog, sends nothing else for that member until the same
+-- request came back with a row or its key is expired (Codex review).
 --
 -- Ops' copy of a group-buy order's credit only ever errs high on due: when
 -- an order's credit goes DOWN (an edit, a cancel), the order trigger lowers
@@ -315,6 +318,37 @@ BEGIN
 END
 $fn$;
 
+CREATE TABLE IF NOT EXISTS storefront.member_credit_tickets (
+  token        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  auth_user_id UUID NOT NULL,
+  minted_by    TEXT NOT NULL CHECK (btrim(minted_by) <> ''),
+  minted_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX IF NOT EXISTS member_credit_tickets_minted_idx ON storefront.member_credit_tickets (minted_at);
+COMMENT ON TABLE storefront.member_credit_tickets IS
+  'One-time request keys for give / take back of member credit (Ops 1790107400), issued by member_credit_ticket for one member and valid 15 minutes: a lost answer is retried under the same key, and an expired unused key can never land.';
+
+-- How long a request key may still land.
+CREATE OR REPLACE FUNCTION storefront.member_credit_ticket_ttl()
+RETURNS interval LANGUAGE sql IMMUTABLE AS $fn$ SELECT interval '15 minutes' $fn$;
+
+-- A new request key for one member, issued before the screen sends a give or
+-- take back. Owner-only (P2 Collective Orders).
+CREATE OR REPLACE FUNCTION storefront.member_credit_ticket(p_member_id text, p_actor text)
+RETURNS TABLE (op_token uuid, expires_at timestamptz)
+LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_id    uuid := storefront.member_credit_member(p_member_id);
+  v_token uuid;
+  v_at    timestamptz;
+BEGIN
+  INSERT INTO storefront.member_credit_tickets (auth_user_id, minted_by)
+  VALUES (v_id, coalesce(nullif(btrim(p_actor), ''), 'admin'))
+  RETURNING token, minted_at INTO v_token, v_at;
+  RETURN QUERY SELECT v_token, v_at + storefront.member_credit_ticket_ttl();
+END
+$fn$;
+
 -- The organizers' request key: required, a UUID. A key already used returns
 -- that row when it was the same request (member, kind, amount), and is
 -- refused when it was another; the caller holds the member's credit lock.
@@ -340,6 +374,7 @@ DECLARE
   v_balance numeric;
   v_entry   bigint;
   v_prev    record;
+  v_minted  timestamptz;
 BEGIN
   IF p_kind NOT IN ('given', 'taken_back') THEN
     RAISE EXCEPTION 'member_credit_move: unknown kind %', p_kind;
@@ -366,6 +401,18 @@ BEGIN
       USING ERRCODE = 'unique_violation', HINT = 'field:op_token';
   END IF;
 
+  -- a key this database issued for this member, still inside its window: read on the clock AFTER the lock,
+  -- so a lookup that answered "expired" before this took the lock can never be followed by this landing
+  SELECT t.minted_at INTO v_minted FROM storefront.member_credit_tickets t
+  WHERE t.token = v_token AND t.auth_user_id = v_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Reload the page, then try again.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:op_token';
+  END IF;
+  IF clock_timestamp() > v_minted + storefront.member_credit_ticket_ttl() THEN
+    RAISE EXCEPTION 'This request is more than 15 minutes old, so it was not sent. Start it again.'
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'op_token-expired';
+  END IF;
+
   IF p_kind = 'taken_back' THEN
     v_balance := storefront.member_credit_balance(v_id);
     IF v_amount > v_balance THEN
@@ -389,27 +436,43 @@ END
 $fn$;
 
 -- Did the request with this key go through? Takes the member's credit lock
--- first, so a give / take back still running for them finishes before the
--- answer: no row = it never landed and the screen may start a new request.
--- The organizers' screen keeps an unanswered request and asks this before
--- it lets anyone send another (Codex review).
+-- first (a request already running for them finishes before the answer) and
+-- reads the clock after it:
+--   landed  — a row carries the key (with it, the balance now)
+--   expired — no row, and the key is past its window: nothing under it can
+--             land any more (member_credit_move reads the same clock after
+--             the same lock), so the screen may start a new request
+--   open    — no row yet, the key still valid: a request still on its way
+--             could land, so the screen sends the SAME request again (it
+--             returns the first result if one landed) or waits; never a new key
+-- A key this database never issued for this member reads expired.
 CREATE OR REPLACE FUNCTION storefront.member_credit_request(p_member_id text, p_op_token text)
-RETURNS TABLE (entry_id bigint, kind text, amount_usd numeric, created_at timestamptz, balance_usd numeric)
+RETURNS TABLE (state text, entry_id bigint, kind text, amount_usd numeric, created_at timestamptz, balance_usd numeric, expires_at timestamptz)
 LANGUAGE plpgsql AS $fn$
 DECLARE
-  v_id    uuid := storefront.member_credit_member(p_member_id);
-  v_token uuid := storefront.member_credit_op_token(p_op_token);
+  v_id     uuid := storefront.member_credit_member(p_member_id);
+  v_token  uuid := storefront.member_credit_op_token(p_op_token);
+  v_minted timestamptz;
 BEGIN
   PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
-  RETURN QUERY
-    SELECT e.id, e.kind, e.amount_usd, e.created_at, storefront.member_credit_balance(v_id)
-    FROM storefront.member_credit_entries e
-    WHERE e.op_token = v_token AND e.auth_user_id = v_id;
+  IF EXISTS (SELECT 1 FROM storefront.member_credit_entries e WHERE e.op_token = v_token AND e.auth_user_id = v_id) THEN
+    RETURN QUERY
+      SELECT 'landed'::text, e.id, e.kind, e.amount_usd, e.created_at, storefront.member_credit_balance(v_id), NULL::timestamptz
+      FROM storefront.member_credit_entries e
+      WHERE e.op_token = v_token AND e.auth_user_id = v_id;
+    RETURN;
+  END IF;
+  SELECT t.minted_at INTO v_minted FROM storefront.member_credit_tickets t WHERE t.token = v_token AND t.auth_user_id = v_id;
+  IF NOT FOUND OR clock_timestamp() > v_minted + storefront.member_credit_ticket_ttl() THEN
+    RETURN QUERY SELECT 'expired'::text, NULL::bigint, NULL::text, NULL::numeric, NULL::timestamptz, storefront.member_credit_balance(v_id), v_minted + storefront.member_credit_ticket_ttl();
+    RETURN;
+  END IF;
+  RETURN QUERY SELECT 'open'::text, NULL::bigint, NULL::text, NULL::numeric, NULL::timestamptz, storefront.member_credit_balance(v_id), v_minted + storefront.member_credit_ticket_ttl();
 END
 $fn$;
 
--- p_op_token: the organizers' screen mints one per confirmed request and sends
--- it again on a retry (a replay returns the first result, replayed = true)
+-- p_op_token: a key from member_credit_ticket for this member, sent again on a
+-- retry (a replay returns the first result, replayed = true)
 CREATE OR REPLACE FUNCTION storefront.give_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
 RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric, replayed boolean)
 LANGUAGE sql AS $fn$
