@@ -74,6 +74,7 @@ import { Field } from '@/components/Field';
 import { TrackingLink } from '@/components/TrackingLink';
 import { AskAssistant } from '@/components/AskAssistant';
 import { StorefrontPlacedNote } from './StorefrontPlacedNote';
+import { StorefrontShipToEditor } from './StorefrontShipToEditor';
 import { orderFacts } from '@/lib/assistant';
 import type { ProposedFix } from '@/lib/assistant';
 
@@ -1670,6 +1671,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                 <div className="text-muted-foreground">{o.contact_email} {o.contact_phone ? `· ${o.contact_phone}` : ''} {o.discord_username ? `· ${o.discord_username}` : ''}</div>
                 {o.address_line1 ? (
                   <div className="text-muted-foreground mt-1">
+                    {/* a p2collective.app order's label recipient, when it is not the customer (a gift, a forwarding suite) */}
+                    {o.raw_import?.source === 'storefront' && o.contact_name && o.contact_name !== o.customer_name ? `To ${o.contact_name}: ` : ''}
                     {o.address_line1}{o.address_line2 ? `, ${o.address_line2}` : ''}, {o.city}, {o.state_code} {o.postal_code}
                   </div>
                 ) : (
@@ -1711,6 +1714,12 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                       {addrMsg && <p className="text-xs text-rose-400">{addrMsg}</p>}
                     </div>
                   )
+                )}
+                {/* a p2collective.app order's ship-to lives on the storefront: corrected there and here together,
+                    before any box exists (1790109300); the member changes it themselves while no payment is in */}
+                {o.raw_import?.source === 'storefront' && o.storefront_order_id != null
+                  && o.storefront_status !== 'cancelled' && !['cancelled', 'refunded'].includes(o.status) && (
+                  <StorefrontShipToEditor key={o.id} orderId={o.id} onSaved={reloadOrder} />
                 )}
                 <div className="text-xs text-muted-foreground mt-1">Placed {fmtDateTime(o.placed_at)} · rail: {o.payment_rail}</div>
               </div>

@@ -325,9 +325,33 @@ where the code fails to honour one; do not propose replacing the decision.
   decided per account). The storefront refuses a placement
   the member's own form would refuse (campaign shown to them, Group buys
   switch, caps, open-order question) and one for a suspended member. Flag a
-  writer of `storefront.orders` in Ops, a member taken from anything but the
+  writer of `storefront.orders` in Ops (the one exception is the ship-to
+  correction below), a member taken from anything but the
   ticket, or an Ops-only order in a storefront campaign; do not propose
   relaxing the one-platform rule for these orders.
+- **Ops corrects a p2collective.app order's ship-to only before any box
+  exists for it, and never re-prices it** (`1790109300`, 2026-12-06: a member
+  could not change an unpaid order's address; the storefront now lets a
+  member change it while no payment is in, and once one is in nobody could).
+  The order sheet's "Correct ship-to" (`StorefrontShipToEditor`) writes the
+  recipient, phone and address through `public.correct_storefront_ship_to`
+  only: on the storefront order AND Ops' copy in one transaction (the same
+  values the import's mapper writes, so Fulfillment and a direct-ship quote's
+  address check see the new address at once; the import writes them again).
+  Locks 42001 (the order) → 42010 (the campaign, as the storefront's own
+  edits) → the storefront order → Ops' copy; compare-and-set on
+  `storefront_ship_to_version` of what the form loaded; a reason, audited
+  `storefront_ship_to_corrected` with which fields changed, never an address.
+  Refused (`storefront_ship_to_blocked`, the sentence the form shows first)
+  while a box here carries the order (draft or finalized, not cancelled), a
+  direct-ship transfer was made for a line, a line shipped direct, the order
+  is cancelled, or it is one part of an order paid in parts (`1790109200`;
+  checked once that file is applied); and when the new state takes another
+  outside-the-lower-48 surcharge (that re-prices it: the member does it while
+  no payment is in, else cancel and place again). Inputs as the storefront's
+  own ship-to form takes them. Flag another Ops writer of a storefront
+  order's ship-to, a correction that writes money, speed or status, or one
+  that lands with a box.
 - **Direct ship is routing only** (no customer surcharge); **split-kit fees are
   per-line snapshots**; **cash processor fee is a true gross-up** defined by
   the storefront and imported as stated. **On p2collective.app the admin fee
