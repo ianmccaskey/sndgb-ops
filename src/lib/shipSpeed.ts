@@ -35,6 +35,17 @@ export function shipSpeedLabel(v: unknown): string | null {
   return s === 'standard' ? null : LABEL[s];
 }
 
+/**
+ * The speed a box must ship at when it carries several orders (1790109100):
+ * the fastest any of them paid for, since one label serves them all.
+ */
+export function fastestShipSpeed(speeds: readonly unknown[]): ShipSpeed {
+  const s = speeds.map(shipSpeedOf);
+  if (s.includes('ups_next_day_air')) return 'ups_next_day_air';
+  if (s.includes('ups_second_day_air')) return 'ups_second_day_air';
+  return 'standard';
+}
+
 /** Whether a rate with this Shippo service-level token is the label the order paid for (always true for standard). */
 export function rateMeetsSpeed(token: string | null | undefined, v: unknown): boolean {
   const s = shipSpeedOf(v);

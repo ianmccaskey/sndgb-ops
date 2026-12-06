@@ -6,6 +6,9 @@ import { action } from '@uibakery/data';
  * INCLUDED so history stays visible; consumers style them struck-through
  * and all fulfilled math already excludes them server-side. Cancelled
  * boxes (cancelled_at) are included the same way — their items are empty.
+ * A box may carry several orders (1790109100): every box this order is IN
+ * is listed, box_orders names all of them (the lead, whose contact is on
+ * the label, first) and each item says which order it belongs to.
  */
 function listOrderShipments() {
   return action('listOrderShipments', 'SQL', {
@@ -48,7 +51,12 @@ function listOrderShipments() {
                      OR COALESCE(s.destination->>'zip', '')     <> COALESCE(o.postal_code, ''))
                   THEN concat_ws(', ', NULLIF(s.destination->>'street1', ''), NULLIF(s.destination->>'city', ''))
              END AS dest_differs,
-             COALESCE(si.items, '[]'::jsonb) AS items
+             COALESCE(si.items, '[]'::jsonb) AS items,
+             -- the orders this box carries, lead first (1790109100)
+             (SELECT jsonb_agg(jsonb_build_object('id', bo.id, 'order_number', bo.order_number)
+                               ORDER BY (bo.id = s.order_id) DESC, bo.order_number)
+                FROM shipment_orders so2 JOIN orders bo ON bo.id = so2.order_id
+               WHERE so2.shipment_id = s.id) AS box_orders
       FROM shipments s
       JOIN orders o ON o.id = s.order_id
       LEFT JOIN LATERAL (
@@ -57,9 +65,12 @@ function listOrderShipments() {
                  'qty', si.qty,
                  'sku_code', p.sku_code,
                  'product_id', p.id,
-                 'product_external_id', cpl.external_id) ORDER BY p.sku_code) AS items
+                 'product_external_id', cpl.external_id,
+                 'order_id', oi.order_id,
+                 'order_number', io.order_number) ORDER BY io.order_number, p.sku_code) AS items
         FROM shipment_items si
         JOIN order_items oi ON oi.id = si.order_item_id
+        JOIN orders io ON io.id = oi.order_id
         JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id
         JOIN products p ON p.id = gbp.product_id
         -- ordering-app product id in this order's campaign (1790101900)
@@ -67,7 +78,7 @@ function listOrderShipments() {
           ON cpl.group_buy_id = gbp.group_buy_id AND cpl.product_id = p.id
         WHERE si.shipment_id = s.id
       ) si ON true
-      WHERE s.order_id = {{params.order_id}}::bigint
+      WHERE s.id IN (SELECT so.shipment_id FROM shipment_orders so WHERE so.order_id = {{params.order_id}}::bigint)
       ORDER BY s.created_at
     `,
   });

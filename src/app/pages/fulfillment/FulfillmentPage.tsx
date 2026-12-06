@@ -904,12 +904,28 @@ export function FulfillmentPage() {
     && !['shipped', 'delivered', 'reshipped'].includes(r.shipment_state || '');
   // counted over the whole loaded stage: a search or session must not hide one
   const fastCount = queue.filter(fastToShip).length;
+  // paid storefront orders of one member to one name and address may share a
+  // box (1790109100): on Ready, each such order names the others, and its Ship
+  // dialog offers to pack them all under one label
+  const boxMates = useMemo(() => {
+    const by = new Map<string, QueueRow[]>();
+    if (stage !== 'ready') return by;
+    for (const r of queue) if (r.box_key) by.set(r.box_key, [...(by.get(r.box_key) ?? []), r]);
+    return by;
+  }, [queue, stage]);
+  const matesOf = (r: QueueRow) => (r.box_key ? (boxMates.get(r.box_key) ?? []).filter(m => m.id !== r.id) : []);
   const rowBadges = (r: QueueRow) => (
     <span className="inline-flex flex-wrap gap-1 align-middle">
       {isExpedited(r.ship_speed) && stage !== 'direct' && (
         <span className="inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase tracking-wide"
           title={`The member paid $${Number(r.expedite_fee_usd || 0).toFixed(2)} for ${shipSpeedLabel(r.ship_speed)}. Buy that UPS service for every box of this order.`}>
           <Zap className="w-3 h-3" />{shipSpeedLabel(r.ship_speed)}
+        </span>
+      )}
+      {matesOf(r).length > 0 && (
+        <span className="rounded bg-sky-400/10 text-sky-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase"
+          title={`Same member, name and address as ${matesOf(r).map(m => m.order_number).join(', ')} — Ship packs them in one box under one label (untick any to ship it alone)`}>
+          one box with {matesOf(r).length} more
         </span>
       )}
       {r.shipment_state === 'partial' && <span className="rounded bg-blue-400/10 text-blue-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase">partial</span>}

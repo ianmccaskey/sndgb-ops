@@ -10,7 +10,8 @@ function listShipmentPhotos() {
       SELECT sp.id, sp.shipment_id, sp.thumb_data, sp.created_by, sp.created_at
       FROM shipment_photos sp
       JOIN shipments s ON s.id = sp.shipment_id
-      WHERE s.order_id = {{params.order_id}}::bigint
+      -- every box this order is in, shared ones too (1790109100)
+      WHERE s.id IN (SELECT so.shipment_id FROM shipment_orders so WHERE so.order_id = {{params.order_id}}::bigint)
       ORDER BY sp.created_at
     `,
   });

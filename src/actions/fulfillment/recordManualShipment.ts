@@ -10,6 +10,8 @@ import { action } from '@uibakery/data';
  * charged through us, so any refusal (zero rows) is harmless. Replaces
  * the old un-audited saveShipment as the manual entry path.
  * ship_from_address_id may be '' (unknown provenance — no address CAS).
+ * with_order_ids (1790109100): the OTHER orders the box also carries, as a
+ * CSV ('' = this order alone), re-proved by the function like the draft's.
  */
 function recordManualShipment() {
   return action('recordManualShipment', 'SQL', {
@@ -27,7 +29,8 @@ function recordManualShipment() {
         {{params.items}}::jsonb,
         {{params.box}}::text,
         {{params.note}}::text,
-        {{params.actor}}::text
+        {{params.actor}}::text,
+        string_to_array(NULLIF({{params.with_order_ids}}::text, ''), ',')::bigint[]
       )
     `,
   });

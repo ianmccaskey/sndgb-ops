@@ -14,7 +14,8 @@
 | `order-receiving-wallet.test.ts` | `lib/receivingWallet.ts`, `lib/verifyPayment.ts`, `lib/autoRecon.ts`: checks against the wallet the order was told to pay |
 | `wallet-rows.test.ts` | `lib/walletRows.ts`: grouping, EVM twins, pools |
 | `shipping-tiers.test.ts` | `lib/shippingTiers.ts`: reading the stored steps, sorting and refusing a typed list, what members are told |
-| `ship-speed.test.ts` | `lib/shipSpeed.ts`: reading the paid-for speed, and which UPS rates meet it |
+| `ship-speed.test.ts` | `lib/shipSpeed.ts`: reading the paid-for speed, which UPS rates meet it, and the fastest of a shared box's orders |
+| `customer-buy.test.ts` | `lib/customerBuy.ts`: a customer's orders added up per product, cancelled ones apart, what was sent, digital lines, half kits and cents |
 | `coa-details.test.ts` | `lib/coaDetails.ts`, `lib/csv.ts` writer: the lab's sheet carries no member identity, formula-guarded cells, every name a text cell a spreadsheet shows as typed, website links |
 | `coa-lines.test.ts` | `lib/coaLines.ts`: a COA drawn under its product only right below it or a sibling COA, on its own otherwise; the line a COA's SKU names |
 | `payment-senders.test.ts` | `lib/paymentSenders.ts`: the order sheet's "paid from" rows grouped under each Ops payment |

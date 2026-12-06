@@ -22,7 +22,7 @@
 
 | Form | Class / seed | Key | Serializes |
 | - | - | - | - |
-| two-int | 42001 | order id | an order's money, payments, shipments and import writes |
+| two-int | 42001 | order id | an order's money, payments, shipments and import writes; a box that carries several orders (`1790109100`) takes it for every one of them, ascending: making it through `p_with_order_ids`, writing it through `lock_shipment_orders(shipment)` |
 | two-int | 42002 | `hashtext(vendor_id || ':' || group_buy_id)` | vendor payment batches, Other items |
 | two-int | 42003 | `hashtext(member id)` | member access and the store grant |
 | two-int | 42004 | ship-from address id | transfer drafts |

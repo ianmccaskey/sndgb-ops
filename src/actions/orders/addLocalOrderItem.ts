@@ -55,7 +55,9 @@ function addLocalOrderItem() {
           AND NOT (
             EXISTS (
               SELECT 1 FROM shipments shx
-              WHERE shx.order_id = o.id AND shx.finalized_at IS NOT NULL
+              -- every box this order is in, shared ones too (1790109100)
+              WHERE shx.id IN (SELECT so.shipment_id FROM shipment_orders so WHERE so.order_id = o.id)
+                AND shx.finalized_at IS NOT NULL
                 AND COALESCE(shx.refund_status, '') <> 'SUCCESS')
             AND NOT EXISTS (
               SELECT 1 FROM order_items oj

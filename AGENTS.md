@@ -804,6 +804,43 @@ where the code fails to honour one; do not propose replacing the decision.
   offering "Record here" for the box that was cancelled. Settled with
   the owner 2026-11-01.
 
+- **One box may carry several paid orders of one member to one name and
+  address** (`1790109100`, Ian 2026-12-06: a member paid nine orders to one
+  address, each before placing the next, so the storefront's same-address
+  merge, which joins only an UNPAID order, kept them apart; "Yes, build it"
+  to combining them in Fulfillment). A shipment stays one box, one label;
+  `public.shipment_orders` lists every order it carries and
+  `shipments.order_id` is its LEAD (the order the box was made from, whose
+  contact is on the label; written for every box by trigger, never changed).
+  Who may share a box, for every writer (`shipment_orders_guard` through
+  `public.order_box_key`): storefront orders only (no `external_id`, so no
+  ordering-app push recomputes a shared order), same campaign, same
+  customer, same recipient name and address compared as the storefront's
+  merge compares an address (the name counts because it is printed on the
+  label: a forwarding suite rides in it). The list is fixed as the box is
+  made; a box holds only lines of its orders and every order it names puts a
+  line in it. `create_shipment_draft` / `create_manual_shipment` take
+  `p_with_order_ids` (each re-proved with the lead's own gates: live, not
+  held, address, paid), every order's 42001 key ascending first; every
+  writer of an existing box takes `lock_shipment_orders(shipment)` (42001 for
+  each order it carries); the purchase claim re-proves every order before
+  the money POST. Readers of "an order's boxes" (Fulfillment's queue, the
+  order list, the order sheet, photos, the audit trail, the add-item gate,
+  p2collective.app's order page and deletion sweep) read `shipment_orders`;
+  a box's label cost counts once, on its lead. The Ship dialog
+  (`listShipBoxOrders`) lists the member's other packable paid orders to the
+  same name and address, ticked by default; the box ships at the fastest
+  speed any of them paid for (`fastestShipSpeed`) and is insured for what
+  they all paid. The order sheet also shows everything the customer ordered
+  in the buy across all their orders (`listCustomerBuyOrders`,
+  `src/lib/customerBuy.ts`, its own load, never in `getOrder`; Ian: "see
+  everything someone ordered all at once even if it was in separate
+  payments/orders"). Flag a reader of an order's boxes that reads
+  `shipments.order_id`, a box writer that locks only the lead, a box that
+  carries a base44 or another member's order, or a label cost counted on
+  every order of a shared box; do not propose merging the orders
+  themselves (each stays its own order, paid and reconciled apart).
+
 - **Group stock is funded equally by the partners, not by the profit
 
   split.** Stock-plan commits and group-stock adjustments sit inside

@@ -86,6 +86,7 @@ import getOrderCoaDetails from '@/actions/orders/getOrderCoaDetails';
 import getOrderMemberWallets from '@/actions/orders/getOrderMemberWallets';
 import { FAMILY_LABEL, parseMemberWallets, payerSentence } from '@/lib/memberWallets';
 import getOrderPaymentSenders from '@/actions/orders/getOrderPaymentSenders';
+import { CustomerBuyCard } from './CustomerBuyCard';
 import { parsePaymentSenders } from '@/lib/paymentSenders';
 import { coaWebsiteHref } from '@/lib/coaDetails';
 import { campaignMediaUrl } from '@/app/pages/storefront/steps/types';
@@ -342,7 +343,10 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
     label_cost_usd: string; label_url: string | null; from_label: string | null;
     refund_status: string | null; finalized_at: string | null; shipped_at: string | null;
     b44_pushed_at: string | null; push_epoch: number; created_by: string | null;
-    items: { order_item_id: number; qty: string; sku_code: string }[];
+    items: { order_item_id: number; qty: string; sku_code: string; order_number?: string }[];
+    /** every order the box carries, the lead first (1790109100) */
+    box_orders: { id: number; order_number: string }[] | null;
+    order_id: number;
     // recorded shipped by mistake (1790103200): empty, not a shipment
     cancelled_at: string | null; cancel_reason: string | null; upstream_reset_at: string | null;
     cancelled_items: { order_item_id: number; qty: string; sku_code: string }[];
@@ -1741,6 +1745,10 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                 </div>
               )}
 
+              {/* everything this customer ordered in the buy, across their
+                  orders (Ian 2026-12-06); its own load, never in getOrder */}
+              <CustomerBuyCard orderId={orderId} open={open} />
+
               {o.customer_note && (
                 <div className="rounded border border-amber-200 bg-amber-400/5 p-2 text-amber-200">
                   <span className="text-xs font-semibold uppercase">Customer note</span>
@@ -2121,8 +2129,14 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                       {s.tracking_number && <span className="font-mono">{(s.carrier || '').toUpperCase()} <TrackingLink carrier={s.carrier} tracking={s.tracking_number} /></span>}
                       {s.cancelled_at
                         ? <span className="text-muted-foreground line-through" title={`Cancelled — ${s.cancel_reason || 'recorded shipped by mistake'}; nothing went out`}>{(s.cancelled_items || []).map(i => `${i.sku_code}×${Number(i.qty)}`).join(', ')}</span>
-                        : <span className="text-muted-foreground">{(s.items || []).map(i => `${i.sku_code}×${Number(i.qty)}`).join(', ')}</span>}
-                      {Number(s.label_cost_usd) > 0 && <span className="text-muted-foreground">{fmtUSD(s.label_cost_usd)}</span>}
+                        : <span className="text-muted-foreground">{(s.items || []).map(i => `${(s.box_orders?.length ?? 0) > 1 && i.order_number ? `${i.order_number} ` : ''}${i.sku_code}×${Number(i.qty)}`).join(', ')}</span>}
+                      {Number(s.label_cost_usd) > 0 && <span className="text-muted-foreground">{fmtUSD(s.label_cost_usd)}{(s.box_orders?.length ?? 0) > 1 ? ' (one label for the box)' : ''}</span>}
+                      {(s.box_orders?.length ?? 0) > 1 && (
+                        <span className="rounded bg-sky-400/10 text-sky-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase"
+                          title={`One box, one label: ${(s.box_orders || []).map(b => b.order_number).join(', ')}. The label carries ${(s.box_orders || [])[0]?.order_number}'s name and address.`}>
+                          shared box · {(s.box_orders || []).filter(b => Number(b.id) !== Number(o.id)).map(b => b.order_number).join(', ')}
+                        </span>
+                      )}
                       {s.shipped_at && <span className="text-muted-foreground">{fmtDateTime(s.shipped_at)}</span>}
                       {s.refund_status && s.refund_status !== 'SUCCESS' && <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase">refund {s.refund_status}</span>}
                       {s.finalized_at && !s.b44_pushed_at && s.refund_status !== 'SUCCESS' && !s.cancelled_at && o.external_id && (

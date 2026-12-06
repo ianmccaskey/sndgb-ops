@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLoadAction, useMutateAction } from '@uibakery/data';
 import getPackableItems from '@/actions/fulfillment/getPackableItems';
 import listOrderShipments from '@/actions/fulfillment/listOrderShipments';
+import listShipBoxOrders from '@/actions/fulfillment/listShipBoxOrders';
 import createShipmentDraft from '@/actions/fulfillment/createShipmentDraft';
 import recordManualShipment from '@/actions/fulfillment/recordManualShipment';
 import markShipmentPurchaseStarted from '@/actions/fulfillment/markShipmentPurchaseStarted';
@@ -56,7 +57,7 @@ import { StatusPill } from '@/components/StatusPill';
 import { Led } from '@/components/Led';
 import type { RxAddress } from '@/app/pages/receiving/shared';
 import { Field } from '@/components/Field';
-import { isExpedited, rateMeetsSpeed, shipSpeedLabel } from '@/lib/shipSpeed';
+import { fastestShipSpeed, isExpedited, rateMeetsSpeed, shipSpeedLabel } from '@/lib/shipSpeed';
 import { Zap } from 'lucide-react';
 import { TrackingLink } from '@/components/TrackingLink';
 import { myShipFromId } from '@/lib/userDefaults';
@@ -74,7 +75,7 @@ import { myShipFromId } from '@/lib/userDefaults';
  */
 
 type PackableLine = {
-  order_item_id: number; product_id: number; sku_code: string; product_name: string;
+  order_item_id: number; order_id: number; order_number: string; product_id: number; sku_code: string; product_name: string;
   product_external_id: string | null; unit_weight_oz: string | null; digital: boolean;
   unit_price_usd: string | null;
   effective_qty: string; attributed_qty: string; shipped_qty: string; remaining_qty: string;
@@ -95,7 +96,9 @@ type ShipmentRow = {
   attempt_verified_no_label_at: string | null;
   finalized_at: string | null; shipped_at: string | null; b44_pushed_at: string | null;
   push_epoch: number; created_at: string;
-  items: { order_item_id: number; qty: string; sku_code: string; product_id: number; product_external_id: string | null }[];
+  items: { order_item_id: number; qty: string; sku_code: string; product_id: number; product_external_id: string | null; order_id?: number; order_number?: string }[];
+  /** every order the box carries, the lead first (1790109100) */
+  box_orders: { id: number; order_number: string }[] | null;
   // recorded shipped by mistake (1790103200): items is empty, cancelled_items is what it held
   cancelled_at: string | null; cancelled_by: string | null; cancel_reason: string | null;
   cancelled_items: { order_item_id: number; qty: string; sku_code: string; product_id: number; product_external_id: string | null }[];
@@ -118,6 +121,19 @@ export type QueueOrder = {
   hold_shipping?: boolean | null;
   /** the label the member paid for (1790107100, src/lib/shipSpeed.ts); 'standard' when they did not upgrade */
   ship_speed?: string | null; expedite_fee_usd?: string | number | null;
+  /** equal for paid storefront orders that may share one box (1790109100) */
+  box_key?: string | null;
+};
+
+/** a box's lines as text; with the order each came from when it carries several (1790109100) */
+const boxLinesText = (items: { sku_code: string; qty: string; order_number?: string }[], multi: boolean): string => {
+  if (!multi) return items.map(i => `${i.sku_code}×${fmtNum(i.qty)}`).join(', ');
+  const by = new Map<string, string[]>();
+  for (const i of items) {
+    const k = i.order_number || '';
+    by.set(k, [...(by.get(k) ?? []), `${i.sku_code}×${fmtNum(i.qty)}`]);
+  }
+  return [...by.entries()].map(([n, l]) => (n ? `${n}: ` : '') + l.join(', ')).join(' · ');
 };
 
 const QTY_RE = /^\d+(?:\.\d{1,2})?$/;
@@ -131,16 +147,30 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   settings: Record<string, string>; cfg: B44Config; userName: string; groupBuyId: number | null;
   onClose: () => void; onShipped: (items: { product_id: number; qty: number }[]) => void; reload: () => void;
 }) {
+  // the member's OTHER paid orders to the same name and address (1790109100):
+  // ticked by default, their lines go in this box too, under one label. The
+  // database re-proves every one when the box is made and again right before
+  // the label is bought.
+  const [rawPeers, peersLoading] = useLoadAction(listShipBoxOrders, [], { order_id: order.id, group_buy_id: groupBuyId ?? '' });
+  const peers = useMemo(() => rows<QueueOrder & { remaining_summary: string | null; remaining_qty: string | number }>(rawPeers)
+    .map(p => ({ ...p, id: Number(p.id) })), [rawPeers]);
+  const [unpicked, setUnpicked] = useState<Record<number, boolean>>({});
+  const boxPeers = peers.filter(p => !unpicked[p.id]);
+  const boxIds = boxPeers.map(p => p.id);
+  const boxOrders: QueueOrder[] = [order, ...boxPeers];
   // the member paid for a faster label (1790107100): the dialog says so first,
-  // picks and lists that UPS service first, and asks before any other is bought
-  const fast = isExpedited(order.ship_speed);
-  const fastLabel = shipSpeedLabel(order.ship_speed);
-  const paidFor = (token: string | null | undefined) => rateMeetsSpeed(token, order.ship_speed);
-  const [rawPackable, , , reloadPackable] = useLoadAction(getPackableItems, [], { order_id: order.id });
+  // picks and lists that UPS service first, and asks before any other is bought.
+  // One label serves every order in the box: the fastest any of them paid for.
+  const boxSpeed = fastestShipSpeed(boxOrders.map(o => o.ship_speed));
+  const fast = isExpedited(boxSpeed);
+  const fastLabel = shipSpeedLabel(boxSpeed);
+  const expediteFee = boxOrders.reduce((t, o) => t + Math.round(Number(o.expedite_fee_usd || 0) * 100), 0) / 100;
+  const paidFor = (token: string | null | undefined) => rateMeetsSpeed(token, boxSpeed);
+  const [rawPackable, , , reloadPackable] = useLoadAction(getPackableItems, [], { order_id: order.id, order_ids: [order.id, ...boxIds].join(',') });
   const [rawShipments, , , reloadShipments] = useLoadAction(listOrderShipments, [], { order_id: order.id });
   // row boundary: the transport re-types digit-only text — re-string
   const packable = useMemo(() => rows<PackableLine>(rawPackable).map(l => ({
-    ...l,
+    ...l, order_id: Number(l.order_id), order_number: String(l.order_number ?? ''),
     effective_qty: String(l.effective_qty ?? '0'), attributed_qty: String(l.attributed_qty ?? '0'),
     shipped_qty: String(l.shipped_qty ?? '0'), remaining_qty: String(l.remaining_qty ?? '0'),
     product_external_id: l.product_external_id == null ? null : String(l.product_external_id),
@@ -201,17 +231,25 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   // the modal's hook state
   const [fetchPackable] = useMutateAction(getPackableItems);
 
-  // per-line box quantities, keyed by order_item_id; seeded to remaining
+  // per-line box quantities, keyed by order_item_id; each line seeded to its
+  // remaining the first time it shows (an order ticked into the box later
+  // brings its lines in at their remaining), never re-seeded after that
   const [qtys, setQtys] = useState<Record<number, string>>({});
-  const seeded = useRef(false);
+  const packLineIds = packLines.map(l => l.order_item_id).join(',');
   useEffect(() => {
-    if (seeded.current || packLines.length === 0) return;
-    seeded.current = true;
-    const q: Record<number, string> = {};
-    for (const l of packLines) q[Number(l.order_item_id)] = String(Number(l.remaining_qty));
-    setQtys(q);
+    if (packLines.length === 0) return;
+    setQtys(q => {
+      let next = q;
+      for (const l of packLines) {
+        const k = Number(l.order_item_id);
+        if (k in q) continue;
+        if (next === q) next = { ...q };
+        next[k] = String(Number(l.remaining_qty));
+      }
+      return next;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [packLines.length]);
+  }, [packLineIds]);
 
   const [dims, setDims] = useState({ length: '', width: '', height: '' });
   const [weight, setWeight] = useState('');
@@ -577,13 +615,19 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   const chosen = packLines
     .map(l => ({ line: l, qty: (qtys[Number(l.order_item_id)] ?? '').trim() }))
     .filter(c => c.qty !== '' && Number(c.qty) > 0);
+  // the other orders this box carries: those with a line in it (1790109100).
+  // The database refuses a box naming an order it holds nothing of.
+  const chosenOtherIds = [...new Set(chosen.map(c => Number(c.line.order_id)))].filter(id => id !== Number(order.id));
+  const leadInBox = chosen.some(c => Number(c.line.order_id) === Number(order.id));
   const isPartial = packLines.some(l => {
     const q = (qtys[Number(l.order_item_id)] ?? '').trim();
     return Number(q || 0) !== Number(l.remaining_qty);
   }) || packLines.some(l => Number(l.shipped_qty) > 0 || Number(l.attributed_qty) > 0);
 
   const validateChosen = (): string | null => {
+    if (peersLoading) return 'Still checking for other paid orders to this address — try again in a moment.';
     if (chosen.length === 0) return 'Enter a quantity on at least one line — a box must contain something.';
+    if (!leadInBox) return `Put at least one line of ${order.order_number} in this box — the label goes out under that order. To ship only the other orders, open the Ship dialog from one of them.`;
     for (const c of chosen) {
       if (!QTY_RE.test(c.qty)) return `${c.line.sku_code}: quantity must be a positive number (max 2 decimals).`;
       if (Number(c.qty) > Number(c.line.remaining_qty)) return `${c.line.sku_code}: only ${fmtNum(c.line.remaining_qty)} remaining to pack (the rest is already in another shipment or draft).`;
@@ -613,7 +657,8 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   // ---- insurance: the customer's upstream insurance fee (override wins)
   // decides the DEFAULT; the insured value is this box's contents at
   // order prices, editable like the weight (freeze on manual edit) ----
-  const insuranceFee = Number(order.shipping_insurance_override_usd ?? order.shipping_insurance_usd ?? 0);
+  // a box carrying several orders (1790109100) is insured for what they all paid
+  const insuranceFee = boxOrders.reduce((t, o) => t + Math.round(Number(o.shipping_insurance_override_usd ?? o.shipping_insurance_usd ?? 0) * 100), 0) / 100;
   const customerInsured = insuranceFee > 0;
   const [insureBox, setInsureBox] = useState(customerInsured);
   const [insuredValue, setInsuredValue] = useState('');
@@ -944,6 +989,8 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
           // the address_return the rate was quoted with ('' = the ship-from)
           return_address_id: returnRow ? String(returnRow.id) : '',
           expected_return: returnSig ? JSON.stringify(returnSig) : '',
+          // the other orders this box carries (1790109100)
+          with_order_ids: chosenOtherIds.join(','),
         }) as unknown[] | null;
         const row = Array.isArray(res) && res.length > 0 ? res[0] as { id: string; claimed_at?: string } : null;
         draftId = row ? Number(row.id) : null;
@@ -956,7 +1003,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
         return;
       }
       if (!draftId) {
-        setPurchaseMsg('Draft not saved — nothing was purchased. Possible causes: a quantity exceeds what remains to pack (another box may have just taken it), the order went on hold / its payment state changed, its ship-to address was corrected since the quote, or the ship-from or return address was edited or archived — reload and re-quote.');
+        setPurchaseMsg(`Draft not saved — nothing was purchased. Possible causes: a quantity exceeds what remains to pack (another box may have just taken it), the order went on hold / its payment state changed, its ship-to address was corrected since the quote, or the ship-from or return address was edited or archived${boxIds.length > 0 ? ', or one of the other orders in this box changed (hold, payment, name or address)' : ''} — reload and re-quote.`);
         reloadPackable(); reloadShipments();
         return;
       }
@@ -991,7 +1038,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
         const hb = await doClaim({ shipment_id: draftId, prior_claimed_at: claimedAt, actor: userName }) as unknown[] | null;
         const hbRow = Array.isArray(hb) && hb.length > 0 ? hb[0] as { claimed_at?: string } : null;
         if (!hbRow) {
-          setPurchaseMsg('Not purchased — this draft was deleted or claimed by another session while this page was idle, or the order\'s address/hold/payment state changed, or the ship-from or return address was edited or archived. Nothing was charged; reload and re-quote.');
+          setPurchaseMsg(`Not purchased — this draft was deleted or claimed by another session while this page was idle, or the order's address/hold/payment state changed${boxIds.length > 0 ? ' (or that of another order in this box)' : ''}, or the ship-from or return address was edited or archived. Nothing was charged; reload and re-quote.`);
           reloadShipments();
           return;
         }
@@ -1077,6 +1124,8 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
           carrier, tracking_number: mTracking.trim(), cost: mCost.trim(),
           items: JSON.stringify(chosen.map(c => ({ order_item_id: String(c.line.order_item_id), qty: c.qty }))),
           box: '', note: note.trim(), actor: userName,
+          // the other orders this box carries (1790109100)
+          with_order_ids: chosenOtherIds.join(','),
         }) as unknown[] | null;
         const row = Array.isArray(res) && res.length > 0 ? res[0] as { id: string } : null;
         recordedId = row ? Number(row.id) : null;
@@ -1088,7 +1137,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
         return;
       }
       if (!recordedId) {
-        setMsg('Not recorded — possible causes: a quantity exceeds remaining, this tracking number is already on a shipment or transfer from the last 120 days (retyped a label that\'s already recorded?), the order\'s hold/payment/address state changed, or the ship-from address was edited. Nothing was saved.');
+        setMsg(`Not recorded — possible causes: a quantity exceeds remaining, this tracking number is already on a shipment or transfer from the last 120 days (retyped a label that's already recorded?), the order's hold/payment/address state changed${boxIds.length > 0 ? ' (or that of another order in this box)' : ''}, or the ship-from address was edited. Nothing was saved.`);
         reloadPackable(); reloadShipments();
         return;
       }
@@ -1513,7 +1562,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     <Dialog open onOpenChange={v => { if (!v) onClose(); }}>
       <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Ship — {order.order_number} · {order.customer_name}{fast && <span className="ml-2 inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase align-middle"><Zap className="w-3 h-3" />{fastLabel}</span>}{testMode &&<span className="ml-2 rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase align-middle">Shippo test mode</span>}</DialogTitle>
+          <DialogTitle>Ship — {order.order_number}{boxIds.length > 0 && ` + ${boxIds.length} more`} · {order.customer_name}{fast && <span className="ml-2 inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase align-middle"><Zap className="w-3 h-3" />{fastLabel}</span>}{testMode &&<span className="ml-2 rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase align-middle">Shippo test mode</span>}</DialogTitle>
         </DialogHeader>
         <div className="space-y-4">
           {fast && (
@@ -1522,7 +1571,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
               <div className="text-sm">
                 <p className="font-bold uppercase tracking-wide text-rose-200">Ship by {fastLabel}</p>
                 <p>
-                  The member paid {fmtUSD(Number(order.expedite_fee_usd || 0))} for {fastLabel}. Buy that UPS service for every box of this order, not Ground.
+                  The member paid {fmtUSD(expediteFee)} for {fastLabel}. Buy that UPS service for every box of this order{boxIds.length > 0 ? ' (one label serves every order in the box)' : ''}, not Ground.
                   {!manualMode && ' Get rates picks the cheapest one for you and lists it first.'}
                 </p>
               </div>
@@ -1539,6 +1588,34 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
               </>
             )}
             {shipBlockers.map(b => <p key={b} className="text-xs text-rose-400 mt-1">{b}</p>)}
+            {/* the member's other paid orders to this name and address
+                (1790109100): ticked ones go in this box under one label */}
+            {peersLoading && <p className="text-xs text-muted-foreground mt-1">Checking for other paid orders to this address…</p>}
+            {peers.length > 0 && (
+              <div className="mt-2 rounded border border-sky-500/40 bg-sky-500/10 p-2">
+                <p className="text-xs font-semibold text-sky-200">
+                  {peers.length} more paid {peers.length === 1 ? 'order' : 'orders'} from this member to the same name and address
+                </p>
+                <p className="text-[11px] text-muted-foreground">
+                  Ticked orders go in this box, under one label. Untick one to ship it on its own.
+                </p>
+                <div className="mt-1 space-y-1">
+                  {peers.map(p => (
+                    <label key={p.id} className="flex items-center gap-2 text-xs cursor-pointer">
+                      <input type="checkbox" checked={!unpicked[p.id]}
+                        onChange={e => setUnpicked(u => ({ ...u, [p.id]: !e.target.checked }))} />
+                      <span className="font-medium whitespace-nowrap">{p.order_number}</span>
+                      <span className="text-muted-foreground truncate">{p.remaining_summary}</span>
+                      {isExpedited(p.ship_speed) && (
+                        <span className="ml-auto inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase whitespace-nowrap">
+                          <Zap className="w-3 h-3" />{shipSpeedLabel(p.ship_speed)}
+                        </span>
+                      )}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
             {(order.contact_phone || order.contact_email) && (
               <p className="text-xs text-muted-foreground mt-1">{[order.contact_phone, order.contact_email].filter(Boolean).join(' · ')}</p>
             )}
@@ -1575,6 +1652,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
               return (
                 <div key={l.order_item_id} className={`flex items-center gap-2 p-2.5 ${state === 'full' ? 'bg-emerald-400/10' : state === 'part' ? 'bg-amber-400/5' : ''}`}>
                   <div className="min-w-0">
+                    {boxIds.length > 0 && <span className="block text-[10px] text-muted-foreground">{l.order_number}</span>}
                     <span className="text-xs font-medium">{l.sku_code}</span>
                     {state === 'full' && <span className="rounded bg-emerald-400/10 text-emerald-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase ml-1">shipped</span>}
                     {state === 'part' && <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase ml-1">{fmtNum(shp)}/{fmtNum(eff)}</span>}
@@ -1624,6 +1702,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                   return (
                     <TableRow key={l.order_item_id} className={state === 'full' ? 'bg-emerald-400/10' : state === 'part' ? 'bg-amber-400/5' : undefined}>
                       <TableCell className="text-xs">
+                        {boxIds.length > 0 && <span className="block text-[10px] text-muted-foreground">{l.order_number}</span>}
                         <span className="font-medium">{l.sku_code}</span> <span className="text-muted-foreground">{l.product_name}</span>
                         {state === 'full' && <span className="rounded bg-emerald-400/10 text-emerald-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase ml-1">shipped</span>}
                         {state === 'part' && <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase ml-1">{fmtNum(shp)}/{fmtNum(eff)} shipped</span>}
@@ -1963,7 +2042,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
               {drafts.map(s => (
                 <div key={s.id} className="rounded border border-amber-400/40 bg-amber-400/5 p-2 text-xs space-y-1">
                   <p className="font-medium text-amber-200">
-                    DRAFT — {s.carrier} {s.servicelevel} {fmtUSD(s.rate_amount || 0)} · {(s.items || []).map(i => `${i.sku_code}×${fmtNum(i.qty)}`).join(', ')}
+                    DRAFT — {s.carrier} {s.servicelevel} {fmtUSD(s.rate_amount || 0)} · {boxLinesText(s.items || [], (s.box_orders?.length ?? 0) > 1)}
                     {s.purchase_attempted_at && !s.attempt_verified_no_label_at && <span className="ml-1 rounded bg-rose-400/10 text-rose-300 px-1.5 py-0.5 text-[10px] font-semibold uppercase">may hold a paid label</span>}
                   </p>
                   <div className="flex flex-wrap gap-1 items-center">
@@ -2047,7 +2126,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                     <span className="font-mono">{(s.carrier || '').toUpperCase()} <TrackingLink carrier={s.carrier} tracking={s.tracking_number} /></span>
                     {s.cancelled_at
                       ? <span className="text-muted-foreground line-through" title="What this box was recorded with — returned to remaining-to-pack when it was cancelled">{(s.cancelled_items || []).map(i => `${i.sku_code}×${fmtNum(i.qty)}`).join(', ')}</span>
-                      : <span className="text-muted-foreground">{(s.items || []).map(i => `${i.sku_code}×${fmtNum(i.qty)}`).join(', ')}</span>}
+                      : <span className="text-muted-foreground">{boxLinesText(s.items || [], (s.box_orders?.length ?? 0) > 1)}</span>}
                     <span className="text-muted-foreground">{fmtUSD(s.label_cost_usd)}</span>
                     {s.shipped_at && <span className="text-muted-foreground">{fmtDateTime(s.shipped_at)}</span>}
                     {s.refund_status && s.refund_status !== 'SUCCESS' && <span className="rounded bg-amber-400/10 text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold uppercase">refund {s.refund_status}</span>}
@@ -2130,7 +2209,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                         const pl = packLines.find(l => Number(l.order_item_id) === Number(i.order_item_id));
                         return (
                           <div key={i.order_item_id} className="flex items-center gap-2">
-                            <span className="text-xs font-medium truncate">{i.sku_code}</span>
+                            <span className="text-xs font-medium truncate">{(s.box_orders?.length ?? 0) > 1 && i.order_number ? `${i.order_number} · ` : ''}{i.sku_code}</span>
                             <span className="text-[11px] text-muted-foreground whitespace-nowrap">
                               recorded {fmtNum(i.qty)}{pl && Number(pl.remaining_qty) > 0 ? ` · +${fmtNum(pl.remaining_qty)} available` : ''}
                             </span>
@@ -2155,7 +2234,9 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                       )}
                       {(() => {
                         const onShipment = new Set((s.items || []).map(i => Number(i.order_item_id)));
-                        const addable = packLines.filter(l => !onShipment.has(Number(l.order_item_id)) && Number(l.remaining_qty) > 0);
+                        // a box takes lines only of the orders it carries (1790109100)
+                        const inBox = new Set(s.box_orders?.length ? s.box_orders.map(b => Number(b.id)) : [Number(s.order_id)]);
+                        const addable = packLines.filter(l => !onShipment.has(Number(l.order_item_id)) && Number(l.remaining_qty) > 0 && inBox.has(Number(l.order_id)));
                         if (addable.length === 0) return null;
                         return (
                           <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-border/40">
@@ -2164,7 +2245,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                               <SelectContent>
                                 {addable.map(l => (
                                   <SelectItem key={l.order_item_id} value={String(l.order_item_id)}>
-                                    {l.sku_code} (remaining {fmtNum(l.remaining_qty)})
+                                    {inBox.size > 1 ? `${l.order_number} · ` : ''}{l.sku_code} (remaining {fmtNum(l.remaining_qty)})
                                   </SelectItem>
                                 ))}
                               </SelectContent>

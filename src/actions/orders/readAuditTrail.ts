@@ -34,7 +34,8 @@ function readAuditTrail() {
         UNION ALL SELECT 'order_credits', c.id::text FROM order_credits c JOIN ord ON ord.id = c.order_id
         UNION ALL SELECT 'order_refunds', r.id::text FROM order_refunds r JOIN ord ON ord.id = r.order_id
         UNION ALL SELECT 'order_writeoffs', w.id::text FROM order_writeoffs w JOIN ord ON ord.id = w.order_id
-        UNION ALL SELECT 'shipments', s.id::text FROM shipments s JOIN ord ON ord.id = s.order_id
+        -- every box the order is in, shared ones too (1790109100)
+        UNION ALL SELECT 'shipments', so.shipment_id::text FROM shipment_orders so JOIN ord ON ord.id = so.order_id
         UNION ALL SELECT 'transfers', t.id::text
           FROM transfers t JOIN order_items oi ON oi.id = t.direct_order_item_id JOIN ord ON ord.id = oi.order_id
         UNION ALL SELECT 'storefront.orders', so.id::text

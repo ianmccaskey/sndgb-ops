@@ -12,6 +12,9 @@ import { action } from '@uibakery/data';
  * return_address_id / expected_return (1790105100): the saved address the
  * label's address_return came from and its content as quoted, both '' when
  * the label returns to its ship-from; content-checked like the ship-from.
+ * with_order_ids (1790109100): the OTHER orders this box also carries, as a
+ * CSV ('' = this order alone): paid storefront orders of the same member in
+ * the campaign, to the same name and address; the function re-proves each.
  */
 function createShipmentDraft() {
   return action('createShipmentDraft', 'SQL', {
@@ -34,7 +37,8 @@ function createShipmentDraft() {
         {{params.note}}::text,
         {{params.actor}}::text,
         NULLIF({{params.return_address_id}}::text, '')::bigint,
-        NULLIF({{params.expected_return}}::text, '')::jsonb
+        NULLIF({{params.expected_return}}::text, '')::jsonb,
+        string_to_array(NULLIF({{params.with_order_ids}}::text, ''), ',')::bigint[]
       )
     `,
   });

@@ -13,9 +13,9 @@
 | `campaign/` | campaign lines, admin adjustments incl. Other items, at-cost reallocation, "Mark placed" |
 | `dashboard/` | dashboard stats, MOQ progress, daily series |
 | `financials/` | P&L, expenses, profit split, wallets (`add_receiving_wallet` & co), snapshots, shipping reserve |
-| `fulfillment/` | pack/ship queue, shipment drafts → finalize, cancel, photos, the order upstream lease and pushes, auto-adopt |
+| `fulfillment/` | pack/ship queue, shipment drafts → finalize, cancel, photos, the order upstream lease and pushes, auto-adopt, the orders a box may carry (`listShipBoxOrders`, 1790109100) |
 | `groupBuys/` | campaigns: create, update, open for orders, base44 link |
-| `orders/` | orders, items, fees, credits / refunds, manual orders, the import's writes and lease, audit trail |
+| `orders/` | orders, items, fees, credits / refunds, manual orders, the import's writes and lease, audit trail, a customer's whole buy across their orders (`listCustomerBuyOrders`) |
 | `payments/` | hashes, chain verification, overrides, rejections, network re-point, an order's receiving wallets |
 | `planner/` | the stock plan |
 | `products/` | catalog products, per-campaign ordering-app links, weight / digital flags |
@@ -34,7 +34,7 @@
 - A param that may arrive blank is cast as `NULLIF({{params.x}}::text, '')::<type>`: UI Bakery binds a JS number as numeric and a blank as `''`, and `''::bigint` / `''::date` fail when the statement is planned
 - A text column that can look numeric (tracking numbers, ZIPs) is selected with a `'#' ||` prefix and shown through `lib/dbText.ts`: the datasource turns digit-only strings into floats
 - An optimistic-save version token is never numeric-looking: build it as `'v' || extract(epoch from updated_at)::text`, and compare against that same expression. A bare epoch comes back as a float that drops trailing zeros (`…864880` → `…86488`), so the save never matches again (Campaign Setup's details refused every save on E2, 2026-12-06)
-- Wherever an order's money moves (payments, fees, credits, refunds, write-offs) and on every order-SHIPMENT path (drafts, manual shipments, finalize, cancel, adopt), the write takes `pg_advisory_xact_lock(42001, <order id>)` first, in the action or in the function it calls
+- Wherever an order's money moves (payments, fees, credits, refunds, write-offs) and on every order-SHIPMENT path (drafts, manual shipments, finalize, cancel, adopt), the write takes `pg_advisory_xact_lock(42001, <order id>)` first, in the action or in the function it calls. A box may carry several orders (`1790109100`): a writer of an existing box takes `lock_shipment_orders(<shipment id>)` (42001 for every order it carries, ascending), and a reader of an order's boxes goes through `shipment_orders`, never `shipments.order_id` (the box's lead)
 - Direct-ship TRANSFERS are the exception and never take 42001: they lock the ship-from address (42004, when creating), then the direct line (`direct_line_`, 42005), then the tracking number (`track_`, 42006, where tracking is written), and only then rows (the transfer, then its order `FOR UPDATE`). A row lock on the order is not the 42001 advisory lock and does not serialize with 42001 writers. Every form, key and order: `migrations/AGENTS.md`
 - HTTP actions run on org-level datasources that live in the UI Bakery workspace, not in git: `shippo/` on `Shippo API`, `assistant/` on `Anthropic API`, each contract in that folder's `DATASOURCE.md`. A build that uses a datasource the workspace lacks breaks UI Bakery's sync: create the datasource before pulling
 - The actions the server runs are listed in `server/pass.ts` `SERVER_ACTIONS`; changing one changes the scheduled import too (rebuild and redeploy `server/`)

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { isExpedited, rateMeetsSpeed, shipSpeedLabel, shipSpeedOf } from '../src/lib/shipSpeed';
+import { fastestShipSpeed, isExpedited, rateMeetsSpeed, shipSpeedLabel, shipSpeedOf } from '../src/lib/shipSpeed';
 
 describe('expedited shipping (1790107100)', () => {
   test('reads the stored speed; anything unknown or missing is standard', () => {
@@ -40,5 +40,12 @@ describe('expedited shipping (1790107100)', () => {
   test('a standard order takes any label', () => {
     expect(rateMeetsSpeed('ups_ground', 'standard')).toBe(true);
     expect(rateMeetsSpeed('usps_priority', null)).toBe(true);
+  });
+
+  test('a box carrying several orders ships at the fastest any of them paid for (1790109100)', () => {
+    expect(fastestShipSpeed(['standard', 'ups_second_day_air', null])).toBe('ups_second_day_air');
+    expect(fastestShipSpeed(['ups_second_day_air', 'ups_next_day_air', 'standard'])).toBe('ups_next_day_air');
+    expect(fastestShipSpeed(['standard', undefined, 'bogus'])).toBe('standard');
+    expect(fastestShipSpeed([])).toBe('standard');
   });
 });

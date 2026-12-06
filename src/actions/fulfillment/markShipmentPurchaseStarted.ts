@@ -10,7 +10,9 @@ import { action } from '@uibakery/data';
  * row-locked order: shippable status, not held, money still collected,
  * and the draft's stored ship-to snapshot still equal to the order's
  * CURRENT address (a correction since draft time must invalidate the
- * quote, not ship to the old address). Stamps purchase_attempted_at (the
+ * quote, not ship to the old address). A box that carries other orders
+ * (1790109100) re-proves each of them too: live, not held, paid, and still
+ * the lead's member, name and address; every order's 42001 key is held. Stamps purchase_attempted_at (the
  * durable "a POST was dispatched" marker) and re-nulls any stale
  * proof-of-absence — a new POST invalidates an old verified-no-label
  * walk. A definitive Shippo refusal clears the lease
@@ -22,8 +24,9 @@ function markShipmentPurchaseStarted() {
     datasourceName: 'SND GB DB',
     query: `
       WITH lck AS (
+        -- 42001 for every order the box carries (1790109100)
         SELECT s.id AS sid, s.order_id AS oid,
-               pg_advisory_xact_lock(42001, s.order_id::int) AS locked
+               lock_shipment_orders(s.id) AS locked
         FROM shipments s
         WHERE s.id = {{params.shipment_id}}::bigint
       ),
@@ -71,6 +74,23 @@ function markShipmentPurchaseStarted() {
                        = s.return_address))
         FOR UPDATE OF o, ra
       ),
+      -- every OTHER order the box carries (1790109100) must still pass the
+      -- same gates: live, not held, paid, and still the lead's member, name
+      -- and address (the lead's own address is checked against the draft's
+      -- snapshot above)
+      box AS (
+        SELECT o2.id,
+               COALESCE(o2.status NOT IN ('cancelled', 'refunded')
+                        AND NOT o2.hold_shipping
+                        AND r2.recon_status IN ('matched', 'over')
+                        AND order_box_key(o2) = (SELECT order_box_key(lo) FROM orders lo WHERE lo.id = lck.oid),
+                        false) AS ok
+        FROM lck
+        JOIN shipment_orders so ON so.shipment_id = lck.sid AND so.order_id <> lck.oid
+        JOIN orders o2 ON o2.id = so.order_id
+        LEFT JOIN v_order_reconciliation r2 ON r2.order_id = o2.id
+        FOR UPDATE OF o2
+      ),
       up AS (
         UPDATE shipments s
         SET purchase_started_at = now(), purchase_attempted_at = now(),
@@ -78,6 +98,7 @@ function markShipmentPurchaseStarted() {
         WHERE s.id = (SELECT sid FROM lck)
           AND s.finalized_at IS NULL
           AND EXISTS (SELECT 1 FROM eligible)
+          AND NOT EXISTS (SELECT 1 FROM box WHERE NOT box.ok)
           -- exclusive CAS with an OWN-TOKEN refresh: the current holder
           -- (presenting its exact claimed_at) may re-stamp the lease as a
           -- pre-POST HEARTBEAT — a tab that slept past the window learns

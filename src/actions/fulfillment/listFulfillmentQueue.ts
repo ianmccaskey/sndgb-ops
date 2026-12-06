@@ -37,6 +37,12 @@ import { action } from '@uibakery/data';
  * ship_speed (1790107100): an order the member paid to send by UPS 2nd Day
  * Air or Next Day Air, read live from storefront.orders; such orders sort
  * first and Fulfillment flags them (src/lib/shipSpeed.ts).
+ *
+ * A box may carry several orders (1790109100): an order's shipment state
+ * reads every box it is IN (shipment_orders), its label cost only the boxes
+ * it leads (one label, counted once). box_key (md5 of order_box_key, NULL
+ * for an order that never shares a box) is equal for paid storefront orders
+ * of one member to one name and address — the Ready tab groups by it.
  */
 function listFulfillmentQueue() {
   return action('listFulfillmentQueue', 'SQL', {
@@ -175,7 +181,9 @@ function listFulfillmentQueue() {
              -- storefront order the registry matches by number and campaign;
              -- 'standard' for base44, pasted and manual orders
              COALESCE(sp.ship_speed, 'standard') AS ship_speed,
-             COALESCE(sp.expedite_fee_usd, 0) AS expedite_fee_usd
+             COALESCE(sp.expedite_fee_usd, 0) AS expedite_fee_usd,
+             -- equal for orders that may share one box (1790109100)
+             md5(order_box_key(o)) AS box_key
       FROM orders o
       JOIN customers c ON c.id = o.customer_id
       LEFT JOIN v_order_reconciliation r ON r.order_id = o.id
@@ -202,7 +210,8 @@ function listFulfillmentQueue() {
                bool_or(sh.finalized_at IS NOT NULL AND sh.b44_pushed_at IS NULL
                        AND sh.status IN ('shipped','delivered','reshipped')
                        AND o.external_id IS NOT NULL) AS push_outstanding,
-               COALESCE(sum(sh.label_cost_usd), 0) AS label_cost_total,
+               -- one label per box: counted on the order the box was made from
+               COALESCE(sum(sh.label_cost_usd) FILTER (WHERE sh.order_id = o.id), 0) AS label_cost_total,
                count(*) FILTER (WHERE sh.finalized_at IS NOT NULL) AS finalized_count,
                count(*) FILTER (WHERE sh.finalized_at IS NOT NULL AND sh.tracking_status = 'DELIVERED') AS delivered_count,
                count(*) FILTER (WHERE sh.finalized_at IS NOT NULL AND sh.tracking_status = 'RETURNED') AS returned_count,
@@ -233,7 +242,9 @@ function listFulfillmentQueue() {
         FROM shipments sh
         -- a cancelled box (recorded shipped by mistake, 1790103200) is not
         -- a shipment: no state, no push, no tracking, no label on the row
-        WHERE sh.order_id = o.id AND COALESCE(sh.refund_status, '') <> 'SUCCESS'
+        -- every box this order is in, shared ones too (1790109100)
+        WHERE sh.id IN (SELECT so.shipment_id FROM shipment_orders so WHERE so.order_id = o.id)
+          AND COALESCE(sh.refund_status, '') <> 'SUCCESS'
           AND sh.cancelled_at IS NULL
       ) s ON true
       WHERE o.group_buy_id = {{params.group_buy_id}}::bigint

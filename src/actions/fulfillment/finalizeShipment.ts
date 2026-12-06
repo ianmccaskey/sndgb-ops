@@ -22,7 +22,8 @@ function finalizeShipment() {
     datasourceName: 'SND GB DB',
     query: `
       WITH lck AS (
-        SELECT s.id AS sid, pg_advisory_xact_lock(42001, s.order_id::int) AS locked
+        -- 42001 for every order the box carries (1790109100)
+        SELECT s.id AS sid, lock_shipment_orders(s.id) AS locked
         FROM shipments s
         WHERE s.id = {{params.shipment_id}}::bigint
       ),

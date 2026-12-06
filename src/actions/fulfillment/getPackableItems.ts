@@ -8,12 +8,15 @@ import { action } from '@uibakery/data';
  *   effective  = COALESCE(qty_override, qty), 0 when removed
  *   attributed = SUM over non-voided shipments, drafts included
  *   shipped    = same over finalized rows only
+ * order_ids (1790109100, optional CSV): the lines of several orders, for a
+ * box that carries them all; unset = order_id alone. Each line says its
+ * order.
  */
 function getPackableItems() {
   return action('getPackableItems', 'SQL', {
     datasourceName: 'SND GB DB',
     query: `
-      SELECT oi.id AS order_item_id,
+      SELECT oi.id AS order_item_id, oi.order_id, o.order_number,
              p.id AS product_id, p.sku_code, p.name AS product_name,
              cpl.external_id AS product_external_id, p.unit_weight_oz, p.digital,
              oi.unit_price_usd,
@@ -24,6 +27,7 @@ function getPackableItems() {
                       - COALESCE(att.attributed, 0), 0) AS remaining_qty,
              oi.direct_ship, oi.direct_fulfilled_at, oi.removed_at
       FROM order_items oi
+      JOIN orders o ON o.id = oi.order_id
       JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id
       JOIN products p ON p.id = gbp.product_id
       -- the ordering-app product id IN THIS ORDER'S CAMPAIGN (1790101900):
@@ -38,9 +42,10 @@ function getPackableItems() {
         WHERE si.order_item_id = oi.id
           AND COALESCE(sh.refund_status, '') <> 'SUCCESS'
       ) att ON true
-      WHERE oi.order_id = {{params.order_id}}::bigint
+      WHERE oi.order_id = ANY (COALESCE(string_to_array(NULLIF({{params.order_ids}}::text, ''), ',')::bigint[],
+                                        ARRAY[{{params.order_id}}::bigint]))
         AND oi.removed_at IS NULL
-      ORDER BY p.sku_code
+      ORDER BY o.order_number, p.sku_code
     `,
   });
 }
