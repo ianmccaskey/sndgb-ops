@@ -117,7 +117,7 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
     signedByOurOtherWallet: n.ourOtherSigner != null,
     fromOurOtherWallet: n.ourOtherSender != null,
     wallet: { address: wallet.address, source: wallet.source, label, oursDigest: wallet.oursDigest },
-    payers: payersOf(transfers, network, wallet.address, signers, countedTokens(n.gains)),
+    payers: payersOf(transfers, network, wallet.address, signers, countedTokens(n.gains, native)),
     needsPerson,
   };
 }
@@ -125,13 +125,15 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
 /**
  * The tokens behind the amount the lookup reports, the only ones whose
  * senders count as having paid: the stablecoins it counted, else (a
- * native-only payment, recorded for a person to price) the gains it found.
- * A little ETH or SOL from one wallet beside another's USDC never makes the
- * first wallet a payer of the verified dollars.
+ * native-only payment, recorded for a person to price) the network's native
+ * coin alone. A little ETH or SOL from one wallet beside another's USDC never
+ * makes the first wallet a payer of the verified dollars, and no other token
+ * the wallet gained funds anything the lookup reports.
  */
-export function countedTokens(gains: TxGain[]): string[] {
+export function countedTokens(gains: TxGain[], native: 'ETH' | 'SOL'): string[] {
   const stable = gains.filter(g => STABLES.has(g.token)).map(g => g.token);
-  return stable.length ? stable : gains.map(g => g.token);
+  if (stable.length) return stable;
+  return gains.some(g => g.token === native) ? [native] : [];
 }
 
 export type Payers = {

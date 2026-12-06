@@ -42,9 +42,16 @@ describe('payersOf: who sent the money the receiving wallet kept, apart from who
     expect(payersOf([t(SOL_MEMBER, SOL_OURS)], 'sol', SOL_OURS, [SOL_MEMBER.toLowerCase()], ['USDC'])).toEqual({ senders: [SOL_MEMBER], sendersComplete: true, keptAttributable: true, signers: [SOL_MEMBER.toLowerCase()] });
   });
   test('only the tokens behind the reported amount make a payer: a little ETH beside USDC does not (mixed assets)', () => {
-    expect(countedTokens([{ token: 'USDC', amount: 100 }, { token: 'ETH', amount: 0.01 }])).toEqual(['USDC']);
-    // a native-only payment is still described by its native gain
-    expect(countedTokens([{ token: 'SOL', amount: 1.2 }])).toEqual(['SOL']);
+    expect(countedTokens([{ token: 'USDC', amount: 100 }, { token: 'ETH', amount: 0.01 }], 'ETH')).toEqual(['USDC']);
+    // a native-only payment is described by its native coin alone, never another token gained beside it
+    expect(countedTokens([{ token: 'SOL', amount: 1.2 }, { token: 'BONK', amount: 5000 }], 'SOL')).toEqual(['SOL']);
+    expect(countedTokens([{ token: 'BONK', amount: 5000 }], 'SOL')).toEqual([]);
+    // a stranger sends the SOL, the member an unrelated token: the member is no payer
+    const sol = { address: SOL_OURS, source: 'settings', ours: [SOL_OURS], ours_digest: 'd' };
+    const ev = { address: OURS, source: 'order', ours: [OURS], ours_digest: 'd' };
+    const solWallets = parseReceivingWallets({ eth: ev, base: ev, sol });
+    const n = fromTransfers([t('Strn1111111111111111111111111111111111111', SOL_OURS, 1.2, 'SOL'), t(SOL_MEMBER, SOL_OURS, 5000, 'BONK')], 'sol', walletToCheck('sol', solWallets), ['Strn1111111111111111111111111111111111111']);
+    expect(n.payers.senders).toEqual(['Strn1111111111111111111111111111111111111']);
     const w = { address: OURS, source: 'order', ours: [OURS], ours_digest: 'd' };
     const wallets = parseReceivingWallets({ eth: w, base: w, sol: { address: SOL_OURS, source: 'settings', ours: [SOL_OURS], ours_digest: 'd' } });
     // the member sends 0.01 ETH, a stranger the 100 USDC the lookup counts
