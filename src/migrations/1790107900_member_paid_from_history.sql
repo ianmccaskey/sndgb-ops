@@ -97,11 +97,11 @@ CROSS JOIN LATERAL (
 CROSS JOIN LATERAL (
   SELECT CASE WHEN jsonb_typeof(p.onchain->'gains') IS DISTINCT FROM 'array' THEN '{}'::text[]
               ELSE COALESCE(
-                NULLIF(ARRAY(SELECT g->>'token' FROM jsonb_array_elements(p.onchain->'gains') g
+                NULLIF(ARRAY(SELECT g->>'token' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.onchain->'gains') = 'array' THEN p.onchain->'gains' ELSE '[]'::jsonb END) g
                              WHERE g->>'token' IN ('USDC', 'USDT', 'PYUSD')
                                AND storefront.json_amount_positive(g->>'amount')), '{}'),
                 -- no stablecoin kept: the network's own coin alone, never another token that happened to arrive
-                ARRAY(SELECT g->>'token' FROM jsonb_array_elements(p.onchain->'gains') g
+                ARRAY(SELECT g->>'token' FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.onchain->'gains') = 'array' THEN p.onchain->'gains' ELSE '[]'::jsonb END) g
                       WHERE g->>'token' = CASE WHEN n.network = 'sol' THEN 'SOL' ELSE 'ETH' END
                         AND storefront.json_amount_positive(g->>'amount')))
          END AS tokens
@@ -126,12 +126,17 @@ CROSS JOIN LATERAL (
       AND btrim(COALESCE(t->>'from', '')) <> ''
       AND t->>'token' = ANY (k.tokens)
   ) x
+  -- every list is read through a CASE that yields [] unless it is an array (an AND's sides run in no promised
+  -- order, so a type check beside jsonb_array_elements would not stop it failing on an object or a string);
+  -- the separate type check keeps a missing or malformed outgoing list from passing as "nothing left"
   WHERE (jsonb_typeof(p.onchain->'outgoing') = 'array'
-         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p.onchain->'outgoing') o
+         AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(
+                           CASE WHEN jsonb_typeof(p.onchain->'outgoing') = 'array' THEN p.onchain->'outgoing' ELSE '[]'::jsonb END) o
                          WHERE NOT storefront.json_amount_zero(o->>'amount')))
      OR (SELECT count(DISTINCT CASE WHEN btrim(COALESCE(t2->>'from', '')) = '' THEN '(no sender named)'
                                     ELSE storefront.customer_wallet_key(n.chain, t2->>'from') END)
-         FROM jsonb_array_elements(p.onchain->'transfers') t2
+         FROM jsonb_array_elements(
+           CASE WHEN jsonb_typeof(p.onchain->'transfers') = 'array' THEN p.onchain->'transfers' ELSE '[]'::jsonb END) t2
          WHERE NOT storefront.json_amount_zero(t2->>'amount')) = 1
 ) s
 WHERE p.status IN ('verified', 'mismatch')
