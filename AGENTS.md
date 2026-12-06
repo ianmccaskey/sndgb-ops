@@ -78,7 +78,7 @@ Default section order:
 
 When the user requests a durable behavior change, record it here or in the relevant child AGENTS.md
 
-- Finished, verified work goes all the way out unasked: commit, Codex adversarial review until it approves HEAD, push. Stop and ask only for a genuinely open decision (a design choice not yet made, a Codex finding that changes product behaviour, someone else's files in the tree)
+- Finished, verified work goes all the way out unasked: commit, Codex adversarial review until it is clean at HEAD under the review bar (Verifying changes), push. Stop and ask only for a genuinely open decision (a design choice not yet made, a Codex finding that changes product behaviour, someone else's files in the tree)
 - Call this repo and its siblings (P2 Collective Orders, P2 Seller Portal) "UI Bakery apps", never "vibe apps"; the word stays only where UI Bakery's own file keys use it (`datasources.yml`)
 
 ## Child DOX Index
@@ -1267,7 +1267,20 @@ and lint (`src/AGENTS.md`), rolled-back SQL probes on `snd-gb-ops` main
 (`tests/AGENTS.md`), `bun server/build.ts` (`server/AGENTS.md`). Data loading
 rules (`useLoadAction`'s second argument) are in `src/AGENTS.md`.
 
-Every push needs a clean Codex adversarial review at HEAD; the approved sha goes
+Every push needs a Codex adversarial review at HEAD that is clean under the
+review bar (Ian 2026-12-06): Codex approved, or every finding still open is
+follow-up material. A finding holds the push only if, in normal use or after
+one ordinary failure (a retry, a double-click, a lost response), it would
+charge, credit or pay a wrong amount or move money twice, show a member's data
+to someone else or cross a boundary a settled decision above closes, break a
+live rule, lose data that can't be rebuilt, or break the migration, build or
+deploy. Emails and alerts, retry windows, crash windows between two commits or
+two databases, races between tabs on organizer screens and odd data in
+evidence-only features are follow-ups: fix them if trivial, else list them
+under "Follow-ups:" in the commit message. Codex's severity label does not
+decide it. From round 3 the focus text states the bar; all open findings
+follow-ups after round 3 = clean; a holding finding still turning up after
+round 5 = stop and ask Ian. The clean sha goes
 in the marker `.codex-review/SND GB` in this repo's parent folder, outside
 `.git`. Several sessions work this checkout at once: stage by explicit path
 (never `git add -A` or a directory), never amend, and check `git status` for
