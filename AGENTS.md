@@ -841,6 +841,40 @@ where the code fails to honour one; do not propose replacing the decision.
   every order of a shared box; do not propose merging the orders
   themselves (each stays its own order, paid and reconciled apart).
 
+- **A member adds to a paid order as a separate payment, and the whole
+  order pays shipping once** (`1790109200`, Ian 2026-12-06: "The customer
+  needs to be able to add to their order after they have placed an initial
+  order. Even though each is a separate payment it needs to appear like
+  they are adding to their cumulative order for the buy. This only applies
+  if they are placing it to the same address"; asked how an addition's
+  shipping is charged, he chose "Once for the whole order"). Kits to an
+  address with a changeable order still MERGE into it (p2collective.app);
+  once that order is paid or has money on its way and no part of it is in
+  an Ops box (draft or sent), new kits are an ADDITION: its own
+  `storefront.orders` row, number, payment and Ops reconciliation, with
+  `adds_to_order_id` naming the order's FIRST part (flat; set at insert,
+  never changed; same campaign, member and recipient name + address,
+  `storefront.order_ship_to_key`, the comparison of Ops' shared boxes;
+  trigger `orders_addition_guard` for every writer, which also keeps an
+  unpaid linked order's name and address). The storefront prices every part
+  under its campaign lock: a part's step is what the order's step comes to
+  with its kits less what its other parts not yet in a box carry (never
+  below zero); one part carries the $10 outside-the-lower-48 surcharge
+  (`orders_remote_shipping_check` accepts $0 on a part while another live
+  part carries it); a faster UPS label is paid by the part that chose it
+  and the others ride in its box. Cancelling a part moves what the rest owe
+  onto the earliest part that can still change, as the organizer fee moves.
+  `orders_group_writer` refuses an addition, or a write of a part's
+  shipping, speed or cancel, from a transaction without
+  `storefront.order_group = 'additions-1'`, so an older build can't price a
+  part as if it were alone. Ops imports each part's shipping as stated and
+  reads no link: Fulfillment already offers the parts (one name and
+  address) in one box. The member sees one order with several payments
+  (order page, Orders list, Home). Flag a part priced without its others, a
+  second writer of the link, a part that can change its ship-to, or an Ops
+  reader that recomputes a part's shipping; do not propose merging paid
+  orders or charging each payment its own shipping.
+
 - **Group stock is funded equally by the partners, not by the profit
 
   split.** Stock-plan commits and group-stock adjustments sit inside
