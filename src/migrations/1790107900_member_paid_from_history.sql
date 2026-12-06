@@ -57,6 +57,12 @@ RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
   SELECT CASE WHEN p_amount ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' THEN p_amount::numeric > 0 ELSE false END
 $$;
 
+/** Whether a JSON amount is a well-formed zero; a missing or malformed amount is NOT (its value is unknown). */
+CREATE OR REPLACE FUNCTION storefront.json_amount_zero(p_amount text)
+RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT CASE WHEN p_amount ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' THEN p_amount::numeric = 0 ELSE false END
+$$;
+
 -- One row per (claim that stands, sending address that is not ours).
 CREATE OR REPLACE VIEW storefront.v_payment_senders AS
 SELECT
@@ -116,11 +122,13 @@ CROSS JOIN LATERAL (
                          WHERE o->>'token' = x.token
                            -- a missing or malformed amount out counts as money that left
                            AND (o->>'amount' IS NULL OR o->>'amount' !~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' OR storefront.json_amount_positive(o->>'amount'))))
-     OR (SELECT count(DISTINCT storefront.customer_wallet_key(n.chain, t2->>'from'))
+     -- one address alone: every transfer of the token that is not a clear zero, a missing or malformed
+     -- amount or a missing sender included, must come from it; anything else leaves whose money it was open
+     OR (SELECT count(DISTINCT CASE WHEN btrim(COALESCE(t2->>'from', '')) = '' THEN '(no sender named)'
+                                    ELSE storefront.customer_wallet_key(n.chain, t2->>'from') END)
          FROM jsonb_array_elements(p.onchain->'transfers') t2
          WHERE t2->>'token' = x.token
-           AND storefront.json_amount_positive(t2->>'amount')
-           AND btrim(COALESCE(t2->>'from', '')) <> '') = 1
+           AND NOT storefront.json_amount_zero(t2->>'amount')) = 1
 ) s
 WHERE p.status IN ('verified', 'mismatch')
   AND p.conversion_of IS NULL
@@ -396,6 +404,7 @@ REVOKE EXECUTE ON FUNCTION storefront.wallet_address_owner(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.order_payment_senders(bigint) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.wallet_lookup_chain(text) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION storefront.json_amount_positive(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION storefront.json_amount_zero(text) FROM PUBLIC;
 DO $$
 DECLARE r text;
 BEGIN
