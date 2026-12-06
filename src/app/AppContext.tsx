@@ -19,6 +19,8 @@ export type GroupBuyRow = {
   /** what UPS 2nd Day Air / Next Day Air cost a member on top of shipping (1790107100); null = not offered */
   ups_second_day_air_usd: string | null;
   ups_next_day_air_usd: string | null;
+  /** direct ship is one choice for the whole order, open to orders of more than this many physical kits (1790107700); null = chosen per line */
+  direct_ship_over_kits: number | string | null;
   cash_processor_fee_pct: string;
   reconcile_tolerance_usd: string;
   notes: string | null;

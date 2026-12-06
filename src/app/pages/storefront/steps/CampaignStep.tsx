@@ -28,6 +28,10 @@ const upgradeOf = (v: string | null | undefined) => (v == null || v === '' ? '' 
 /** blank (not offered) or a price above $0 up to $1,000 in whole cents, as the database's CHECK takes it */
 const upgradeOk = (v: string) => v.trim() === ''
   || (Number.isFinite(Number(v)) && Number(v) > 0 && Number(v) <= 1000 && Math.abs(Number(v) * 100 - Math.round(Number(v) * 100)) < 1e-6);
+/** the whole-order direct-ship size as stored (1790107700): '' when members choose direct ship per line */
+const directOverOf = (v: number | string | null | undefined) => (v == null || v === '' ? '' : String(Number(v)));
+/** blank (per line) or a whole number of kits from 0 to 999, as the database's CHECK takes it */
+const directOverOk = (v: string) => v.trim() === '' || /^\d{1,3}$/.test(v.trim());
 
 export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onDirty }: {
   /** true while the page is on ?new=1: the form creates a campaign instead of editing the selected one */
@@ -101,6 +105,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
   // what each faster UPS label costs a member on top of shipping (1790107100); '' = not offered
   const [gbSecondDay, setGbSecondDay] = useState('');
   const [gbNextDay, setGbNextDay] = useState('');
+  // direct ship as one choice per order, for orders of more than this many physical kits (1790107700); '' = per line
+  const [gbDirectOver, setGbDirectOver] = useState('');
   // the stored steps changed (another tab or operator) while steps typed here were unsaved: both kept apart, nothing saved
   const [tierConflict, setTierConflict] = useState(false);
   const [gbMsg, setGbMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -124,12 +130,13 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       cash: numOf(groupBuy.cash_processor_fee_pct), tolerance: numOf(groupBuy.reconcile_tolerance_usd),
       tiers: JSON.stringify(parseTiers(groupBuy.shipping_tiers_json)),
       secondDay: upgradeOf(groupBuy.ups_second_day_air_usd), nextDay: upgradeOf(groupBuy.ups_next_day_air_usd),
+      directOver: directOverOf(groupBuy.direct_ship_over_kits),
     };
     const setters: Record<string, (v: string) => void> = {
       name: setGbName, status: setGbStatus, start: setGbStart, end: setGbEnd,
       admin: setGbAdminFee, ship: setGbShipFee, cash: setGbCashPct, tolerance: setGbTolerance,
       tiers: v => setGbTiers(toDrafts(parseTiers(v))),
-      secondDay: setGbSecondDay, nextDay: setGbNextDay,
+      secondDay: setGbSecondDay, nextDay: setGbNextDay, directOver: setGbDirectOver,
     };
     const prev = seeded.current && seeded.current.id === Number(groupBuy.id) ? seeded.current.v : null;
     if (!prev) setTierConflict(false);
@@ -144,7 +151,7 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       setters[k](stored[k]);
     }
     seeded.current = { id: Number(groupBuy.id), v: stored };
-  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json, groupBuy?.ups_second_day_air_usd, groupBuy?.ups_next_day_air_usd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json, groupBuy?.ups_second_day_air_usd, groupBuy?.ups_next_day_air_usd, groupBuy?.direct_ship_over_kits]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setGbMsg(null); }, [groupBuy?.id]);
 
   const dirty = !!groupBuy && !creating && (
@@ -154,7 +161,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
     || gbCashPct !== numOf(groupBuy.cash_processor_fee_pct) || gbTolerance !== numOf(groupBuy.reconcile_tolerance_usd)
     || !sameSteps(gbTiers, parseTiers(groupBuy.shipping_tiers_json))
     || upgradeOf(gbSecondDay) !== upgradeOf(groupBuy.ups_second_day_air_usd)
-    || upgradeOf(gbNextDay) !== upgradeOf(groupBuy.ups_next_day_air_usd));
+    || upgradeOf(gbNextDay) !== upgradeOf(groupBuy.ups_next_day_air_usd)
+    || directOverOf(gbDirectOver) !== directOverOf(groupBuy.direct_ship_over_kits));
   useEffect(() => { onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveCampaign = async (confirmed = false) => {
@@ -176,6 +184,10 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       setGbMsg({ ok: false, text: 'A faster-shipping price is dollars and cents above $0 (at most $1,000). Leave it blank to not offer it.' });
       return;
     }
+    if (!directOverOk(gbDirectOver)) {
+      setGbMsg({ ok: false, text: 'The direct-ship order size is a whole number of kits from 0 to 999. Leave it blank to let members choose direct ship per line.' });
+      return;
+    }
     const leavingOpen = groupBuy.status === 'open' && gbStatus !== 'open';
     if (leavingOpen && !confirmed) { setConfirmStatus(true); return; }
     setConfirmStatus(false);
@@ -190,6 +202,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
         // faster UPS labels (1790107100): 'off' stops offering one; a base44 campaign sends '' (kept as stored)
         ups_second_day_air_usd: platformOf(groupBuy) === 'base44' ? '' : gbSecondDay.trim() === '' ? 'off' : String(Number(gbSecondDay)),
         ups_next_day_air_usd: platformOf(groupBuy) === 'base44' ? '' : gbNextDay.trim() === '' ? 'off' : String(Number(gbNextDay)),
+        // direct ship per order (1790107700): 'off' = per line again; a base44 campaign sends '' (kept as stored)
+        direct_ship_over_kits: platformOf(groupBuy) === 'base44' ? '' : gbDirectOver.trim() === '' ? 'off' : String(Number(gbDirectOver)),
         cash_processor_fee_pct: Number(gbCashPct), reconcile_tolerance_usd: Number(gbTolerance),
         notes: groupBuy.notes || '',
       }) as { id: number | string }[] | { id: number | string } | null;
@@ -292,6 +306,29 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
               <Field label="UPS 2nd Day Air +$"><Input inputMode="decimal" placeholder="not offered" value={gbSecondDay} onChange={e => setGbSecondDay(e.target.value)} className="h-9 w-full" /></Field>
               <Field label="UPS Next Day Air +$"><Input inputMode="decimal" placeholder="not offered" value={gbNextDay} onChange={e => setGbNextDay(e.target.value)} className="h-9 w-full" /></Field>
             </div>
+          </div>
+        )}
+        {platform !== 'base44' && (
+          <div className="space-y-2">
+            <div>
+              <h3 className="text-sm font-medium">Direct ship from the vendor</h3>
+              <p className="text-xs text-muted-foreground">
+                Blank: members choose direct ship line by line, on any line with a direct-ship freight above $0 (step 2).
+                A number: direct ship is one choice for the whole order, offered once the order has more than that many kits.
+                COA reports don't count and half kits count as half; every line the vendor can ship then goes direct, and its freight is counted per order, not per line.
+                A change reaches new orders and edits, never an order already placed.
+              </p>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <Field label="Whole order, over kits">
+                <Input inputMode="numeric" placeholder="per line" value={gbDirectOver} onChange={e => setGbDirectOver(e.target.value)} className="h-9 w-full" />
+              </Field>
+            </div>
+            {directOverOk(gbDirectOver) && gbDirectOver.trim() !== '' && (
+              <p className="text-xs text-muted-foreground">
+                An order with more than {Number(gbDirectOver)} kits, COA reports aside, may ship direct from the vendor; one with {Number(gbDirectOver)} or fewer ships from us.
+              </p>
+            )}
           </div>
         )}
         {confirmStatus ? (

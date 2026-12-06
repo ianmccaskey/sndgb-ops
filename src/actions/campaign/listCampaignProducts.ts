@@ -12,9 +12,12 @@ function listCampaignProducts() {
              vpp.owed_to_vendor_usd, vpp.expected_revenue_usd, vpp.ordered_from_vendor_at, vpp.status,
              vpp.vendor_in_house,
              gbp.qty_cap, gbp.cost_tier_qty, gbp.cost_tier_price,
-             gbp.direct_freight_usd, gbp.direct_box_kits, gbp.split_fee_usd
+             gbp.direct_freight_usd, gbp.direct_box_kits, gbp.split_fee_usd,
+             -- a COA report: never counts toward a whole-order direct-ship size (1790107700)
+             p.digital
       FROM v_product_profit vpp
       JOIN group_buy_products gbp ON gbp.id = vpp.group_buy_product_id
+      JOIN products p ON p.id = gbp.product_id
       WHERE vpp.group_buy_id = {{params.group_buy_id}}::bigint
       ORDER BY vpp.sku_code
     `,

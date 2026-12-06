@@ -336,6 +336,30 @@ where the code fails to honour one; do not propose replacing the decision.
   their next order that can still change. Each order imports with the fee it
   was charged and reconciles against its own total, so Ops computes no fee
   per order; Campaign Setup labels it "/ member" except on a base44 campaign.
+- **Direct ship may be ONE choice for the whole order, over a size**
+  (`1790107700`, Ian 2026-12-06: "For this upcoming buy we allow direct
+  ship if the total of physical products (not COA, they dont count)
+  exceeds 30", then "make the whole order minimum number a setting in
+  campaign setup"). `group_buys.direct_ship_over_kits` NULL keeps the
+  per-line choice (any line whose `direct_freight_usd` is above 0); a
+  number N, set in Campaign Setup → Campaign ("Whole order, over kits",
+  not shown for base44), makes it the order's choice: a live storefront
+  order that ships anything direct holds MORE than N physical kits (COA
+  reports never count, half kits half), and then every line the vendor
+  can ship (physical, freight above 0) is direct and no other line is.
+  Ian's defaults: back at the size or under, the order ships from us; an
+  order wholly direct still pays the campaign's shipping fee.
+  p2collective.app prices and offers it (`lib/pricing.ts`
+  `directShipRefusal`, under the campaign lock), Ops' Add order
+  (`MemberOrderDialog`) sends the same, and
+  `storefront.assert_direct_ship_order` binds it for every writer at
+  commit (deferred trigger on `storefront.order_items`, key 42080). A
+  size, a line's freight or a product's digital flag changed later
+  reaches orders written after it only. `v_direct_freight` counts such a
+  campaign's boxes per order, vendor, rate and box size (the group's
+  boxes on its first physical line); every other campaign per line, as
+  before. Flag a per-line direct choice on such a campaign, a count that
+  includes COA, or a freight reader that counts such a campaign per line.
 - **A storefront order's shipping steps up with the kits WE ship**
   (`1790106900`, Ian 2026-12-04: "0-30 kits is $10, 31-60 is $20 etc"; he
   chose the kits we ship). `group_buys.shipping_fee_usd` is every order's

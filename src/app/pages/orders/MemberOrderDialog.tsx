@@ -59,7 +59,7 @@ type Member = {
   address_line1: string | null; address_line2: string | null; city: string | null; state_code: string | null; postal_code: string | null;
   suspended: boolean; group_buys_open: boolean; is_tester: boolean; orders: MemberOrder[] | string | null;
 };
-type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null };
+type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null; digital: boolean | null };
 type CampaignRow = { published: boolean; tester_preview: boolean; insurance_rate_pct: string };
 type Line = { key: number; gbp: string; qty: string; direct: boolean };
 /** `email`: the normalized address the answer is for; any edit of the field drops the answer (and any still in flight) */
@@ -118,6 +118,8 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     if (groupBuy?.ups_next_day_air_usd != null) out.push({ value: 'ups_next_day_air', usd: Number(groupBuy.ups_next_day_air_usd) });
     return out;
   }, [groupBuy?.ups_second_day_air_usd, groupBuy?.ups_next_day_air_usd]);
+  // direct ship as one choice for the whole order, for orders of more than this many physical kits (1790107700); null = per line
+  const directOver = groupBuy?.direct_ship_over_kits == null || groupBuy.direct_ship_over_kits === '' ? null : Number(groupBuy.direct_ship_over_kits);
 
   const [email, setEmail] = useState('');
   const [lookup, setLookup] = useState<Lookup>({ state: 'idle' });
@@ -135,6 +137,8 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   const [insurance, setInsurance] = useState(false);
   const [note, setNote] = useState('');
   const [lines, setLines] = useState<Line[]>([{ key: 1, gbp: '', qty: '1', direct: false }]);
+  // the whole order ships direct from the vendor (a campaign with a whole-order size only)
+  const [wholeDirect, setWholeDirect] = useState(false);
   const [ackOpen, setAckOpen] = useState(false);
   const [storeOpen, setStoreOpen] = useState<OpenStorefrontOrder[] | null>(null);
   const [clientToken, setClientToken] = useState(mintClientToken);
@@ -159,6 +163,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     setName(''); setPhone(''); setLine1(''); setLine2(''); setCity(''); setState(''); setZip('');
     setOptionId(''); setSpeed('standard'); setInsurance(false); setNote('');
     setLines([{ key: 1, gbp: '', qty: '1', direct: false }]);
+    setWholeDirect(false);
     setAckOpen(false); setStoreOpen(null); setClientToken(mintClientToken());
     setSaving(false); setMsg(''); setPlaced(null); setImportedId(null); setPending(null); setAccountAppeared(false);
     if (groupBuyId != null) { reloadProducts(); reloadOptions(); reloadCampaign(); }
@@ -216,6 +221,17 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   };
 
   const productOf = (id: string) => products.find(p => String(p.group_buy_product_id) === id);
+  // a line the vendor can ship direct: its campaign line has a direct-ship freight, and it is not a COA report
+  const directOffered = (p: Product | undefined) => !!p && Number(p.direct_freight_usd || 0) > 0 && !p.digital;
+  // the kits that count toward the whole-order size: every physical line, half kits as half, COA reports never
+  const physicalKits = lines.reduce((s, l) => {
+    const p = productOf(l.gbp);
+    const q = Number(l.qty);
+    return p && !p.digital && Number.isFinite(q) && q > 0 ? s + q : s;
+  }, 0);
+  const wholeDirectOpen = directOver !== null && physicalKits > directOver && lines.some(l => directOffered(productOf(l.gbp)));
+  // below the size the order ships from us, whatever the box says (p2collective.app and the database refuse it too)
+  const shipsWholeDirect = wholeDirect && wholeDirectOpen;
   const itemsUsd = lines.reduce((s, l) => {
     const p = productOf(l.gbp);
     const q = Number(l.qty);
@@ -243,7 +259,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
       if (!p) return 'Every line needs a product (remove empty lines).';
       if (!/^\d+(\.5)?$/.test(l.qty.trim()) || !(Number(l.qty) > 0)) return `${p.sku_code}: the quantity is a number of kits (a half kit as .5).`;
       if (!Number.isInteger(Number(l.qty)) && !(Number(p.split_fee_usd || 0) > 0)) return `${p.sku_code} isn't sold in half kits: use a whole number.`;
-      const key = `${l.gbp}:${l.direct}`;
+      const key = directOver === null ? `${l.gbp}:${l.direct}` : l.gbp;
       if (seen.has(key)) return `${p.sku_code} is listed twice: one line per product (change the quantity instead).`;
       seen.add(key);
     }
@@ -271,7 +287,8 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     const chosen = speeds.find(s => s.value === speed);
     const request = {
       client_token: clientToken,
-      lines: lines.map(l => ({ group_buy_product_id: Number(l.gbp), qty: Number(l.qty), direct_ship: l.direct })),
+      // a whole-order campaign sends direct on exactly the lines the vendor ships, or on none
+      lines: lines.map(l => ({ group_buy_product_id: Number(l.gbp), qty: Number(l.qty), direct_ship: directOver === null ? l.direct : shipsWholeDirect && directOffered(productOf(l.gbp)) })),
       rail: option.rail,
       payment_option_id: Number(option.id),
       insurance: insurancePct > 0 && insurance,
@@ -547,7 +564,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
                           </SelectContent>
                         </Select>
                         <Input inputMode="decimal" aria-label="Quantity (kits)" value={l.qty} onChange={e => setLine(l.key, { qty: e.target.value })} className="w-20" />
-                        {canDirect && (
+                        {canDirect && directOver === null && (
                           <label className="flex items-center gap-1 text-xs text-muted-foreground">
                             <input type="checkbox" checked={l.direct} onChange={e => setLine(l.key, { direct: e.target.checked })} /> vendor ships direct
                           </label>
@@ -558,6 +575,19 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
                       </div>
                     );
                   })}
+                  {directOver !== null && products.some(directOffered) && (
+                    <div className="space-y-1">
+                      <label className={`flex items-center gap-2 text-sm ${wholeDirectOpen ? '' : 'text-muted-foreground'}`}>
+                        <input type="checkbox" checked={shipsWholeDirect} disabled={!wholeDirectOpen} onChange={e => setWholeDirect(e.target.checked)} />
+                        Vendor ships the whole order direct
+                      </label>
+                      <p className="text-xs text-muted-foreground">
+                        {wholeDirectOpen
+                          ? 'Every line the vendor can ship goes direct; COA reports and lines without direct ship stay with us.'
+                          : `On this buy direct ship is for orders of more than ${directOver} kits (COA reports don't count). This one has ${physicalKits}.`}
+                      </p>
+                    </div>
+                  )}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Button type="button" size="sm" variant="outline" className="h-8 text-xs gap-1" onClick={addLine} disabled={products.length === 0}>
                       <Plus className="h-3.5 w-3.5" /> Add line

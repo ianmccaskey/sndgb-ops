@@ -16,7 +16,7 @@
 | Route | Nav label | Files | Bound by (root `AGENTS.md` settled decisions) |
 | - | - | - | - |
 | `/` | Dashboard | `HomePage.tsx`, `DashboardCharts.tsx` | group stock funded equally (`lib/payout.ts`) |
-| `/orders` | Orders | `orders/OrdersPage`, `OrderDetailSheet`, `AddOrderDialog` (manual orders), `MemberOrderDialog` + `StorefrontPlacedNote` + `storefrontOrderTicket` (orders placed on p2collective.app for a customer) | assistant proposes / operator applies; manual orders (`README.md`); Ops places a storefront order for the customer, never writes it; per-order receiving wallet; members' COA details and saved pay-from wallets (their own loads, never in `getOrder`) |
+| `/orders` | Orders | `orders/OrdersPage`, `OrderDetailSheet`, `AddOrderDialog` (manual orders), `MemberOrderDialog` + `StorefrontPlacedNote` + `storefrontOrderTicket` (orders placed on p2collective.app for a customer) | assistant proposes / operator applies; manual orders (`README.md`); Ops places a storefront order for the customer, never writes it; per-order receiving wallet; members' COA details and saved pay-from wallets (their own loads, never in `getOrder`); whole-order direct ship (`MemberOrderDialog` sends direct on every line the vendor ships, or none) |
 | `/import` | Import | `orders/ImportPage` | storefront is another upstream; one hash per order; auto-import |
 | `/recon` | Reconciliation | `recon/ReconPage` | auto-reconcile; per-order receiving wallet |
 | `/fulfillment` | Fulfillment | `fulfillment/FulfillmentPage`, `ShippingModal` (the Ship dialog) | paid order ships with a pending hash; cancel shipment + upstream lease; label return address; shipments pass; expedited shipping is flagged |

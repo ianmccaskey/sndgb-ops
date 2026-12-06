@@ -27,6 +27,10 @@ function updateGroupBuy() {
           ELSE NULLIF(NULLIF({{params.ups_second_day_air_usd}}::text, 'off'), '')::numeric END,
         ups_next_day_air_usd = CASE WHEN COALESCE({{params.ups_next_day_air_usd}}::text, '') = '' THEN ups_next_day_air_usd
           ELSE NULLIF(NULLIF({{params.ups_next_day_air_usd}}::text, 'off'), '')::numeric END,
+        -- direct ship as one choice per order (1790107700): a blank keeps what is stored, 'off' makes
+        -- it a choice per line again, a whole number is the kits an order must be MORE than
+        direct_ship_over_kits = CASE WHEN COALESCE({{params.direct_ship_over_kits}}::text, '') = '' THEN direct_ship_over_kits
+          ELSE NULLIF(NULLIF({{params.direct_ship_over_kits}}::text, 'off'), '')::integer END,
         cash_processor_fee_pct = {{params.cash_processor_fee_pct}}::numeric,
         reconcile_tolerance_usd = {{params.reconcile_tolerance_usd}}::numeric,
         notes = NULLIF({{params.notes}}::text, '')
