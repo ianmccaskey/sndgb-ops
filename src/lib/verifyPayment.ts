@@ -123,10 +123,16 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
 }
 
 export type Payers = {
-  /** where the money the wallet kept came from: the senders of transfers into it of a kept token */
+  /** the senders of transfers into the wallet of a token it kept */
   senders: string[];
   /** false when some transfer into the wallet of a kept token names no sender: `senders` is then only part of the story */
   sendersComplete: boolean;
+  /**
+   * false when a token the wallet kept also LEFT it in the same transaction:
+   * which incoming money stayed can't be told, so no sender can be said to
+   * have paid what was kept
+   */
+  keptAttributable: boolean;
   /** every signer of the transaction (may include a relayer or a co-signer that sent nothing) */
   signers: string[];
 };
@@ -135,10 +141,11 @@ export type Payers = {
  * Who paid `wallet` in one transaction: the senders of transfers INTO it of
  * a token it kept (`keptTokens`, the gains), and apart from them the
  * signers; each list once per address (EVM without case, Solana exactly),
- * never `wallet` itself. A transfer of a token that passed straight through
- * (a swap's hop) names no sender. A paying transfer with no `from` makes
- * `sendersComplete` false: the named senders are then only some of the
- * money, and an empty list names nobody, which is never a non-match.
+ * never `wallet` itself. A token that passed straight through (a swap's
+ * hop) is not kept and names no sender. Two things make the senders less
+ * than the answer: a paying transfer with no `from` (`sendersComplete`
+ * false) and a kept token that also left the wallet (`keptAttributable`
+ * false). An empty list names nobody, which is never a non-match.
  */
 export function payersOf(transfers: NetTransfer[], network: WalletNetwork, wallet: string, signers: string[], keptTokens: string[]): Payers {
   const key = (a: string) => (network === 'sol' ? a.trim() : a.trim().toLowerCase());
@@ -156,10 +163,14 @@ export function payersOf(transfers: NetTransfer[], network: WalletNetwork, walle
     }
     return out;
   };
-  const paying = transfers.filter(t => kept.has(t.token) && key(t.to ?? '') === target);
+  // a transfer from the wallet to itself moves nothing: neither paying nor leaving
+  const self = (t: NetTransfer) => key(t.to ?? '') === target && key(t.from ?? '') === target;
+  const paying = transfers.filter(t => kept.has(t.token) && key(t.to ?? '') === target && !self(t));
+  const leaving = transfers.some(t => kept.has(t.token) && key(t.from ?? '') === target && !self(t));
   return {
     senders: list(paying.map(t => t.from)),
     sendersComplete: paying.every(t => !!t.from && !!t.from.trim()),
+    keptAttributable: !leaving,
     signers: list(signers),
   };
 }

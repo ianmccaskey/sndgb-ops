@@ -19,7 +19,7 @@ const t = (from: string | null, to: string, amount = 100, token = 'USDC'): NetTr
 describe('payersOf: who sent the money the receiving wallet kept, apart from who signed', () => {
   test('senders of kept tokens into the wallet, once each, EVM without case; signers listed apart', () => {
     const transfers = [t(MEMBER.toLowerCase(), OURS.toLowerCase()), t(MEMBER, OURS, 20)];
-    expect(payersOf(transfers, 'eth', OURS, [RELAYER, MEMBER], ['USDC'])).toEqual({ senders: [MEMBER.toLowerCase()], sendersComplete: true, signers: [RELAYER, MEMBER] });
+    expect(payersOf(transfers, 'eth', OURS, [RELAYER, MEMBER], ['USDC'])).toEqual({ senders: [MEMBER.toLowerCase()], sendersComplete: true, keptAttributable: true, signers: [RELAYER, MEMBER] });
   });
   test("a token that passed straight through (a swap's hop) names no sender", () => {
     // USDC in from a router and straight back out; only USDT stays
@@ -27,16 +27,25 @@ describe('payersOf: who sent the money the receiving wallet kept, apart from who
     expect(payersOf(swap, 'eth', OURS, [MEMBER], ['USDT']).senders).toEqual([MEMBER]);
   });
   test('never the receiving wallet itself; a paying transfer with no from leaves the senders incomplete', () => {
-    expect(payersOf([t(OURS, OURS), t(null, OURS)], 'base', OURS, [OURS], ['USDC'])).toEqual({ senders: [], sendersComplete: false, signers: [] });
+    expect(payersOf([t(OURS, OURS), t(null, OURS)], 'base', OURS, [OURS], ['USDC'])).toEqual({ senders: [], sendersComplete: false, keptAttributable: true, signers: [] });
+  });
+  test('a kept token that also LEFT the wallet makes the kept money unattributable (same token in and out)', () => {
+    // the member sends 100 USDC in, the wallet sends 100 on, a stranger sends 1: the wallet kept 1 USDC
+    const mixed = [t(MEMBER, OURS, 100), t(OURS, ROUTER, 100), t(RELAYER, OURS, 1)];
+    const r = payersOf(mixed, 'eth', OURS, [MEMBER], ['USDC']);
+    expect(r.keptAttributable).toBe(false);
+    expect(r.senders).toEqual([MEMBER, RELAYER]);
+    // a transfer from the wallet to itself moves nothing and leaves nothing
+    expect(payersOf([t(MEMBER, OURS, 5), t(OURS, OURS, 5)], 'eth', OURS, [], ['USDC']).keptAttributable).toBe(true);
   });
   test('Solana addresses compare exactly', () => {
-    expect(payersOf([t(SOL_MEMBER, SOL_OURS)], 'sol', SOL_OURS, [SOL_MEMBER.toLowerCase()], ['USDC'])).toEqual({ senders: [SOL_MEMBER], sendersComplete: true, signers: [SOL_MEMBER.toLowerCase()] });
+    expect(payersOf([t(SOL_MEMBER, SOL_OURS)], 'sol', SOL_OURS, [SOL_MEMBER.toLowerCase()], ['USDC'])).toEqual({ senders: [SOL_MEMBER], sendersComplete: true, keptAttributable: true, signers: [SOL_MEMBER.toLowerCase()] });
   });
   test('the lookup result carries them from the gains it computed', () => {
     const w = { address: OURS, source: 'order', ours: [OURS], ours_digest: 'd' };
     const wallets = parseReceivingWallets({ eth: w, base: w, sol: { address: SOL_OURS, source: 'settings', ours: [SOL_OURS], ours_digest: 'd' } });
     const r = fromTransfers([t(MEMBER, OURS, 120)], 'eth', walletToCheck('eth', wallets), [RELAYER]);
-    expect(r.payers).toEqual({ senders: [MEMBER], sendersComplete: true, signers: [RELAYER] });
+    expect(r.payers).toEqual({ senders: [MEMBER], sendersComplete: true, keptAttributable: true, signers: [RELAYER] });
   });
 });
 
@@ -63,7 +72,7 @@ describe('payerSentence: evidence for the operator, never a verdict', () => {
     { chain: 'evm', address: MEMBER, now_ours: false, also_saved_by: 0 },
     { chain: 'sol', address: SOL_MEMBER, now_ours: false, also_saved_by: 2 },
   ]);
-  const p = (senders: string[], signers: string[] = [], sendersComplete = true) => ({ senders, sendersComplete, signers });
+  const p = (senders: string[], signers: string[] = [], sendersComplete = true, keptAttributable = true) => ({ senders, sendersComplete, keptAttributable, signers });
 
   test('one EVM wallet answers for Ethereum and Base', () => {
     expect(familyOf('eth')).toBe('evm');
@@ -91,12 +100,18 @@ describe('payerSentence: evidence for the operator, never a verdict', () => {
     expect(s).toContain('0xcccc');
     expect(s).toContain("exchange's own wallet");
   });
-  test('some money with no named sender: never "sent from" or "not from" for all of it', () => {
-    expect(payerSentence('eth', p([MEMBER], [], false), member)).toStartWith("Some of the money came from the member's saved Ethereum / Base wallet");
-    expect(payerSentence('eth', p([MEMBER], [], false), member)).toContain('names no sender for the rest');
-    const s = payerSentence('eth', p([RELAYER], [], false), member) ?? '';
-    expect(s).toContain("for some of the money and no sender for the rest, so it can't say");
-    expect(s).not.toContain('Not from');
+  test('when the senders are not the whole answer, it says why and never "sent from" or "not from"', () => {
+    const noSender = payerSentence('eth', p([MEMBER], [], false), member) ?? '';
+    expect(noSender).toStartWith("The member's saved Ethereum / Base wallet (0xBbBb…0002) sent money into our wallet in this transaction, but some of the money names no sender");
+    expect(noSender).toEndWith("so the lookup can't say whose money stayed.");
+    const leftAgain = payerSentence('eth', p([MEMBER, RELAYER], [], true, false), member) ?? '';
+    expect(leftAgain).toContain('some of what came in left our wallet again in the same transaction');
+    expect(leftAgain).not.toContain('Part of the money');
+    const stranger = payerSentence('eth', p([RELAYER], [], false, false), member) ?? '';
+    expect(stranger).toStartWith('The senders the lookup names are 0xcccc');
+    expect(stranger).toContain('no sender and some of what came in left');
+    expect(stranger).not.toContain('Not from');
+    expect(payerSentence('eth', p([RELAYER], [MEMBER], true, false), member)).toStartWith("The member's saved Ethereum / Base wallet (0xBbBb…0002) signed this transaction, but some of what came in left");
   });
   test('a wallet other members saved too says so', () => {
     expect(payerSentence('sol', p([SOL_MEMBER]), member)).toContain('2 other members saved the same wallet.');
