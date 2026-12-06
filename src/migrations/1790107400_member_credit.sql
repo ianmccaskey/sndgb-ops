@@ -10,8 +10,8 @@
 -- and the member is emailed when credit is given.
 --
 -- storefront.member_credit_entries — the ledger, one row per movement:
---   given      the organizers gave credit (give_member_credit)
---   taken_back the organizers took unspent credit back (take_back_member_credit)
+--   given      the organizers gave credit (a request carried out: member_credit_carry_out)
+--   taken_back the organizers took unspent credit back (the same)
 --   spent      an order took credit (its credit_usd went up)
 --   returned   an order gave credit back (its credit_usd went down, or it
 --              was cancelled)
@@ -55,15 +55,11 @@
 -- credit stays due too, so an import that skipped the sync (the Ops server
 -- bundle until it is redeployed) is settled by the next one that runs it.
 --
--- A give or take-back carries a one-time request key that THIS DATABASE
--- issues (storefront.member_credit_ticket, valid 15 minutes, one member):
--- a request whose answer was lost and is sent again under its key returns
--- the first result instead of moving the credit twice, and a key past its 15
--- minutes is refused. So once a key is expired and unused, no request under
--- it can still land: member_credit_request answers landed / open / expired,
--- and the organizers' screen, which keeps an unanswered request across
--- closing the dialog, sends nothing else for that member until the same
--- request came back with a row or its key is expired (Codex review).
+-- A give or take-back is a REQUEST recorded in this database before it is
+-- carried out (member_credit_start / _carry_out / _cancel, one open request
+-- per member, 15 minutes to live): a lost answer, a closed dialog or a second
+-- tab all see the same open request, carrying it out twice replays the first
+-- result, and nothing about it lives only in a browser (Codex review).
 --
 -- Ops' copy of a group-buy order's credit only ever errs high on due: when
 -- an order's credit goes DOWN (an edit, a cancel), the order trigger lowers
@@ -74,7 +70,7 @@
 -- short until then).
 --
 -- Lock 42080 (two-int, hashtext(member uuid)): a member's credit. Taken by
--- the two functions and the order triggers, and by the storefront right
+-- the request functions and the order triggers, and by the storefront right
 -- before it reads a balance to price an order (after its own placement
 -- lock and the order row), never before an order lock.
 --
@@ -93,7 +89,7 @@ CREATE TABLE IF NOT EXISTS storefront.member_credit_entries (
   actor          TEXT NOT NULL CHECK (btrim(actor) <> ''),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   notified_at    TIMESTAMPTZ,
-  -- the organizers' one-time request key (give / take back): a retry returns the first result
+  -- the request this movement carried out (member_credit_requests.token): a retry replays it
   op_token       UUID,
   CONSTRAINT member_credit_entries_shape CHECK (
     (kind IN ('given', 'taken_back') AND gb_order_id IS NULL AND store_order_id IS NULL
@@ -109,7 +105,7 @@ CREATE INDEX IF NOT EXISTS member_credit_entries_store_order_idx ON storefront.m
 CREATE INDEX IF NOT EXISTS member_credit_entries_unsent_idx ON storefront.member_credit_entries (created_at) WHERE kind = 'given' AND notified_at IS NULL;
 
 COMMENT ON TABLE storefront.member_credit_entries IS
-  'Member account credit (Ops 1790107400): given / taken_back by the organizers (give_member_credit, take_back_member_credit), spent / returned by an order''s credit_usd (triggers). Balance = given + returned - taken_back - spent, never below 0. Rows never change; notified_at is stamped once on a given row.';
+  'Member account credit (Ops 1790107400): given / taken_back by the organizers (requests carried out by member_credit_carry_out), spent / returned by an order''s credit_usd (triggers). Balance = given + returned - taken_back - spent, never below 0. Rows never change; notified_at is stamped once on a given row.';
 
 CREATE OR REPLACE FUNCTION storefront.member_credit_entries_guard()
 RETURNS trigger LANGUAGE plpgsql AS $fn$
@@ -131,7 +127,7 @@ BEGIN
     RAISE EXCEPTION 'A new credit row is not emailed yet.' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF NEW.kind IN ('given', 'taken_back') AND v_writer <> 'organizers' THEN
-    RAISE EXCEPTION 'Credit is given or taken back only through storefront.give_member_credit / take_back_member_credit.' USING ERRCODE = 'insufficient_privilege';
+    RAISE EXCEPTION 'Credit is given or taken back only by carrying out a request (storefront.member_credit_carry_out).' USING ERRCODE = 'insufficient_privilege';
   END IF;
   IF NEW.kind IN ('spent', 'returned') AND v_writer <> 'order' THEN
     RAISE EXCEPTION 'Credit is spent or returned only by setting an order''s credit_usd.' USING ERRCODE = 'insufficient_privilege';
@@ -283,7 +279,29 @@ CREATE TRIGGER store_orders_credit_ledger
   AFTER INSERT OR UPDATE OF credit_usd, status ON storefront.store_orders
   FOR EACH ROW EXECUTE FUNCTION storefront.order_credit_ledger();
 
--- ── the organizers' two writes (P2 Collective Orders → Members) ─────────
+-- ── the organizers' requests (P2 Collective Orders → Members) ───────────
+--
+-- A give or take-back is a REQUEST recorded here first, then carried out:
+--   member_credit_start(member, kind, amount, reason, actor) records it and
+--     returns its key — or, when the member already has an open request
+--     (not carried out, not cancelled, under 15 minutes old), returns THAT one
+--     unchanged (started = false): one open request per member, decided under
+--     the member's credit lock, so two tabs or two organizers can never both
+--     start one;
+--   member_credit_carry_out(member, key, actor) applies exactly the recorded
+--     request (kind, amount, reason come from the row, never the caller) and
+--     closes it; the same key again returns the first result (replayed); a
+--     cancelled or expired request is refused;
+--   member_credit_cancel(member, key, actor) closes an open request unused;
+--     against carry_out it is decided under the same lock, so one of the two
+--     wins and the other says so;
+--   member_credit_open_request(member) is the open request every screen
+--     shows, on any device: nothing about a request lives only in a browser,
+--     so a lost answer, a closed dialog, a reload or a second tab all see the
+--     same request to send or cancel (Codex review).
+-- A request expires 15 minutes after it was started (the clock read after
+-- the lock, in carry_out and in every "is it open" test), so a forgotten one
+-- stops blocking and can never land late.
 
 -- p_amount is text (UI Bakery params arrive as text): dollars with at most
 -- two decimals, $0.01 to $5,000 at a time (a typo guard: give more in a
@@ -318,40 +336,7 @@ BEGIN
 END
 $fn$;
 
-CREATE TABLE IF NOT EXISTS storefront.member_credit_tickets (
-  token        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  auth_user_id UUID NOT NULL,
-  minted_by    TEXT NOT NULL CHECK (btrim(minted_by) <> ''),
-  minted_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
-);
-CREATE INDEX IF NOT EXISTS member_credit_tickets_minted_idx ON storefront.member_credit_tickets (minted_at);
-COMMENT ON TABLE storefront.member_credit_tickets IS
-  'One-time request keys for give / take back of member credit (Ops 1790107400), issued by member_credit_ticket for one member and valid 15 minutes: a lost answer is retried under the same key, and an expired unused key can never land.';
-
--- How long a request key may still land.
-CREATE OR REPLACE FUNCTION storefront.member_credit_ticket_ttl()
-RETURNS interval LANGUAGE sql IMMUTABLE AS $fn$ SELECT interval '15 minutes' $fn$;
-
--- A new request key for one member, issued before the screen sends a give or
--- take back. Owner-only (P2 Collective Orders).
-CREATE OR REPLACE FUNCTION storefront.member_credit_ticket(p_member_id text, p_actor text)
-RETURNS TABLE (op_token uuid, expires_at timestamptz)
-LANGUAGE plpgsql AS $fn$
-DECLARE
-  v_id    uuid := storefront.member_credit_member(p_member_id);
-  v_token uuid;
-  v_at    timestamptz;
-BEGIN
-  INSERT INTO storefront.member_credit_tickets (auth_user_id, minted_by)
-  VALUES (v_id, coalesce(nullif(btrim(p_actor), ''), 'admin'))
-  RETURNING token, minted_at INTO v_token, v_at;
-  RETURN QUERY SELECT v_token, v_at + storefront.member_credit_ticket_ttl();
-END
-$fn$;
-
--- The organizers' request key: required, a UUID. A key already used returns
--- that row when it was the same request (member, kind, amount), and is
--- refused when it was another; the caller holds the member's credit lock.
+-- A request key from the screen: a UUID, else "reload".
 CREATE OR REPLACE FUNCTION storefront.member_credit_op_token(p_op_token text)
 RETURNS uuid LANGUAGE plpgsql IMMUTABLE AS $fn$
 BEGIN
@@ -362,127 +347,227 @@ BEGIN
 END
 $fn$;
 
-CREATE OR REPLACE FUNCTION storefront.member_credit_move(p_kind text, p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
-RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric, replayed boolean)
+CREATE OR REPLACE FUNCTION storefront.member_credit_request_ttl()
+RETURNS interval LANGUAGE sql IMMUTABLE AS $fn$ SELECT interval '15 minutes' $fn$;
+
+CREATE TABLE IF NOT EXISTS storefront.member_credit_requests (
+  token        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  auth_user_id UUID NOT NULL,
+  kind         TEXT NOT NULL CHECK (kind IN ('given', 'taken_back')),
+  amount_usd   NUMERIC(12,2) NOT NULL CHECK (amount_usd > 0),
+  reason       TEXT NOT NULL CHECK (btrim(reason) <> '' AND char_length(reason) <= 500),
+  opened_by    TEXT NOT NULL CHECK (btrim(opened_by) <> ''),
+  opened_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+  closed_how   TEXT CHECK (closed_how IN ('done', 'cancelled')),
+  closed_at    TIMESTAMPTZ,
+  closed_by    TEXT,
+  entry_id     BIGINT UNIQUE REFERENCES storefront.member_credit_entries(id),
+  CONSTRAINT member_credit_requests_closed CHECK (
+    (closed_how IS NULL AND closed_at IS NULL AND closed_by IS NULL AND entry_id IS NULL)
+    OR (closed_how = 'done' AND closed_at IS NOT NULL AND closed_by IS NOT NULL AND entry_id IS NOT NULL)
+    OR (closed_how = 'cancelled' AND closed_at IS NOT NULL AND closed_by IS NOT NULL AND entry_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS member_credit_requests_member_idx ON storefront.member_credit_requests (auth_user_id, opened_at DESC);
+COMMENT ON TABLE storefront.member_credit_requests IS
+  'An organizer''s give / take back of member credit, recorded before it is carried out (Ops 1790107400): one open request per member, carried out once by its key (a retry replays), cancelled, or expired 15 minutes after it opened.';
+
+DO $do$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'member_credit_entries_request' AND conrelid = 'storefront.member_credit_entries'::regclass) THEN
+    ALTER TABLE storefront.member_credit_entries ADD CONSTRAINT member_credit_entries_request
+      FOREIGN KEY (op_token) REFERENCES storefront.member_credit_requests(token);
+  END IF;
+END
+$do$;
+
+-- Requests are written only by the functions below (the same writer mark as the ledger), never deleted, and
+-- change only once: an open request is closed, with nothing else changed.
+CREATE OR REPLACE FUNCTION storefront.member_credit_requests_guard()
+RETURNS trigger LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'Credit requests are never deleted.' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF coalesce(current_setting('storefront.credit_writer', true), '') <> 'organizers' THEN
+    RAISE EXCEPTION 'Credit requests are written only through storefront.member_credit_start / _carry_out / _cancel.' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  IF TG_OP = 'UPDATE' AND (OLD.closed_how IS NOT NULL
+      OR (to_jsonb(NEW) - 'closed_how' - 'closed_at' - 'closed_by' - 'entry_id') IS DISTINCT FROM (to_jsonb(OLD) - 'closed_how' - 'closed_at' - 'closed_by' - 'entry_id')) THEN
+    RAISE EXCEPTION 'A credit request only closes, once.' USING ERRCODE = 'insufficient_privilege';
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS member_credit_requests_guard ON storefront.member_credit_requests;
+CREATE TRIGGER member_credit_requests_guard
+  BEFORE INSERT OR UPDATE OR DELETE ON storefront.member_credit_requests
+  FOR EACH ROW EXECUTE FUNCTION storefront.member_credit_requests_guard();
+
+-- The member's open request, if any: what every organizer screen shows, on any device. No lock (display only;
+-- every write decides under the lock). Expired requests are not open.
+CREATE OR REPLACE FUNCTION storefront.member_credit_open_request(p_member_id text)
+RETURNS TABLE (op_token uuid, kind text, amount_usd numeric, reason text, opened_by text, opened_at timestamptz, expires_at timestamptz)
+LANGUAGE sql STABLE AS $fn$
+  SELECT r.token, r.kind, r.amount_usd, r.reason, r.opened_by, r.opened_at, r.opened_at + storefront.member_credit_request_ttl()
+  FROM storefront.member_credit_requests r
+  WHERE r.auth_user_id = storefront.member_credit_member(p_member_id)
+    AND r.closed_how IS NULL
+    AND clock_timestamp() <= r.opened_at + storefront.member_credit_request_ttl()
+  ORDER BY r.opened_at DESC
+  LIMIT 1
+$fn$;
+
+-- p_kind: 'give' | 'take_back'.
+CREATE OR REPLACE FUNCTION storefront.member_credit_start(p_member_id text, p_kind text, p_amount text, p_reason text, p_actor text)
+RETURNS TABLE (op_token uuid, kind text, amount_usd numeric, reason text, opened_by text, expires_at timestamptz, started boolean)
 LANGUAGE plpgsql AS $fn$
 DECLARE
-  v_id      uuid := storefront.member_credit_member(p_member_id);
-  v_amount  numeric := storefront.member_credit_amount(p_amount);
-  v_token   uuid := storefront.member_credit_op_token(p_op_token);
-  v_reason  text := btrim(coalesce(p_reason, ''));
-  v_actor   text := coalesce(nullif(btrim(p_actor), ''), 'admin');
-  v_balance numeric;
-  v_entry   bigint;
-  v_prev    record;
-  v_minted  timestamptz;
+  v_id     uuid := storefront.member_credit_member(p_member_id);
+  v_kind   text := CASE lower(btrim(coalesce(p_kind, ''))) WHEN 'give' THEN 'given' WHEN 'take_back' THEN 'taken_back' END;
+  v_amount numeric := storefront.member_credit_amount(p_amount);
+  v_reason text := btrim(coalesce(p_reason, ''));
+  v_actor  text := coalesce(nullif(btrim(p_actor), ''), 'admin');
+  v_open   record;
+  v_new    record;
+  v_bal    numeric;
 BEGIN
-  IF p_kind NOT IN ('given', 'taken_back') THEN
-    RAISE EXCEPTION 'member_credit_move: unknown kind %', p_kind;
+  IF v_kind IS NULL THEN
+    RAISE EXCEPTION 'member_credit_start: kind is give or take_back, not %', p_kind;
   END IF;
   IF v_reason = '' THEN
-    RAISE EXCEPTION '%', CASE WHEN p_kind = 'given' THEN 'Say why this member gets the credit. Only the organizers see it.' ELSE 'Say why the credit is taken back. Only the organizers see it.' END
+    RAISE EXCEPTION '%', CASE WHEN v_kind = 'given' THEN 'Say why this member gets the credit. Only the organizers see it.' ELSE 'Say why the credit is taken back. Only the organizers see it.' END
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:reason';
   END IF;
   IF char_length(v_reason) > 500 THEN
     RAISE EXCEPTION 'Keep the reason to 500 characters.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:reason';
   END IF;
-  -- its own statement: everything below sees every movement committed before the lock was granted
+  -- its own statement: everything below sees every request and movement committed before the lock was granted
   PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
 
-  SELECT e.id, e.auth_user_id, e.kind, e.amount_usd INTO v_prev
-  FROM storefront.member_credit_entries e WHERE e.op_token = v_token;
+  SELECT r.token, r.kind, r.amount_usd, r.reason, r.opened_by, r.opened_at INTO v_open
+  FROM storefront.member_credit_requests r
+  WHERE r.auth_user_id = v_id AND r.closed_how IS NULL
+    AND clock_timestamp() <= r.opened_at + storefront.member_credit_request_ttl()
+  ORDER BY r.opened_at DESC LIMIT 1;
   IF FOUND THEN
-    IF v_prev.auth_user_id = v_id AND v_prev.kind = p_kind AND v_prev.amount_usd = v_amount THEN
-      -- the same request sent again (its first answer was lost): nothing more is written
-      RETURN QUERY SELECT v_prev.id::bigint, v_id::text, v_amount, storefront.member_credit_balance(v_id), true;
-      RETURN;
-    END IF;
-    RAISE EXCEPTION 'That request was already used for another change. Reload the page, then try again.'
-      USING ERRCODE = 'unique_violation', HINT = 'field:op_token';
+    -- one open request per member: the screen shows this one to send or cancel
+    RETURN QUERY SELECT v_open.token, v_open.kind, v_open.amount_usd, v_open.reason, v_open.opened_by,
+                        v_open.opened_at + storefront.member_credit_request_ttl(), false;
+    RETURN;
   END IF;
 
-  -- a key this database issued for this member, still inside its window: read on the clock AFTER the lock,
-  -- so a lookup that answered "expired" before this took the lock can never be followed by this landing
-  SELECT t.minted_at INTO v_minted FROM storefront.member_credit_tickets t
-  WHERE t.token = v_token AND t.auth_user_id = v_id;
+  IF v_kind = 'taken_back' THEN
+    v_bal := storefront.member_credit_balance(v_id);
+    IF v_amount > v_bal THEN
+      RAISE EXCEPTION 'Only $% of this member''s credit is unspent, so that is the most you can take back.', to_char(v_bal, 'FM999999990.00')
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:amount';
+    END IF;
+  END IF;
+
+  PERFORM set_config('storefront.credit_writer', 'organizers', true);
+  INSERT INTO storefront.member_credit_requests (auth_user_id, kind, amount_usd, reason, opened_by)
+  VALUES (v_id, v_kind, v_amount, v_reason, v_actor)
+  RETURNING token, opened_at INTO v_new;
+  PERFORM set_config('storefront.credit_writer', '', true);
+  RETURN QUERY SELECT v_new.token, v_kind, v_amount, v_reason, v_actor, v_new.opened_at + storefront.member_credit_request_ttl(), true;
+END
+$fn$;
+
+CREATE OR REPLACE FUNCTION storefront.member_credit_carry_out(p_member_id text, p_op_token text, p_actor text)
+RETURNS TABLE (entry_id bigint, member_id text, kind text, amount_usd numeric, balance_usd numeric, replayed boolean)
+LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_id    uuid := storefront.member_credit_member(p_member_id);
+  v_token uuid := storefront.member_credit_op_token(p_op_token);
+  v_actor text := coalesce(nullif(btrim(p_actor), ''), 'admin');
+  v_req   record;
+  v_bal   numeric;
+  v_entry bigint;
+BEGIN
+  PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
+  SELECT r.token, r.kind, r.amount_usd, r.reason, r.opened_at, r.closed_how, r.entry_id INTO v_req
+  FROM storefront.member_credit_requests r
+  WHERE r.token = v_token AND r.auth_user_id = v_id;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Reload the page, then try again.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:op_token';
   END IF;
-  IF clock_timestamp() > v_minted + storefront.member_credit_ticket_ttl() THEN
-    RAISE EXCEPTION 'This request is more than 15 minutes old, so it was not sent. Start it again.'
+  IF v_req.closed_how = 'done' THEN
+    -- carried out already (its answer was lost): nothing more is written
+    RETURN QUERY SELECT v_req.entry_id::bigint, v_id::text, v_req.kind, v_req.amount_usd, storefront.member_credit_balance(v_id), true;
+    RETURN;
+  END IF;
+  IF v_req.closed_how = 'cancelled' THEN
+    RAISE EXCEPTION 'This request was cancelled, so nothing was changed.' USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'op_token-cancelled';
+  END IF;
+  -- the clock AFTER the lock: once any screen was told this request is no longer open, it can never land
+  IF clock_timestamp() > v_req.opened_at + storefront.member_credit_request_ttl() THEN
+    RAISE EXCEPTION 'This request is more than 15 minutes old, so it was not carried out. Start it again.'
       USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'op_token-expired';
   END IF;
-
-  IF p_kind = 'taken_back' THEN
-    v_balance := storefront.member_credit_balance(v_id);
-    IF v_amount > v_balance THEN
-      RAISE EXCEPTION 'Only $% of this member''s credit is unspent, so that is the most you can take back.', to_char(v_balance, 'FM999999990.00')
+  IF v_req.kind = 'taken_back' THEN
+    v_bal := storefront.member_credit_balance(v_id);
+    IF v_req.amount_usd > v_bal THEN
+      RAISE EXCEPTION 'Only $% of this member''s credit is unspent now, so this take-back can''t be carried out. Cancel it and start a new one.', to_char(v_bal, 'FM999999990.00')
         USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:amount';
     END IF;
   END IF;
 
   PERFORM set_config('storefront.credit_writer', 'organizers', true);
   INSERT INTO storefront.member_credit_entries (auth_user_id, kind, amount_usd, reason, actor, op_token)
-  VALUES (v_id, p_kind, v_amount, v_reason, v_actor, v_token)
+  VALUES (v_id, v_req.kind, v_req.amount_usd, v_req.reason, v_actor, v_token)
   RETURNING id INTO v_entry;
+  UPDATE storefront.member_credit_requests r
+     SET closed_how = 'done', closed_at = clock_timestamp(), closed_by = v_actor, entry_id = v_entry
+   WHERE r.token = v_token;
   PERFORM set_config('storefront.credit_writer', '', true);
   INSERT INTO public.audit_log (table_name, row_pk, action, actor, new_data)
   VALUES ('storefront.member_credit_entries', v_entry::text,
-          CASE WHEN p_kind = 'given' THEN 'member_credit_given' ELSE 'member_credit_taken_back' END, v_actor,
-          jsonb_build_object('member', v_id, 'amount_usd', v_amount, 'reason', v_reason, 'op_token', v_token)
-            || CASE WHEN p_kind = 'taken_back' THEN jsonb_build_object('balance_before', v_balance) ELSE '{}'::jsonb END);
-  RETURN QUERY SELECT v_entry, v_id::text, v_amount, storefront.member_credit_balance(v_id), false;
+          CASE WHEN v_req.kind = 'given' THEN 'member_credit_given' ELSE 'member_credit_taken_back' END, v_actor,
+          jsonb_build_object('member', v_id, 'amount_usd', v_req.amount_usd, 'reason', v_req.reason, 'request', v_token)
+            || CASE WHEN v_req.kind = 'taken_back' THEN jsonb_build_object('balance_before', v_bal) ELSE '{}'::jsonb END);
+  RETURN QUERY SELECT v_entry, v_id::text, v_req.kind, v_req.amount_usd, storefront.member_credit_balance(v_id), false;
 END
 $fn$;
 
--- Did the request with this key go through? Takes the member's credit lock
--- first (a request already running for them finishes before the answer) and
--- reads the clock after it:
---   landed  — a row carries the key (with it, the balance now)
---   expired — no row, and the key is past its window: nothing under it can
---             land any more (member_credit_move reads the same clock after
---             the same lock), so the screen may start a new request
---   open    — no row yet, the key still valid: a request still on its way
---             could land, so the screen sends the SAME request again (it
---             returns the first result if one landed) or waits; never a new key
--- A key this database never issued for this member reads expired.
-CREATE OR REPLACE FUNCTION storefront.member_credit_request(p_member_id text, p_op_token text)
-RETURNS TABLE (state text, entry_id bigint, kind text, amount_usd numeric, created_at timestamptz, balance_usd numeric, expires_at timestamptz)
+-- state: 'cancelled' (this call closed it), 'already_cancelled', 'done' (it was carried out before the cancel:
+-- nothing to cancel) or 'expired' (closed as cancelled anyway, so it stops showing).
+CREATE OR REPLACE FUNCTION storefront.member_credit_cancel(p_member_id text, p_op_token text, p_actor text)
+RETURNS TABLE (op_token uuid, state text, entry_id bigint)
 LANGUAGE plpgsql AS $fn$
 DECLARE
-  v_id     uuid := storefront.member_credit_member(p_member_id);
-  v_token  uuid := storefront.member_credit_op_token(p_op_token);
-  v_minted timestamptz;
+  v_id    uuid := storefront.member_credit_member(p_member_id);
+  v_token uuid := storefront.member_credit_op_token(p_op_token);
+  v_actor text := coalesce(nullif(btrim(p_actor), ''), 'admin');
+  v_req   record;
+  v_state text;
 BEGIN
   PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
-  IF EXISTS (SELECT 1 FROM storefront.member_credit_entries e WHERE e.op_token = v_token AND e.auth_user_id = v_id) THEN
-    RETURN QUERY
-      SELECT 'landed'::text, e.id, e.kind, e.amount_usd, e.created_at, storefront.member_credit_balance(v_id), NULL::timestamptz
-      FROM storefront.member_credit_entries e
-      WHERE e.op_token = v_token AND e.auth_user_id = v_id;
+  SELECT r.token, r.kind, r.amount_usd, r.opened_at, r.closed_how, r.entry_id INTO v_req
+  FROM storefront.member_credit_requests r
+  WHERE r.token = v_token AND r.auth_user_id = v_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Reload the page, then try again.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:op_token';
+  END IF;
+  IF v_req.closed_how = 'done' THEN
+    RETURN QUERY SELECT v_token, 'done'::text, v_req.entry_id::bigint;
     RETURN;
   END IF;
-  SELECT t.minted_at INTO v_minted FROM storefront.member_credit_tickets t WHERE t.token = v_token AND t.auth_user_id = v_id;
-  IF NOT FOUND OR clock_timestamp() > v_minted + storefront.member_credit_ticket_ttl() THEN
-    RETURN QUERY SELECT 'expired'::text, NULL::bigint, NULL::text, NULL::numeric, NULL::timestamptz, storefront.member_credit_balance(v_id), v_minted + storefront.member_credit_ticket_ttl();
+  IF v_req.closed_how = 'cancelled' THEN
+    RETURN QUERY SELECT v_token, 'already_cancelled'::text, NULL::bigint;
     RETURN;
   END IF;
-  RETURN QUERY SELECT 'open'::text, NULL::bigint, NULL::text, NULL::numeric, NULL::timestamptz, storefront.member_credit_balance(v_id), v_minted + storefront.member_credit_ticket_ttl();
+  v_state := CASE WHEN clock_timestamp() > v_req.opened_at + storefront.member_credit_request_ttl() THEN 'expired' ELSE 'cancelled' END;
+  PERFORM set_config('storefront.credit_writer', 'organizers', true);
+  UPDATE storefront.member_credit_requests r
+     SET closed_how = 'cancelled', closed_at = clock_timestamp(), closed_by = v_actor
+   WHERE r.token = v_token;
+  PERFORM set_config('storefront.credit_writer', '', true);
+  INSERT INTO public.audit_log (table_name, row_pk, action, actor, new_data)
+  VALUES ('storefront.member_credit_requests', v_token::text, 'member_credit_request_cancelled', v_actor,
+          jsonb_build_object('member', v_id, 'kind', v_req.kind, 'amount_usd', v_req.amount_usd, 'state', v_state));
+  RETURN QUERY SELECT v_token, v_state, NULL::bigint;
 END
-$fn$;
-
--- p_op_token: a key from member_credit_ticket for this member, sent again on a
--- retry (a replay returns the first result, replayed = true)
-CREATE OR REPLACE FUNCTION storefront.give_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
-RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric, replayed boolean)
-LANGUAGE sql AS $fn$
-  SELECT * FROM storefront.member_credit_move('given', p_member_id, p_amount, p_reason, p_actor, p_op_token)
-$fn$;
-
-CREATE OR REPLACE FUNCTION storefront.take_back_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
-RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric, replayed boolean)
-LANGUAGE sql AS $fn$
-  SELECT * FROM storefront.member_credit_move('taken_back', p_member_id, p_amount, p_reason, p_actor, p_op_token)
 $fn$;
 
 -- ── Ops: the spent credit as the order's one member-credit row ──────────

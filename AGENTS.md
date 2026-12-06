@@ -1212,15 +1212,16 @@ where the code fails to honour one; do not propose replacing the decision.
   store. It cant be spent on PRT or seller stores"; his answers the same
   day: out of the sale it is spent on, applied automatically at checkout,
   never expires, the member is emailed). `storefront.member_credit_entries`
-  is the ledger (given / taken_back by the organizers through
-  `give_member_credit` / `take_back_member_credit`, owner-only, from P2
-  Collective Orders → Members, each under a request key this database
-  issues (`member_credit_ticket`, one member, valid 15 minutes): the same
-  request sent again returns its first result instead of moving the credit
-  twice, a key past its window is refused (clock read after the member's
-  lock), and `member_credit_request` answers landed / open / expired, so
-  the screen, which keeps an unanswered request, sends nothing else for that
-  member until it landed or its key expired; spent / returned written only by the order
+  is the ledger (given / taken_back by the organizers from P2 Collective
+  Orders → Members: a REQUEST recorded first in
+  `storefront.member_credit_requests` by `member_credit_start`, then
+  applied exactly as recorded by `member_credit_carry_out` or closed unused
+  by `member_credit_cancel`, all owner-only under the member's lock; a
+  member has at most one open request, the same on every screen
+  (`member_credit_open_request`), carrying it out again replays the first
+  result, and it expires 15 minutes after it opened (clock read after the
+  lock), so a lost answer, a closed dialog or a second tab can never move
+  the credit twice; spent / returned written only by the order
   triggers when an order's `credit_usd` changes), rows never change or go
   away (the "credit added" email stamps `notified_at` once), and the
   balance (`member_credit_balance`) never goes below zero: every movement
