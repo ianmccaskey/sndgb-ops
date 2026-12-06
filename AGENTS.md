@@ -552,6 +552,32 @@ where the code fails to honour one; do not propose replacing the decision.
   one campaign, a Base row read on Ethereum, a client write of the
   Settings wallet keys, or a payment option with a typed address.
 
+- **A member's saved pay-from wallets help a person match payments; they
+  never decide one** (`1790107500`, Ian 2026-12-06: "I want the ability
+  for customer's to record their wallet address for ethereum and solana
+  in their account settings. This will be used by us to help verify
+  payments"). p2collective.app's account page saves, optionally, one EVM
+  address (Ethereum and Base) and one Solana address per member in
+  `storefront.customer_wallets` (chain `evm` | `sol`, CHECK shapes, one
+  per chain). Trigger `customer_wallets_guard` refuses, for every writer,
+  an address payments are sent to — any `public.wallets` row on those
+  networks, retired ones too, and any shop's `seller_wallets` row except
+  the member's own shop's — through `storefront.customer_wallet_is_ours`
+  (EXECUTE revoked from PUBLIC), so a member who pastes the address they
+  paid TO is told so. The storefront's audit row
+  (`customer_wallets_updated`) names chains, never an address. Ops reads
+  them only on the order sheet (`getOrderMemberWallets`, its own load and
+  never in `getOrder`, whose row feeds the assistant): each address with
+  explorer links, flagged when it has since become one of ours or other
+  members saved it too. Verify then adds, on screen only, whether the
+  hash's payers (`TxLookupResult.payers`: senders into the receiving
+  wallet, then signers) include the saved wallet for that network
+  (`src/lib/memberWallets.ts`). Nothing records, verifies, rejects or
+  re-points a payment on a saved wallet, the auto-reconcile pass ignores
+  them, and no assistant fact, lookup_tx result or applied proposal's
+  audit row carries one. Flag a write or pass that acts on a saved
+  wallet, or a member wallet reaching the assistant or an audit row.
+
 - **The ordering-app shipments pass acts only on hand marks with nothing
   recorded here.** `src/lib/autoAdopt.ts` (run by `AutoAdoptProvider`
   after every base44 import and when Fulfillment opens) pulls down what

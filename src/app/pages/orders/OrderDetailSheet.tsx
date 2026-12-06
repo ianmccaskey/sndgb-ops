@@ -46,7 +46,7 @@ import listCampaignProducts from '@/actions/campaign/listCampaignProducts';
 import setOrderWriteoff from '@/actions/orders/setOrderWriteoff';
 import updateOrderRail from '@/actions/orders/updateOrderRail';
 import appendOrderAdminNote from '@/actions/orders/appendOrderAdminNote';
-import { shortHash } from '@/lib/explorer';
+import { addressExplorerUrl, shortHash } from '@/lib/explorer';
 import { B44_DEFAULT_APP_ID, getB44Order, updateB44Order } from '@/lib/base44';
 import { UPSTREAM_METHOD } from '@/lib/chains';
 import { correctOrderRail } from '@/lib/railCorrection';
@@ -82,6 +82,8 @@ import { useAssistantTools } from '@/lib/useAssistantTools';
 import { Sparkles, Zap } from 'lucide-react';
 import { isExpedited, shipSpeedLabel } from '@/lib/shipSpeed';
 import getOrderCoaDetails from '@/actions/orders/getOrderCoaDetails';
+import getOrderMemberWallets from '@/actions/orders/getOrderMemberWallets';
+import { FAMILY_LABEL, parseMemberWallets, payerSentence } from '@/lib/memberWallets';
 import { coaWebsiteHref } from '@/lib/coaDetails';
 import { campaignMediaUrl } from '@/app/pages/storefront/steps/types';
 
@@ -157,6 +159,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   const [rawCoa, , , reloadCoa] = useLoadAction(getOrderCoaDetails, [], { order_id: orderId }, { enabled: open });
   useReloadOnOpen(orderId, reloadCoa);
   const coa = firstRow<{ state: string | null; display_name: string | null; contact: string | null; contact_kind: string | null; logo_key: string | null; updated_at: string | null; locked_at: string | null }>(rawCoa);
+  // the wallets the member pays from, saved on their p2collective.app account (1790107500): member fields
+  // too, so their own load, and only evidence for the operator (Verify says whether a hash came from one)
+  const [rawMemberWallets, memberWalletsLoading, , reloadMemberWallets] = useLoadAction(getOrderMemberWallets, [], { order_id: orderId }, { enabled: open });
+  useReloadOnOpen(orderId, reloadMemberWallets);
+  const memberWallets = memberWalletsLoading ? null : parseMemberWallets(rows(rawMemberWallets));
   const shipPhotos = rows<{ id: number; shipment_id: number; thumb_data: string }>(rawShipPhotos);
   const [viewShipPhoto, setViewShipPhoto] = useState<string | null>(null);
   const [doGetShipPhoto] = useMutateAction(getShipmentPhoto);
@@ -581,7 +588,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
       const message = !wrote ? 'Skipped — the payment is no longer pending on this network, or the order\'s wallet there changed. Reload and verify again.'
         : nativeOnly ? `Native ${res.nativeAmount} ${res.nativeSymbol} found — needs USD pricing; set an order override below to count it.`
         : `Verified on-chain: ${fmtUSD(res.amountUsd)}.`;
-      setPayMsg(message);
+      // whether the money came from the wallet the member saved (1790107500): evidence on screen only, after the
+      // write, never a gate. Not in the returned message: an applied assistant proposal writes that to its audit
+      // row, which the assistant reads back, and wallet addresses are member fields
+      const payer = wrote ? payerSentence(p.method, res.payers, memberWallets) : null;
+      setPayMsg(payer ? `${message} ${payer}` : message);
       reloadPayments(); reloadOrder();
       return { ok: wrote, message };
     } catch (e: unknown) {
@@ -2182,6 +2193,34 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
 
               <div>
                 <h3 id="ods-payments" className="font-semibold mb-1 scroll-mt-14">Payments</h3>
+                {memberWallets && (
+                  // saved by the member on p2collective.app: evidence for matching a payment, never a gate
+                  <div className="mb-1.5 text-xs text-muted-foreground">
+                    {memberWallets.wallets.length === 0 ? (
+                      <p>The member hasn't saved a pay-from wallet on their account.</p>
+                    ) : (
+                      <div className="space-y-0.5">
+                        <p>Wallets the member pays from (saved on their account):</p>
+                        {memberWallets.wallets.map(w => (
+                          <div key={w.chain} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span className="text-foreground/80">{FAMILY_LABEL[w.chain]}</span>
+                            <span className="font-mono text-foreground break-all" title={w.address}>{w.address}</span>
+                            {(w.chain === 'sol' ? ['sol'] : ['eth', 'base']).map(net => {
+                              const href = addressExplorerUrl(net, w.address);
+                              return href ? (
+                                <a key={net} href={href} target="_blank" rel="noreferrer" className="text-cyan-300 hover:underline">
+                                  {net === 'sol' ? 'Solscan' : net === 'eth' ? 'Etherscan' : 'Basescan'}
+                                </a>
+                              ) : null;
+                            })}
+                            {w.nowOurs && <span className="text-amber-300">now one of our receiving wallets: not evidence of who paid</span>}
+                            {w.alsoSavedBy > 0 && <span className="text-amber-300">also saved by {w.alsoSavedBy} other member{w.alsoSavedBy === 1 ? '' : 's'}</span>}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
                 {payments.length === 0 && <p className="text-muted-foreground">No payment records.</p>}
                 {payments.map(p => (
                   <div key={p.id} className={`py-1 border-b last:border-0 ${p.status === 'rejected' ? 'opacity-50' : ''}`}>

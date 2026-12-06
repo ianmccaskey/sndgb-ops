@@ -64,6 +64,14 @@ export type TxLookupResult = {
    */
   wallet: { address: string; source: ReceivingWallet['source']; label: string; oursDigest: string };
   /**
+   * Who paid: every address a transfer INTO the receiving wallet came from,
+   * then every signer, once each (EVM without case), never the receiving
+   * wallet itself. The order sheet compares it with the member's saved
+   * wallet (memberWallets.ts); it is evidence for a person, never a gate,
+   * and the assistant's lookup_tx result does not carry it.
+   */
+  payers: string[];
+  /**
    * Set when the result must not be recorded without a person's decision:
    * one or two sentences for the operator, saying what the chain shows and
    * what to do. Every caller leaves the payment pending when it is set.
@@ -106,8 +114,27 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
     signedByOurOtherWallet: n.ourOtherSigner != null,
     fromOurOtherWallet: n.ourOtherSender != null,
     wallet: { address: wallet.address, source: wallet.source, label, oursDigest: wallet.oursDigest },
+    payers: payersOf(transfers, network, wallet.address, signers),
     needsPerson,
   };
+}
+
+/** The addresses that paid into `wallet` in one transaction, then its signers, once each; never `wallet`. */
+export function payersOf(transfers: NetTransfer[], network: WalletNetwork, wallet: string, signers: string[]): string[] {
+  const key = (a: string) => (network === 'sol' ? a.trim() : a.trim().toLowerCase());
+  const target = key(wallet);
+  const seen = new Set<string>([target]);
+  const out: string[] = [];
+  const add = (a: string | null | undefined) => {
+    if (!a || !a.trim()) return;
+    const k = key(a);
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(a.trim());
+  };
+  for (const t of transfers) if (key(t.to ?? '') === target) add(t.from);
+  for (const s of signers) add(s);
+  return out;
 }
 
 /**

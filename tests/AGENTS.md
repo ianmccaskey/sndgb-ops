@@ -16,6 +16,7 @@
 | `shipping-tiers.test.ts` | `lib/shippingTiers.ts`: reading the stored steps, sorting and refusing a typed list, what members are told |
 | `ship-speed.test.ts` | `lib/shipSpeed.ts`: reading the paid-for speed, and which UPS rates meet it |
 | `coa-details.test.ts` | `lib/coaDetails.ts`, `lib/csv.ts` writer: the lab's sheet carries no member identity, formula-guarded cells, every name a text cell a spreadsheet shows as typed, website links |
+| `member-wallets.test.ts` | `lib/memberWallets.ts`, `payersOf` in `lib/verifyPayment.ts`: who paid into the receiving wallet, and what the order sheet says about the member's saved wallet |
 | `server-auto-import.test.ts` | `server/`: SQL compiled as UI Bakery binds it, the passes wired as the browser wires them, the trigger-only handler |
 
 ## Local Contracts
