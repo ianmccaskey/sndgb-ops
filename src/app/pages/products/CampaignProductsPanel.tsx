@@ -365,6 +365,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
         return;
       }
       reloadProducts();
+      setCoaForPicked(false);
       setCProduct(String(row.id));
       setNpOpen(false); setNpSku(''); setNpName(''); setNpMass(''); setNpWeight('');
     } catch (e: unknown) {
@@ -532,9 +533,10 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
                 <p className={pickerLabel}>Product</p>
                 <button type="button" className={newLink} disabled={cEditing != null} onClick={() => { setNpError(''); setNpOpen(true); }}>New…</button>
               </div>
-              {/* text typed for one product never carries to another: the
-                  upsert would write it over that product's own line here */}
-              <Select value={cProduct} onValueChange={v => { if (v !== cProduct) setDescTyped(false); setCProduct(v); }} disabled={cEditing != null}>
+              {/* text typed, or a "COA for" picked, for one product never
+                  carries to another: the upsert would write it over that
+                  product's own line here */}
+              <Select value={cProduct} onValueChange={v => { if (v !== cProduct) { setDescTyped(false); setCoaForPicked(false); } setCProduct(v); }} disabled={cEditing != null}>
                 <SelectTrigger className="h-9 w-full"><SelectValue placeholder="Pick…" /></SelectTrigger>
                 <SelectContent>
                   {products.filter(p => p.active).map(p => <SelectItem key={p.id} value={String(p.id)}>{p.sku_code}</SelectItem>)}
