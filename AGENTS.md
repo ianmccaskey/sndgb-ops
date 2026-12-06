@@ -626,14 +626,15 @@ where the code fails to honour one; do not propose replacing the decision.
   token, amount) and what the wallet kept (`onchain.gains`);
   `storefront.v_payment_senders` turns that into one row per standing
   claim (verified or mismatch; never rejected, pending, an organizer's
-  recorded swap or a `self_signed` claim) and sending address: only a
-  transfer of more than nothing of a token the wallet KEPT (its
-  stablecoins, else the native coin) names a sender, the rule `payersOf`
-  follows (a claim recorded before the storefront kept `gains` names
-  none), and only when it is clear whose money stayed: the wallet sent
-  none of that token out in the transaction (`outgoing`, recorded), or
-  one address alone sent it in (Ops' `keptAttributable`); never one of
-  our wallets (`customer_wallet_is_ours` for
+  recorded swap or a `self_signed` claim) and its ONE sender
+  (`1790108300`): the kept money is a token the wallet KEPT (its
+  stablecoins, else the network's coin when that is all it kept; a claim
+  recorded before the storefront kept `gains` names none), and every
+  inbound transfer that could be it — a kept token's, or one whose token
+  the storefront never names — that is not a well-formed zero must come
+  from one named address; two such senders (a second payer, a stranger's
+  positive dust), an unnamed sender or an unreadable entry name nobody.
+  Never one of our wallets (`customer_wallet_is_ours` for
   that member, so a seller's own shop wallet stays theirs, flagged
   `own_shop`). Saved wallets show beside it and are rechecked the same
   way at read time (`now_ours`, counted for no one). Readers are
@@ -645,7 +646,8 @@ where the code fails to honour one; do not propose replacing the decision.
   address, because an exchange's withdrawal wallet is shared. Nothing
   gates, verifies or re-points a payment on it. Flag a second writer of
   wallet history, a reader that names a sender for a zero-value or
-  pass-through transfer or one of our wallets, a grant of these to the
+  pass-through transfer, a payment with two senders of its money, or one
+  of our wallets, a grant of these to the
   storefront or portal role, or a member address reaching the assistant.
 
 - **The ordering-app shipments pass acts only on hand marks with nothing
