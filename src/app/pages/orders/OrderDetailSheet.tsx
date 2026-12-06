@@ -2374,6 +2374,9 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                                     <div className="text-amber-300">The same swap also converted payments on {sw.alsoOrders.join(', ')}: the stablecoins shown are the whole swap.</div>
                                   )}
                                   {short && <div className="text-amber-300">{short}</div>}
+                                  {sw.standingPayment && (
+                                    <div className="text-amber-300">This swap's hash also stands as a payment on {sw.standingPayment}. It is our swap, not a customer's money: reject that payment (reason required).</div>
+                                  )}
                                   <div className="text-muted-foreground">Shown only: the override below still says what the order received.</div>
                                   {swapForId !== p.id && (
                                     <div className="flex gap-2">

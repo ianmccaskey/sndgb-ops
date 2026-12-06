@@ -101,13 +101,22 @@ describe('parsePaymentSwaps', () => {
     const m = parsePaymentSwaps([{
       payment_id: '2196', network: 'sol', tx_hash: '#5bsBX5', wallet: `#${SOL_W}`, native_symbol: 'SOL', native_spent: '3.291051994',
       received: '[{"token":"USDC","amount":200.134196}]', received_usd: '200.134196', recorded_by: 'Ian McCaskey',
-      recorded_at: '2026-12-07T00:10:00Z', also_orders: '[]', shared_native: '3.289041994',
+      recorded_at: '2026-12-07T00:10:00Z', also_orders: '[]', shared_native: '3.289041994', standing_payment: null,
     }]);
     expect(m.get('2196')).toEqual({
       network: 'sol', txHash: '5bsBX5', wallet: SOL_W, nativeSymbol: 'SOL', nativeSpent: 3.291051994,
       received: [{ token: 'USDC', amount: 200.134196 }], receivedUsd: 200.134196, recordedBy: 'Ian McCaskey',
-      recordedAt: '2026-12-07T00:10:00Z', alsoOrders: [], sharedNative: 3.289041994,
+      recordedAt: '2026-12-07T00:10:00Z', alsoOrders: [], sharedNative: 3.289041994, standingPayment: null,
     });
+  });
+
+  test('a payment added later with the swap hash is named for the operator to reject', () => {
+    const m = parsePaymentSwaps([{
+      payment_id: 7, network: 'sol', tx_hash: '#5bsBX5', wallet: `#${SOL_W}`, received: [{ token: 'USDC', amount: 1 }], received_usd: 1,
+      also_orders: ['2026-E2-040'], standing_payment: '2026-E2-041 (pending)',
+    }]);
+    expect(m.get('7')?.alsoOrders).toEqual(['2026-E2-040']);
+    expect(m.get('7')?.standingPayment).toBe('2026-E2-041 (pending)');
   });
 
   test('a row not of the table\'s shape is left out', () => {

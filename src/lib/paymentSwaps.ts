@@ -28,12 +28,18 @@ export type PaymentSwap = {
   alsoOrders: string[];
   /** what every standing payment the swap converts brought in, in the native coin */
   sharedNative: number | null;
+  /**
+   * "2026-E2-036 (pending)": an order where the swap's hash also stands as a
+   * payment, added after the swap was recorded. Our swap is no customer's
+   * money, so the operator rejects that payment.
+   */
+  standingPayment: string | null;
 };
 
 type Row = {
   payment_id?: unknown; network?: unknown; tx_hash?: unknown; wallet?: unknown; native_symbol?: unknown;
   native_spent?: unknown; received?: unknown; received_usd?: unknown; recorded_by?: unknown; recorded_at?: unknown;
-  also_orders?: unknown; shared_native?: unknown;
+  also_orders?: unknown; shared_native?: unknown; standing_payment?: unknown;
 };
 
 const num = (v: unknown): number | null => {
@@ -74,6 +80,7 @@ export function parsePaymentSwaps(rows: Row[]): Map<string, PaymentSwap> {
       recordedAt: r.recorded_at == null ? '' : String(r.recorded_at),
       alsoOrders: Array.isArray(also) ? also.filter((o): o is string => typeof o === 'string') : [],
       sharedNative: num(r.shared_native),
+      standingPayment: typeof r.standing_payment === 'string' && r.standing_payment.trim() ? r.standing_payment.trim() : null,
     });
   }
   return out;

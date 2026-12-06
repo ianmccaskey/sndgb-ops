@@ -6,7 +6,10 @@ import { action } from '@uibakery/data';
  * read against, the native coin it spent and the stablecoins the wallet
  * kept. `also_orders`: other orders whose payments the same swap converted;
  * `shared_native`: what every payment the swap converts brought in, in the
- * native coin, to set against what it spent. Its own load: our wallets'
+ * native coin, to set against what it spent; `standing_payment`: an order
+ * where the swap's hash also stands as a payment (added or re-opened after
+ * the swap was recorded, which no lock between two orders prevents), for the
+ * operator to reject there. Its own load: our wallets'
  * evidence, nothing counts it. Hashes and wallets are '#'-guarded (strip
  * with lib/dbText).
  */
@@ -24,7 +27,14 @@ function listOrderPaymentSwaps() {
              (SELECT SUM(p3.native_amount)
               FROM public.payment_swaps s3
               JOIN public.payments p3 ON p3.id = s3.payment_id
-              WHERE s3.tx_hash = s.tx_hash AND p3.status <> 'rejected') AS shared_native
+              WHERE s3.tx_hash = s.tx_hash AND p3.status <> 'rejected') AS shared_native,
+             -- canonicalised as payments_tx_hash_uniq does: at most one payment stands per hash
+             (SELECT o4.order_number || ' (' || p4.status::text || ')'
+              FROM public.payments p4
+              JOIN public.orders o4 ON o4.id = p4.order_id
+              WHERE p4.tx_hash IS NOT NULL AND p4.status <> 'rejected'
+                AND (CASE WHEN p4.tx_hash ~ '^0x[0-9a-fA-F]{64}$' THEN lower(p4.tx_hash) ELSE p4.tx_hash END) = s.tx_hash
+              LIMIT 1) AS standing_payment
       FROM public.payment_swaps s
       JOIN public.payments p ON p.id = s.payment_id
       WHERE p.order_id = {{params.order_id}}::bigint
