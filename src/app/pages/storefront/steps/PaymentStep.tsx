@@ -70,7 +70,7 @@ export function PaymentStep({ groupBuyId, hasSettings, options, wallets, reloadO
       }) as unknown[] | null;
       const touched = Array.isArray(res) ? res.length > 0 : !!res;
       if (!touched) {
-        setOptMsg({ ok: false, text: cash ? 'Refused: enter the handle members pay (email, phone or @username) and a method.' : 'Refused: pick one of our wallets (and the token must be USDC or USDT).' });
+        setOptMsg({ ok: false, text: cash ? 'Refused: enter the handle members pay (email, phone or @username) and a method.' : 'Refused: pick one of our wallets (the token must be USDC or USDT, or PYUSD on Ethereum or Solana).' });
         return;
       }
       setOptAddress(''); setOptWalletId(''); setOptLabel(''); setOptMsg({ ok: true, text: 'Added.' });
@@ -210,6 +210,8 @@ export function PaymentStep({ groupBuyId, hasSettings, options, wallets, reloadO
                 <SelectContent>
                   <SelectItem value="USDC">USDC</SelectItem>
                   <SelectItem value="USDT">USDT</SelectItem>
+                  {/* PYUSD exists on Ethereum and Solana only: nothing counts it on Base (1790108900) */}
+                  {optRail !== 'base' && <SelectItem value="PYUSD">PYUSD</SelectItem>}
                 </SelectContent>
               </Select>
             )}
@@ -247,7 +249,7 @@ export function PaymentStep({ groupBuyId, hasSettings, options, wallets, reloadO
         </div>
         {optRail !== 'cash' && (
           <p className="text-xs text-muted-foreground">
-            An ETH wallet is added on Base too, so either rail can use it. Defaults, retiring and every wallet we hold are in{' '}
+            An ETH wallet is added on Base too, so either rail can use it. Each option asks for one token: to take USDC, USDT and PYUSD on the same wallet, add an option for each (PYUSD on Ethereum or Solana only). Defaults, retiring and every wallet we hold are in{' '}
             <Link to="/settings" className="underline underline-offset-2 hover:text-foreground">Settings → Receiving wallets</Link>.
           </p>
         )}

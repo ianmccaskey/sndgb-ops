@@ -120,7 +120,7 @@ export function StorefrontDetailsStep({ groupBuyId, cs, csLoading, hasOrders, ba
         </div>
         <div className="space-y-1">
           <Label htmlFor="sf-pay">Payment instructions (shown on the campaign page above the lines)</Label>
-          <Textarea id="sf-pay" value={paymentInstructionsMd} onChange={e => setPaymentInstructionsMd(e.target.value)} rows={3} placeholder="USDC or USDT on Ethereum, Solana or Base. Cash by Zelle, Venmo or PayPal adds the processor fee." />
+          <Textarea id="sf-pay" value={paymentInstructionsMd} onChange={e => setPaymentInstructionsMd(e.target.value)} rows={3} placeholder="USDC, USDT or PYUSD on Ethereum or Solana; USDC or USDT on Base. Cash by Zelle, Venmo or PayPal adds the processor fee." />
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1">

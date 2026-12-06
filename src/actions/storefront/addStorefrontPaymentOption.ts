@@ -1,7 +1,8 @@
 import { action } from '@uibakery/data';
 
 /**
- * Add a wallet (eth/sol/base: token + one of OUR wallets) or a cash handle
+ * Add a wallet (eth/sol/base: token + one of OUR wallets; USDC or USDT, and
+ * PYUSD too on eth/sol) or a cash handle
  * (cash: token = ZELLE/VENMO/PAYPAL, address = the handle) members can pay
  * on. A crypto option names a wallets row (1790106000): its address is
  * copied from that wallet, and the payment_option_wallet trigger refuses a
@@ -32,8 +33,10 @@ function addStorefrontPaymentOption() {
              inp.label, true, inp.sort
       FROM inp
       -- the token is what members are told to send: an allowlist, never free text
-      -- (the same rule is a CHECK on the table, migration 1790100800)
-      WHERE (inp.rail IN ('eth', 'sol', 'base') AND inp.token IN ('USDC', 'USDT') AND inp.wallet_id IS NOT NULL)
+      -- (the same rule is a CHECK on the table, migrations 1790100800 / 1790108900:
+      -- PYUSD on Ethereum and Solana, never on Base, where nothing counts it)
+      WHERE (inp.rail IN ('eth', 'sol') AND inp.token IN ('USDC', 'USDT', 'PYUSD') AND inp.wallet_id IS NOT NULL)
+         OR (inp.rail = 'base' AND inp.token IN ('USDC', 'USDT') AND inp.wallet_id IS NOT NULL)
          OR (inp.rail = 'cash' AND inp.token IN ('ZELLE', 'VENMO', 'PAYPAL') AND inp.address <> '')
       RETURNING id
     `,
