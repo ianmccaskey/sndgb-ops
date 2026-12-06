@@ -634,6 +634,9 @@ where the code fails to honour one; do not propose replacing the decision.
   the storefront never names — that is not a well-formed zero must come
   from one named address; two such senders (a second payer, a stranger's
   positive dust), an unnamed sender or an unreadable entry name nobody.
+  When anything left the wallet (or the outflow is not recorded), money
+  may have changed token, so every non-zero inbound transfer of ANY
+  token must come from that address (`1790108400`).
   Never one of our wallets (`customer_wallet_is_ours` for
   that member, so a seller's own shop wallet stays theirs, flagged
   `own_shop`). Saved wallets show beside it and are rechecked the same
