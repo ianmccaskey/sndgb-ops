@@ -55,6 +55,19 @@
 -- credit stays due too, so an import that skipped the sync (the Ops server
 -- bundle until it is redeployed) is settled by the next one that runs it.
 --
+-- A give or take-back carries a one-time request key (op_token, unique):
+-- the organizers' screen mints it per confirmed request and keeps it across
+-- retries, so a request whose answer was lost and is sent again returns the
+-- first result instead of moving the credit twice (Codex review).
+--
+-- Ops' copy of a group-buy order's credit only ever errs high on due: when
+-- an order's credit goes DOWN (an edit, a cancel), the order trigger lowers
+-- the Ops member-credit row in the same transaction, so Ops never reads an
+-- order as more paid than it is, even while an importer that does not run
+-- the sync (an Ops server bundle from before this file) is still importing.
+-- A credit that goes UP reaches Ops at the next import (Ops reads the order
+-- short until then).
+--
 -- Lock 42080 (two-int, hashtext(member uuid)): a member's credit. Taken by
 -- the two functions and the order triggers, and by the storefront right
 -- before it reads a balance to price an order (after its own placement
@@ -75,12 +88,16 @@ CREATE TABLE IF NOT EXISTS storefront.member_credit_entries (
   actor          TEXT NOT NULL CHECK (btrim(actor) <> ''),
   created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   notified_at    TIMESTAMPTZ,
+  -- the organizers' one-time request key (give / take back): a retry returns the first result
+  op_token       UUID,
   CONSTRAINT member_credit_entries_shape CHECK (
     (kind IN ('given', 'taken_back') AND gb_order_id IS NULL AND store_order_id IS NULL
       AND reason IS NOT NULL AND btrim(reason) <> '' AND char_length(reason) <= 500)
     OR (kind IN ('spent', 'returned') AND num_nonnulls(gb_order_id, store_order_id) = 1 AND reason IS NULL)),
-  CONSTRAINT member_credit_entries_notified CHECK (notified_at IS NULL OR kind = 'given')
+  CONSTRAINT member_credit_entries_notified CHECK (notified_at IS NULL OR kind = 'given'),
+  CONSTRAINT member_credit_entries_op_token CHECK (op_token IS NULL OR kind IN ('given', 'taken_back'))
 );
+CREATE UNIQUE INDEX IF NOT EXISTS member_credit_entries_op_token_uniq ON storefront.member_credit_entries (op_token) WHERE op_token IS NOT NULL;
 CREATE INDEX IF NOT EXISTS member_credit_entries_member_idx ON storefront.member_credit_entries (auth_user_id, id);
 CREATE INDEX IF NOT EXISTS member_credit_entries_gb_order_idx ON storefront.member_credit_entries (gb_order_id) WHERE gb_order_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS member_credit_entries_store_order_idx ON storefront.member_credit_entries (store_order_id) WHERE store_order_id IS NOT NULL;
@@ -296,69 +313,91 @@ BEGIN
 END
 $fn$;
 
-CREATE OR REPLACE FUNCTION storefront.give_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text)
-RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric)
-LANGUAGE plpgsql AS $fn$
-DECLARE
-  v_id     uuid := storefront.member_credit_member(p_member_id);
-  v_amount numeric := storefront.member_credit_amount(p_amount);
-  v_reason text := btrim(coalesce(p_reason, ''));
-  v_actor  text := coalesce(nullif(btrim(p_actor), ''), 'admin');
-  v_entry  bigint;
+-- The organizers' request key: required, a UUID. A key already used returns
+-- that row when it was the same request (member, kind, amount), and is
+-- refused when it was another; the caller holds the member's credit lock.
+CREATE OR REPLACE FUNCTION storefront.member_credit_op_token(p_op_token text)
+RETURNS uuid LANGUAGE plpgsql IMMUTABLE AS $fn$
 BEGIN
-  IF v_reason = '' THEN
-    RAISE EXCEPTION 'Say why this member gets the credit. Only the organizers see it.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:reason';
+  IF btrim(coalesce(p_op_token, '')) !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    RAISE EXCEPTION 'Reload the page, then try again.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:op_token';
   END IF;
-  IF char_length(v_reason) > 500 THEN
-    RAISE EXCEPTION 'Keep the reason to 500 characters.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:reason';
-  END IF;
-  -- its own statement: the balance below sees every movement committed before the lock was granted
-  PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
-  PERFORM set_config('storefront.credit_writer', 'organizers', true);
-  INSERT INTO storefront.member_credit_entries (auth_user_id, kind, amount_usd, reason, actor)
-  VALUES (v_id, 'given', v_amount, v_reason, v_actor)
-  RETURNING id INTO v_entry;
-  PERFORM set_config('storefront.credit_writer', '', true);
-  INSERT INTO public.audit_log (table_name, row_pk, action, actor, new_data)
-  VALUES ('storefront.member_credit_entries', v_entry::text, 'member_credit_given', v_actor,
-          jsonb_build_object('member', v_id, 'amount_usd', v_amount, 'reason', v_reason));
-  RETURN QUERY SELECT v_entry, v_id::text, v_amount, storefront.member_credit_balance(v_id);
+  RETURN btrim(p_op_token)::uuid;
 END
 $fn$;
 
-CREATE OR REPLACE FUNCTION storefront.take_back_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text)
-RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric)
+CREATE OR REPLACE FUNCTION storefront.member_credit_move(p_kind text, p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
+RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric, replayed boolean)
 LANGUAGE plpgsql AS $fn$
 DECLARE
   v_id      uuid := storefront.member_credit_member(p_member_id);
   v_amount  numeric := storefront.member_credit_amount(p_amount);
+  v_token   uuid := storefront.member_credit_op_token(p_op_token);
   v_reason  text := btrim(coalesce(p_reason, ''));
   v_actor   text := coalesce(nullif(btrim(p_actor), ''), 'admin');
   v_balance numeric;
   v_entry   bigint;
+  v_prev    record;
 BEGIN
+  IF p_kind NOT IN ('given', 'taken_back') THEN
+    RAISE EXCEPTION 'member_credit_move: unknown kind %', p_kind;
+  END IF;
   IF v_reason = '' THEN
-    RAISE EXCEPTION 'Say why the credit is taken back. Only the organizers see it.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:reason';
+    RAISE EXCEPTION '%', CASE WHEN p_kind = 'given' THEN 'Say why this member gets the credit. Only the organizers see it.' ELSE 'Say why the credit is taken back. Only the organizers see it.' END
+      USING ERRCODE = 'invalid_parameter_value', HINT = 'field:reason';
   END IF;
   IF char_length(v_reason) > 500 THEN
     RAISE EXCEPTION 'Keep the reason to 500 characters.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:reason';
   END IF;
+  -- its own statement: everything below sees every movement committed before the lock was granted
   PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
-  v_balance := storefront.member_credit_balance(v_id);
-  IF v_amount > v_balance THEN
-    RAISE EXCEPTION 'Only $% of this member''s credit is unspent, so that is the most you can take back.', to_char(v_balance, 'FM999999990.00')
-      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:amount';
+
+  SELECT e.id, e.auth_user_id, e.kind, e.amount_usd INTO v_prev
+  FROM storefront.member_credit_entries e WHERE e.op_token = v_token;
+  IF FOUND THEN
+    IF v_prev.auth_user_id = v_id AND v_prev.kind = p_kind AND v_prev.amount_usd = v_amount THEN
+      -- the same request sent again (its first answer was lost): nothing more is written
+      RETURN QUERY SELECT v_prev.id::bigint, v_id::text, v_amount, storefront.member_credit_balance(v_id), true;
+      RETURN;
+    END IF;
+    RAISE EXCEPTION 'That request was already used for another change. Reload the page, then try again.'
+      USING ERRCODE = 'unique_violation', HINT = 'field:op_token';
   END IF;
+
+  IF p_kind = 'taken_back' THEN
+    v_balance := storefront.member_credit_balance(v_id);
+    IF v_amount > v_balance THEN
+      RAISE EXCEPTION 'Only $% of this member''s credit is unspent, so that is the most you can take back.', to_char(v_balance, 'FM999999990.00')
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:amount';
+    END IF;
+  END IF;
+
   PERFORM set_config('storefront.credit_writer', 'organizers', true);
-  INSERT INTO storefront.member_credit_entries (auth_user_id, kind, amount_usd, reason, actor)
-  VALUES (v_id, 'taken_back', v_amount, v_reason, v_actor)
+  INSERT INTO storefront.member_credit_entries (auth_user_id, kind, amount_usd, reason, actor, op_token)
+  VALUES (v_id, p_kind, v_amount, v_reason, v_actor, v_token)
   RETURNING id INTO v_entry;
   PERFORM set_config('storefront.credit_writer', '', true);
   INSERT INTO public.audit_log (table_name, row_pk, action, actor, new_data)
-  VALUES ('storefront.member_credit_entries', v_entry::text, 'member_credit_taken_back', v_actor,
-          jsonb_build_object('member', v_id, 'amount_usd', v_amount, 'reason', v_reason, 'balance_before', v_balance));
-  RETURN QUERY SELECT v_entry, v_id::text, v_amount, storefront.member_credit_balance(v_id);
+  VALUES ('storefront.member_credit_entries', v_entry::text,
+          CASE WHEN p_kind = 'given' THEN 'member_credit_given' ELSE 'member_credit_taken_back' END, v_actor,
+          jsonb_build_object('member', v_id, 'amount_usd', v_amount, 'reason', v_reason, 'op_token', v_token)
+            || CASE WHEN p_kind = 'taken_back' THEN jsonb_build_object('balance_before', v_balance) ELSE '{}'::jsonb END);
+  RETURN QUERY SELECT v_entry, v_id::text, v_amount, storefront.member_credit_balance(v_id), false;
 END
+$fn$;
+
+-- p_op_token: the organizers' screen mints one per confirmed request and sends
+-- it again on a retry (a replay returns the first result, replayed = true)
+CREATE OR REPLACE FUNCTION storefront.give_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
+RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric, replayed boolean)
+LANGUAGE sql AS $fn$
+  SELECT * FROM storefront.member_credit_move('given', p_member_id, p_amount, p_reason, p_actor, p_op_token)
+$fn$;
+
+CREATE OR REPLACE FUNCTION storefront.take_back_member_credit(p_member_id text, p_amount text, p_reason text, p_actor text, p_op_token text)
+RETURNS TABLE (entry_id bigint, member_id text, amount_usd numeric, balance_usd numeric, replayed boolean)
+LANGUAGE sql AS $fn$
+  SELECT * FROM storefront.member_credit_move('taken_back', p_member_id, p_amount, p_reason, p_actor, p_op_token)
 $fn$;
 
 -- ── Ops: the spent credit as the order's one member-credit row ──────────
@@ -390,6 +429,54 @@ DROP TRIGGER IF EXISTS order_credits_member_credit_guard ON public.order_credits
 CREATE TRIGGER order_credits_member_credit_guard
   BEFORE INSERT OR UPDATE OR DELETE ON public.order_credits
   FOR EACH ROW EXECUTE FUNCTION public.order_credits_member_credit_guard();
+
+-- When a storefront order's credit goes DOWN (an edit, a cancel), Ops' copy
+-- is lowered in the same transaction: Ops' due only ever errs high, so an
+-- importer that does not run the sync can never leave an order reading more
+-- paid than it is. The row is matched as the import proves it (raw_import's
+-- storefront id, same campaign, same number) and locked; no 42001 here (an
+-- Ops writer that holds 42001 never waits on a storefront order row while
+-- it holds this credit row), and a write-off is left alone (it forgives
+-- less of a larger due: still short, never paid). A credit that goes UP
+-- reaches Ops at the next import.
+CREATE OR REPLACE FUNCTION storefront.gb_order_credit_lower_ops()
+RETURNS trigger LANGUAGE plpgsql AS $fn$
+DECLARE
+  v_row record;
+BEGIN
+  IF NOT (NEW.credit_usd < OLD.credit_usd) THEN
+    RETURN NULL;
+  END IF;
+  SELECT oc.id, oc.order_id, oc.amount_usd INTO v_row
+  FROM public.orders lo
+  JOIN public.order_credits oc ON oc.order_id = lo.id AND oc.source = 'member_credit'
+  WHERE lo.group_buy_id = NEW.group_buy_id
+    AND lo.order_number = NEW.order_number
+    AND lo.raw_import->>'source' = 'storefront'
+    AND lo.raw_import->>'storefront_order_id' = NEW.id::text
+  FOR UPDATE OF oc;
+  IF NOT FOUND OR v_row.amount_usd <= NEW.credit_usd THEN
+    RETURN NULL;
+  END IF;
+  PERFORM set_config('snd.member_credit_sync', 'on', true);
+  IF NEW.credit_usd = 0 THEN
+    DELETE FROM public.order_credits oc WHERE oc.id = v_row.id;
+  ELSE
+    UPDATE public.order_credits oc SET amount_usd = NEW.credit_usd WHERE oc.id = v_row.id;
+  END IF;
+  PERFORM set_config('snd.member_credit_sync', '', true);
+  INSERT INTO public.audit_log (table_name, row_pk, action, actor, old_data, new_data)
+  VALUES ('order_credits', v_row.id::text, 'member_credit_lowered', 'storefront order ' || NEW.order_number,
+          jsonb_build_object('order_id', v_row.order_id, 'amount_usd', v_row.amount_usd),
+          jsonb_build_object('order_id', v_row.order_id, 'amount_usd', NEW.credit_usd, 'storefront_order_id', NEW.id));
+  RETURN NULL;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS orders_credit_lower_ops ON storefront.orders;
+CREATE TRIGGER orders_credit_lower_ops
+  AFTER UPDATE OF credit_usd, status ON storefront.orders
+  FOR EACH ROW EXECUTE FUNCTION storefront.gb_order_credit_lower_ops();
 
 -- sync_storefront_member_credit(order, actor): the order's member-credit row
 -- set to what its storefront order's credit_usd says now. Lock 42001 on the

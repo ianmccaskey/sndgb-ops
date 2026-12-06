@@ -1211,7 +1211,9 @@ where the code fails to honour one; do not propose replacing the decision.
   never expires, the member is emailed). `storefront.member_credit_entries`
   is the ledger (given / taken_back by the organizers through
   `give_member_credit` / `take_back_member_credit`, owner-only, from P2
-  Collective Orders → Members; spent / returned written only by the order
+  Collective Orders → Members, each with a one-time request key `op_token`
+  so a retried request returns its first result instead of moving the
+  credit twice; spent / returned written only by the order
   triggers when an order's `credit_usd` changes), rows never change or go
   away (the "credit added" email stamps `notified_at` once), and the
   balance (`member_credit_balance`) never goes below zero: every movement
@@ -1233,7 +1235,12 @@ where the code fails to honour one; do not propose replacing the decision.
   it all) and P&L books it as "Customer credits" against that buy; an
   operator cannot add, change or remove that row (trigger;
   `deleteOrderCredit` skips it), and `v_storefront_import_rows` keeps a
-  live row due while its copy here does not carry its credit. Flag a payment
+  live row due while its copy here does not carry its credit. Ops' copy only
+  ever errs short: when an order's credit goes DOWN (an edit, a cancel), the
+  order trigger lowers the Ops row in the same transaction
+  (`gb_order_credit_lower_ops`), so no importer, old or new, can leave an
+  order reading more paid than it is; a credit that goes up reaches Ops at the
+  next import. Flag a payment
   lane that asks for `total_usd` on a credited group-buy order, a writer of
   the ledger other than the functions and triggers, a credit path into PRT
   or a member's shop, or an Ops reader that counts a member credit as money
