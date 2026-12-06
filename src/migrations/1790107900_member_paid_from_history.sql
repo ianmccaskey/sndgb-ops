@@ -50,17 +50,19 @@
  * Whether a JSON amount (as text) is a plain number above zero. One CASE, so
  * the cast runs only after the shape check: Postgres does not promise to
  * evaluate an AND's sides in order, and a malformed amount must read as
- * "not positive", never fail the read.
+ * "not positive", never fail the read. The shape is bounded (40 digits each
+ * side, a 3-digit exponent: at most 1e999, which numeric holds), so no
+ * accepted value can overflow the cast either.
  */
 CREATE OR REPLACE FUNCTION storefront.json_amount_positive(p_amount text)
 RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT CASE WHEN p_amount ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' THEN p_amount::numeric > 0 ELSE false END
+  SELECT CASE WHEN p_amount ~ '^[0-9]{1,40}(\.[0-9]{1,40})?([eE][-+]?[0-9]{1,3})?$' THEN p_amount::numeric > 0 ELSE false END
 $$;
 
 /** Whether a JSON amount is a well-formed zero; a missing or malformed amount is NOT (its value is unknown). */
 CREATE OR REPLACE FUNCTION storefront.json_amount_zero(p_amount text)
 RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
-  SELECT CASE WHEN p_amount ~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' THEN p_amount::numeric = 0 ELSE false END
+  SELECT CASE WHEN p_amount ~ '^[0-9]{1,40}(\.[0-9]{1,40})?([eE][-+]?[0-9]{1,3})?$' THEN p_amount::numeric = 0 ELSE false END
 $$;
 
 -- One row per (claim that stands, sending address that is not ours).
@@ -89,7 +91,8 @@ CROSS JOIN LATERAL (
   FROM (SELECT COALESCE(NULLIF(p.onchain->>'network', ''), p.rail::text) AS network) r
 ) n
 -- the tokens behind the money: what the wallet KEPT (onchain.gains above 0), the stablecoins among them when
--- there are any, else the rest (a native coin). A claim recorded before the storefront kept gains (three, on
+-- there are any, else the network's own coin (ETH on Ethereum and Base, SOL on Solana) and nothing else, the
+-- rule Ops' countedTokens follows. A claim recorded before the storefront kept gains (three, on
 -- 2026-11-05…10) has no proof of what stayed, so it names no sender: an empty list, never "every transfer"
 CROSS JOIN LATERAL (
   SELECT CASE WHEN jsonb_typeof(p.onchain->'gains') IS DISTINCT FROM 'array' THEN '{}'::text[]
@@ -97,8 +100,10 @@ CROSS JOIN LATERAL (
                 NULLIF(ARRAY(SELECT g->>'token' FROM jsonb_array_elements(p.onchain->'gains') g
                              WHERE g->>'token' IN ('USDC', 'USDT', 'PYUSD')
                                AND storefront.json_amount_positive(g->>'amount')), '{}'),
+                -- no stablecoin kept: the network's own coin alone, never another token that happened to arrive
                 ARRAY(SELECT g->>'token' FROM jsonb_array_elements(p.onchain->'gains') g
-                      WHERE storefront.json_amount_positive(g->>'amount')))
+                      WHERE g->>'token' = CASE WHEN n.network = 'sol' THEN 'SOL' ELSE 'ETH' END
+                        AND storefront.json_amount_positive(g->>'amount')))
          END AS tokens
 ) k
 -- a sender is the `from` of a transfer INTO the wallet (onchain.transfers is the inbound list) that carried
