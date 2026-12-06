@@ -119,15 +119,17 @@ CROSS JOIN LATERAL (
   ) x
   WHERE (jsonb_typeof(p.onchain->'outgoing') = 'array'
          AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p.onchain->'outgoing') o
-                         WHERE o->>'token' = x.token
+                         -- an entry naming no token may have been this one
+                         WHERE (o->>'token' = x.token OR btrim(COALESCE(o->>'token', '')) = '')
                            -- a missing or malformed amount out counts as money that left
                            AND (o->>'amount' IS NULL OR o->>'amount' !~ '^[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$' OR storefront.json_amount_positive(o->>'amount'))))
-     -- one address alone: every transfer of the token that is not a clear zero, a missing or malformed
-     -- amount or a missing sender included, must come from it; anything else leaves whose money it was open
+     -- one address alone: every transfer of the token (or naming no token) that is not a clear zero, a
+     -- missing or malformed amount or a missing sender included, must come from it; anything else leaves
+     -- whose money it was open
      OR (SELECT count(DISTINCT CASE WHEN btrim(COALESCE(t2->>'from', '')) = '' THEN '(no sender named)'
                                     ELSE storefront.customer_wallet_key(n.chain, t2->>'from') END)
          FROM jsonb_array_elements(p.onchain->'transfers') t2
-         WHERE t2->>'token' = x.token
+         WHERE (t2->>'token' = x.token OR btrim(COALESCE(t2->>'token', '')) = '')
            AND NOT storefront.json_amount_zero(t2->>'amount')) = 1
 ) s
 WHERE p.status IN ('verified', 'mismatch')
