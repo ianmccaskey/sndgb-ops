@@ -627,17 +627,15 @@ where the code fails to honour one; do not propose replacing the decision.
   `storefront.v_payment_senders` turns that into one row per standing
   claim (verified or mismatch; never rejected, pending, an organizer's
   recorded swap or a `self_signed` claim) and its ONE sender
-  (`1790108300`): the kept money is a token the wallet KEPT (its
+  (`1790108500`, after `1790108300` / `1790108400`): EVERY inbound
+  transfer in the transaction that is not a well-formed zero, whatever
+  its token, must come from one named address, and that address must
+  have sent a readable positive amount of a token the wallet KEPT (its
   stablecoins, else the network's coin when that is all it kept; a claim
-  recorded before the storefront kept `gains` names none), and every
-  inbound transfer that could be it — a kept token's, or one whose token
-  the storefront never names — that is not a well-formed zero must come
-  from one named address; two such senders (a second payer, a stranger's
-  positive dust), an unnamed sender or an unreadable entry name nobody.
-  When anything left the wallet (or the outflow is not recorded), money
-  may have changed token, so every non-zero inbound transfer of ANY
-  token must come from that address (`1790108400`).
-  Never one of our wallets (`customer_wallet_is_ours` for
+  recorded before the storefront kept `gains` names none). Two senders of
+  anything (a second payer, a stranger's positive dust, a swap
+  counterparty), an unnamed sender or an unreadable entry name nobody; a
+  zero-value poisoning send blocks nothing. Never one of our wallets (`customer_wallet_is_ours` for
   that member, so a seller's own shop wallet stays theirs, flagged
   `own_shop`). Saved wallets show beside it and are rechecked the same
   way at read time (`now_ours`, counted for no one). Readers are
