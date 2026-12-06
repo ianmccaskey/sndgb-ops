@@ -40,6 +40,9 @@ function updateGroupBuy() {
         -- than are stored saves nothing (no row), instead of putting its copy back over a newer save
         AND (NULLIF({{params.expected_shipping_tiers}}::text, '') IS NULL
              OR shipping_tiers = NULLIF({{params.expected_shipping_tiers}}::text, '')::jsonb)
+        -- the same for the direct-ship size (1790107700): 'off' = the tab loaded none, '' = not checked (base44)
+        AND (NULLIF({{params.expected_direct_ship_over_kits}}::text, '') IS NULL
+             OR COALESCE(direct_ship_over_kits::text, 'off') = NULLIF({{params.expected_direct_ship_over_kits}}::text, ''))
       RETURNING group_buys.id
     `,
   });

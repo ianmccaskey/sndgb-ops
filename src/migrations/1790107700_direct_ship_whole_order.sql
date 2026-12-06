@@ -24,10 +24,12 @@
 --
 -- p2collective.app prices and offers it (lib/pricing.ts, the order builder,
 -- placement and edits under 42010), and Ops' "Add order" for a member sends
--- through the same placement. The rule is also bound here for every writer of
--- storefront.order_items: storefront.assert_direct_ship_order(order), run at
--- commit by a deferred constraint trigger when a line is added, removed or
--- changes quantity, product, order or direct flag. It judges the order as the
+-- through the same placement. The rule is also bound here for every writer:
+-- storefront.assert_direct_ship_order(order), run at commit by deferred
+-- constraint triggers when a line of storefront.order_items is added, removed
+-- or changes quantity, product, order or direct flag, and when an order is
+-- brought back from cancelled or moved to another campaign (any other order
+-- change, a payment or a cancel, is not judged). It judges the order as the
 -- transaction leaves it, with the campaign's number and lines as they stand
 -- then; a number, a line's freight or a product's digital flag changed later
 -- reaches the orders written after it, never an order nobody edits (like the
@@ -35,15 +37,23 @@
 -- choice per line, is refused at commit on such a campaign instead of placing
 -- a mixed order, so no writer mark is needed.
 --
--- Lock: one advisory key for every check, one-bigint
--- hashtextextended('direct_whole_orders', 42080), exclusive, taken only once
--- the order's campaign has a number, BEFORE the lines are read (a new
--- statement, so it sees what the transaction it waited for committed): two
--- transactions changing one order's lines are checked one after the other,
--- the second seeing the first. One key, not one per order, for the reason
--- 1790107100 gives: a transaction's deferred checks run in the order its row
--- events were queued, so per-order keys could deadlock two transactions that
--- touch two orders. No row lock is taken at commit.
+-- The MODE (per line, or whole order) cannot switch while the campaign has a
+-- live order shipping anything direct, here or in Ops' imported copy
+-- (group_buys_direct_ship_mode): its vendor freight would be counted again
+-- under the other rule. The number itself may change while the mode stays.
+--
+-- Lock: the commit-time order checks share ONE advisory key, the one-bigint
+-- hashtextextended('ship_box_orders', 42060) of 1790107100's box rule, which
+-- every line write already takes at commit. The check takes it exclusive
+-- FIRST and only then reads the campaign's number, the order and its lines,
+-- each a new statement, so it sees what the transaction it waited for
+-- committed; a change of a campaign's number takes the same key before it
+-- looks for direct orders. So an order check and a number change are judged
+-- one after the other: the later one sees the earlier. One key, not one per
+-- order or campaign, for the reason 1790107100 gives (a transaction's deferred
+-- checks run in the order its row events were queued), and the same key as
+-- the box rule, so the two commit-time checks can never take two keys in
+-- opposite orders. No row lock is taken at commit.
 --
 -- v_direct_freight (Ops' own copy, public.order_items, as imported): on a
 -- campaign with a number, the direct lines of one order that one vendor ships
@@ -52,7 +62,8 @@
 -- view keeps one row per campaign line and its columns: a group's boxes and
 -- freight sit on its first physical line (lowest campaign line id), which
 -- every reader sums per vendor and campaign anyway. Campaigns without a
--- number are counted per line exactly as before.
+-- number are counted per line exactly as before, and since the mode can't
+-- switch under live direct orders, no order's freight is ever repacked.
 
 ALTER TABLE public.group_buys
   ADD COLUMN IF NOT EXISTS direct_ship_over_kits integer;
@@ -76,18 +87,13 @@ DECLARE
   v_kits numeric;
   v_mismatch boolean;
 BEGIN
-  SELECT gb.direct_ship_over_kits INTO v_over
+  -- the key first: every read below is a new statement after it
+  PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_orders', 42060));
+  SELECT gb.direct_ship_over_kits, o.status::text, o.order_number INTO v_over, v_status, v_number
   FROM storefront.orders o JOIN public.group_buys gb ON gb.id = o.group_buy_id
   WHERE o.id = p_order_id;
-  -- no order (deleted with its lines), or direct ship chosen per line
-  IF NOT FOUND OR v_over IS NULL THEN
-    RETURN;
-  END IF;
-  PERFORM pg_advisory_xact_lock(hashtextextended('direct_whole_orders', 42080));
-  -- new statements after the key: what the transaction it waited for committed
-  SELECT o.status::text, o.order_number INTO v_status, v_number
-  FROM storefront.orders o WHERE o.id = p_order_id;
-  IF NOT FOUND OR v_status = 'cancelled' THEN
+  -- no order (deleted with its lines), direct ship chosen per line, or a cancelled order
+  IF NOT FOUND OR v_over IS NULL OR v_status = 'cancelled' THEN
     RETURN;
   END IF;
   SELECT COALESCE(bool_or(i.direct_ship), false),
@@ -135,6 +141,64 @@ CREATE CONSTRAINT TRIGGER order_items_direct_ship_whole_order
   AFTER INSERT OR DELETE OR UPDATE OF qty, direct_ship, group_buy_product_id, order_id ON storefront.order_items
   DEFERRABLE INITIALLY DEFERRED
   FOR EACH ROW EXECUTE FUNCTION storefront.order_items_direct_ship_whole_order();
+
+-- an order brought back from cancelled, or moved to another campaign, is judged
+-- like a line write (no other order change is: a payment never re-judges it)
+CREATE OR REPLACE FUNCTION storefront.orders_direct_ship_whole_order() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  PERFORM storefront.assert_direct_ship_order(NEW.id);
+  RETURN NULL;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS orders_direct_ship_whole_order ON storefront.orders;
+CREATE CONSTRAINT TRIGGER orders_direct_ship_whole_order
+  AFTER UPDATE OF status, group_buy_id ON storefront.orders
+  DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW
+  WHEN ((OLD.status::text = 'cancelled' AND NEW.status::text <> 'cancelled') OR OLD.group_buy_id IS DISTINCT FROM NEW.group_buy_id)
+  EXECUTE FUNCTION storefront.orders_direct_ship_whole_order();
+
+-- A campaign's number: taken under the order checks' key, and the mode (per
+-- line or whole order) fixed while any live order of the campaign ships
+-- anything direct, on the storefront or in Ops' imported copy.
+CREATE OR REPLACE FUNCTION public.group_buys_direct_ship_mode() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+  IF NEW.direct_ship_over_kits IS NOT DISTINCT FROM OLD.direct_ship_over_kits THEN
+    RETURN NEW;
+  END IF;
+  -- an order check in flight commits first, and this number reaches the orders written after it;
+  -- one that runs later reads this number
+  PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_orders', 42060));
+  IF (OLD.direct_ship_over_kits IS NULL) <> (NEW.direct_ship_over_kits IS NULL)
+     AND (EXISTS (SELECT 1
+                  FROM storefront.order_items i
+                  JOIN storefront.orders o ON o.id = i.order_id
+                  WHERE o.group_buy_id = NEW.id AND i.direct_ship AND o.status::text <> 'cancelled')
+          OR EXISTS (SELECT 1
+                     FROM public.order_items oi
+                     JOIN public.orders o ON o.id = oi.order_id
+                     JOIN public.group_buy_products gbp ON gbp.id = oi.group_buy_product_id
+                     WHERE gbp.group_buy_id = NEW.id AND oi.direct_ship AND oi.removed_at IS NULL
+                       AND o.status NOT IN ('cancelled', 'refunded'))) THEN
+    IF OLD.direct_ship_over_kits IS NULL THEN
+      RAISE EXCEPTION 'Orders on this group buy already ship direct line by line, so direct ship can''t become one choice per order now: their vendor freight would be counted again. Leave the size blank.'
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:directShipOverKits';
+    ELSE
+      RAISE EXCEPTION 'Orders on this group buy already ship direct as whole orders, so direct ship can''t go back to a choice per line now. Change the size instead of clearing it.'
+        USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:directShipOverKits';
+    END IF;
+  END IF;
+  RETURN NEW;
+END
+$fn$;
+
+DROP TRIGGER IF EXISTS group_buys_direct_ship_mode ON public.group_buys;
+CREATE TRIGGER group_buys_direct_ship_mode
+  BEFORE UPDATE OF direct_ship_over_kits ON public.group_buys
+  FOR EACH ROW EXECUTE FUNCTION public.group_buys_direct_ship_mode();
 
 -- Freight: per box group (see the header). Same columns, same types, same
 -- grain (one row per campaign line), so v_vendor_balances, v_group_buy_pnl and

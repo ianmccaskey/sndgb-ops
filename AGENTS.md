@@ -353,13 +353,21 @@ where the code fails to honour one; do not propose replacing the decision.
   `directShipRefusal`, under the campaign lock), Ops' Add order
   (`MemberOrderDialog`) sends the same, and
   `storefront.assert_direct_ship_order` binds it for every writer at
-  commit (deferred trigger on `storefront.order_items`, key 42080). A
-  size, a line's freight or a product's digital flag changed later
-  reaches orders written after it only. `v_direct_freight` counts such a
+  commit (deferred triggers on `storefront.order_items`, and on
+  `storefront.orders` for an order brought back from cancelled or moved
+  to another campaign; the commit-time order key `'ship_box_orders'`,
+  42060, taken before it reads the size). A size, a line's freight or a
+  product's digital flag changed later reaches orders written after it
+  only; the MODE (per line or whole order) can't switch while the
+  campaign has a live direct order (`group_buys_direct_ship_mode`), so no
+  order's freight is ever counted again. `v_direct_freight` counts such a
   campaign's boxes per order, vendor, rate and box size (the group's
   boxes on its first physical line); every other campaign per line, as
-  before. Flag a per-line direct choice on such a campaign, a count that
-  includes COA, or a freight reader that counts such a campaign per line.
+  before. Campaign Setup saves the size compare-and-set
+  (`expected_direct_ship_over_kits`), like the shipping steps. Flag a
+  per-line direct choice on such a campaign, a count that includes COA, a
+  freight reader that counts such a campaign per line, or a check that
+  reads the size before taking the key.
 - **A storefront order's shipping steps up with the kits WE ship**
   (`1790106900`, Ian 2026-12-04: "0-30 kits is $10, 31-60 is $20 etc"; he
   chose the kits we ship). `group_buys.shipping_fee_usd` is every order's

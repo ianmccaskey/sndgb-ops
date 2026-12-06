@@ -107,6 +107,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
   const [gbNextDay, setGbNextDay] = useState('');
   // direct ship as one choice per order, for orders of more than this many physical kits (1790107700); '' = per line
   const [gbDirectOver, setGbDirectOver] = useState('');
+  // the stored size changed elsewhere while a size typed here was unsaved: both kept apart, nothing saved
+  const [directConflict, setDirectConflict] = useState(false);
   // the stored steps changed (another tab or operator) while steps typed here were unsaved: both kept apart, nothing saved
   const [tierConflict, setTierConflict] = useState(false);
   const [gbMsg, setGbMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -139,7 +141,7 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       secondDay: setGbSecondDay, nextDay: setGbNextDay, directOver: setGbDirectOver,
     };
     const prev = seeded.current && seeded.current.id === Number(groupBuy.id) ? seeded.current.v : null;
-    if (!prev) setTierConflict(false);
+    if (!prev) { setTierConflict(false); setDirectConflict(false); }
     for (const k of Object.keys(stored)) {
       if (prev && prev[k] === stored[k]) continue;
       // Shipping steps typed here and not saved are kept when the stored steps change elsewhere:
@@ -147,6 +149,11 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       if (k === 'tiers' && prev) {
         if (sameSteps(gbTiers, parseTiers(stored.tiers))) { setTierConflict(false); continue; }
         if (!sameSteps(gbTiers, parseTiers(prev.tiers))) { setTierConflict(true); continue; }
+      }
+      // the direct-ship size the same way (1790107700, Codex): a size typed here is never overwritten unseen
+      if (k === 'directOver' && prev) {
+        if (directOverOf(gbDirectOver) === stored.directOver) { setDirectConflict(false); continue; }
+        if (directOverOf(gbDirectOver) !== prev.directOver) { setDirectConflict(true); continue; }
       }
       setters[k](stored[k]);
     }
@@ -184,6 +191,10 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       setGbMsg({ ok: false, text: 'A faster-shipping price is dollars and cents above $0 (at most $1,000). Leave it blank to not offer it.' });
       return;
     }
+    if (directConflict) {
+      setGbMsg({ ok: false, text: 'The direct-ship size was changed elsewhere while you were editing it. Pick "Use the saved size", then make your change again.' });
+      return;
+    }
     if (!directOverOk(gbDirectOver)) {
       setGbMsg({ ok: false, text: 'The direct-ship order size is a whole number of kits from 0 to 999. Leave it blank to let members choose direct ship per line.' });
       return;
@@ -204,13 +215,15 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
         ups_next_day_air_usd: platformOf(groupBuy) === 'base44' ? '' : gbNextDay.trim() === '' ? 'off' : String(Number(gbNextDay)),
         // direct ship per order (1790107700): 'off' = per line again; a base44 campaign sends '' (kept as stored)
         direct_ship_over_kits: platformOf(groupBuy) === 'base44' ? '' : gbDirectOver.trim() === '' ? 'off' : String(Number(gbDirectOver)),
+        // saved only while the stored size is still the one this page loaded
+        expected_direct_ship_over_kits: platformOf(groupBuy) === 'base44' ? '' : directOverOf(groupBuy.direct_ship_over_kits) || 'off',
         cash_processor_fee_pct: Number(gbCashPct), reconcile_tolerance_usd: Number(gbTolerance),
         notes: groupBuy.notes || '',
       }) as { id: number | string }[] | { id: number | string } | null;
       reloadGroupBuys();
       const row = Array.isArray(res) ? res[0] : res;
       if (!row) {
-        setGbMsg({ ok: false, text: 'Nothing was saved: the shipping steps were changed elsewhere since this page loaded. The page now shows them; check them and save again.' });
+        setGbMsg({ ok: false, text: 'Nothing was saved: the shipping steps or the direct-ship size were changed elsewhere since this page loaded. The page now shows them; check them and save again.' });
         return;
       }
       setGbMsg({ ok: true, text: 'Saved.' });
@@ -319,6 +332,12 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
                 A change reaches new orders and edits, never an order already placed.
               </p>
             </div>
+            {directConflict && (
+              <div role="alert" className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">
+                <p>The direct-ship size was changed elsewhere while you were editing it{directOverOf(groupBuy.direct_ship_over_kits) ? `: it is now ${directOverOf(groupBuy.direct_ship_over_kits)}` : ': it is now per line'}. Yours is below, unsaved; the campaign is not saved until you pick the saved size.</p>
+                <Button size="sm" variant="outline" onClick={() => { setGbDirectOver(directOverOf(groupBuy.direct_ship_over_kits)); setDirectConflict(false); setGbMsg(null); }}>Use the saved size</Button>
+              </div>
+            )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               <Field label="Whole order, over kits">
                 <Input inputMode="numeric" placeholder="per line" value={gbDirectOver} onChange={e => setGbDirectOver(e.target.value)} className="h-9 w-full" />
