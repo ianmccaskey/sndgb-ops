@@ -38,6 +38,11 @@ describe('payersOf: who sent the money the receiving wallet kept, apart from who
     // a transfer from the wallet to itself moves nothing and leaves nothing
     expect(payersOf([t(MEMBER, OURS, 5), t(OURS, OURS, 5)], 'eth', OURS, [], ['USDC']).keptAttributable).toBe(true);
   });
+  test('a zero-value transfer is no payment: it names no sender and leaves nothing', () => {
+    // the saved address "sends" 0 USDC (an address-poisoning pattern) beside a stranger's 100
+    const r = payersOf([t(MEMBER, OURS, 0), t(RELAYER, OURS, 100), t(OURS, ROUTER, 0)], 'eth', OURS, [RELAYER], ['USDC']);
+    expect(r).toEqual({ senders: [RELAYER], sendersComplete: true, keptAttributable: true, signers: [RELAYER] });
+  });
   test('Solana addresses compare exactly', () => {
     expect(payersOf([t(SOL_MEMBER, SOL_OURS)], 'sol', SOL_OURS, [SOL_MEMBER.toLowerCase()], ['USDC'])).toEqual({ senders: [SOL_MEMBER], sendersComplete: true, keptAttributable: true, signers: [SOL_MEMBER.toLowerCase()] });
   });

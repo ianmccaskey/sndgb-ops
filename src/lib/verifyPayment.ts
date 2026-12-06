@@ -177,10 +177,11 @@ export function payersOf(transfers: NetTransfer[], network: WalletNetwork, walle
     }
     return out;
   };
-  // a transfer from the wallet to itself moves nothing: neither paying nor leaving
-  const self = (t: NetTransfer) => key(t.to ?? '') === target && key(t.from ?? '') === target;
-  const paying = transfers.filter(t => kept.has(t.token) && key(t.to ?? '') === target && !self(t));
-  const leaving = transfers.some(t => kept.has(t.token) && key(t.from ?? '') === target && !self(t));
+  // a transfer from the wallet to itself moves nothing: neither paying nor leaving. Nor does one of
+  // zero value (address-poisoning scams send those from look-alike addresses): only money moved counts
+  const moves = (t: NetTransfer) => Number.isFinite(t.amount) && t.amount > 0 && !(key(t.to ?? '') === target && key(t.from ?? '') === target);
+  const paying = transfers.filter(t => kept.has(t.token) && moves(t) && key(t.to ?? '') === target);
+  const leaving = transfers.some(t => kept.has(t.token) && moves(t) && key(t.from ?? '') === target);
   return {
     senders: list(paying.map(t => t.from)),
     sendersComplete: paying.every(t => !!t.from && !!t.from.trim()),
