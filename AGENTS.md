@@ -863,7 +863,8 @@ where the code fails to honour one; do not propose replacing the decision.
   (`orders_remote_shipping_check` accepts $0 on a part while another live
   part carries it); a faster UPS label is paid by the part that chose it
   and the others ride in its box. Cancelling a part moves what the rest owe
-  onto the earliest part that can still change, as the organizer fee moves.
+  onto the earliest part that can still change, as the organizer fee moves;
+  with none and the rest still owing it, the cancel is refused.
   `orders_group_writer` refuses an addition, or a write of a part's
   shipping, speed or cancel, from a transaction without
   `storefront.order_group = 'additions-1'`, so an older build can't price a
