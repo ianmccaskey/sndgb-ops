@@ -1220,8 +1220,11 @@ where the code fails to honour one; do not propose replacing the decision.
   member has at most one open request, the same on every screen
   (`member_credit_open_request`), carrying it out again replays the first
   result, and it expires 15 minutes after it opened (clock read after the
-  lock), so a lost answer, a closed dialog or a second tab can never move
-  the credit twice; spent / returned written only by the order
+  lock); the form's client key makes a retried or late start return its own
+  request even once closed, and the same kind and amount carried out in the
+  last 10 minutes comes back as `repeat` until the organizer confirms, so a
+  lost answer, a closed dialog or a second tab can never move the credit
+  twice; spent / returned written only by the order
   triggers when an order's `credit_usd` changes), rows never change or go
   away (the "credit added" email stamps `notified_at` once), and the
   balance (`member_credit_balance`) never goes below zero: every movement

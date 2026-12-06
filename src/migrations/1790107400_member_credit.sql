@@ -282,12 +282,14 @@ CREATE TRIGGER store_orders_credit_ledger
 -- ── the organizers' requests (P2 Collective Orders → Members) ───────────
 --
 -- A give or take-back is a REQUEST recorded here first, then carried out:
---   member_credit_start(member, kind, amount, reason, actor) records it and
---     returns its key — or, when the member already has an open request
---     (not carried out, not cancelled, under 15 minutes old), returns THAT one
---     unchanged (started = false): one open request per member, decided under
---     the member's credit lock, so two tabs or two organizers can never both
---     start one;
+--   member_credit_start(member, kind, amount, reason, actor, client key,
+--     repeat ok) records it and returns its key. The form's client key makes
+--     a retry (or a late copy) return the SAME request, open or closed; an
+--     open request of the member's comes back instead of a new one (one open
+--     request per member, decided under the member's credit lock); and the
+--     same kind and amount carried out in the last 10 minutes comes back as
+--     'repeat' until the organizer confirms, so two tabs or a stale screen
+--     never repeat a movement silently;
 --   member_credit_carry_out(member, key, actor) applies exactly the recorded
 --     request (kind, amount, reason come from the row, never the caller) and
 --     closes it; the same key again returns the first result (replayed); a
@@ -357,6 +359,8 @@ CREATE TABLE IF NOT EXISTS storefront.member_credit_requests (
   amount_usd   NUMERIC(12,2) NOT NULL CHECK (amount_usd > 0),
   reason       TEXT NOT NULL CHECK (btrim(reason) <> '' AND char_length(reason) <= 500),
   opened_by    TEXT NOT NULL CHECK (btrim(opened_by) <> ''),
+  -- the organizer's form mints it when it opens and sends it with every retry: one intent, one request
+  client_key   UUID NOT NULL UNIQUE,
   opened_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
   closed_how   TEXT CHECK (closed_how IN ('done', 'cancelled')),
   closed_at    TIMESTAMPTZ,
@@ -418,19 +422,35 @@ LANGUAGE sql STABLE AS $fn$
   LIMIT 1
 $fn$;
 
--- p_kind: 'give' | 'take_back'.
-CREATE OR REPLACE FUNCTION storefront.member_credit_start(p_member_id text, p_kind text, p_amount text, p_reason text, p_actor text)
-RETURNS TABLE (op_token uuid, kind text, amount_usd numeric, reason text, opened_by text, expires_at timestamptz, started boolean)
+-- p_kind: 'give' | 'take_back'. p_client_key: a UUID the organizer's form mints
+-- when it opens and sends with every retry of this one intent. p_repeat_ok:
+-- the organizer confirmed a second identical movement (see 'repeat').
+-- outcome:
+--   started    — recorded now; the caller carries it out
+--   yours      — this client key already started a request (a retry whose
+--                first answer was lost, or one that arrives late): THAT
+--                request, open or closed (closed_how), never a second one
+--   other_open — another request is open for the member: that one, for the
+--                screen to show (carry out or cancel it first)
+--   repeat     — the same kind and amount was carried out for this member in
+--                the last 10 minutes (repeat_at): nothing recorded until the
+--                organizer confirms with p_repeat_ok — two tabs or a stale
+--                screen never repeat a movement silently
+CREATE OR REPLACE FUNCTION storefront.member_credit_start(p_member_id text, p_kind text, p_amount text, p_reason text, p_actor text, p_client_key text, p_repeat_ok text)
+RETURNS TABLE (outcome text, op_token uuid, kind text, amount_usd numeric, reason text, opened_by text, expires_at timestamptz, closed_how text, repeat_at timestamptz)
 LANGUAGE plpgsql AS $fn$
 DECLARE
   v_id     uuid := storefront.member_credit_member(p_member_id);
   v_kind   text := CASE lower(btrim(coalesce(p_kind, ''))) WHEN 'give' THEN 'given' WHEN 'take_back' THEN 'taken_back' END;
   v_amount numeric := storefront.member_credit_amount(p_amount);
+  v_key    uuid := storefront.member_credit_op_token(p_client_key);
   v_reason text := btrim(coalesce(p_reason, ''));
   v_actor  text := coalesce(nullif(btrim(p_actor), ''), 'admin');
-  v_open   record;
+  v_again  boolean := lower(btrim(coalesce(p_repeat_ok, ''))) = 'true';
+  v_req    record;
   v_new    record;
   v_bal    numeric;
+  v_last   timestamptz;
 BEGIN
   IF v_kind IS NULL THEN
     RAISE EXCEPTION 'member_credit_start: kind is give or take_back, not %', p_kind;
@@ -445,16 +465,40 @@ BEGIN
   -- its own statement: everything below sees every request and movement committed before the lock was granted
   PERFORM pg_advisory_xact_lock(42080, hashtext(v_id::text));
 
-  SELECT r.token, r.kind, r.amount_usd, r.reason, r.opened_by, r.opened_at INTO v_open
+  -- this intent already started a request: that one, whatever became of it
+  SELECT r.token, r.auth_user_id, r.kind, r.amount_usd, r.reason, r.opened_by, r.opened_at, r.closed_how INTO v_req
+  FROM storefront.member_credit_requests r WHERE r.client_key = v_key;
+  IF FOUND THEN
+    IF v_req.auth_user_id <> v_id THEN
+      RAISE EXCEPTION 'Reload the page, then try again.' USING ERRCODE = 'invalid_parameter_value', HINT = 'field:client_key';
+    END IF;
+    RETURN QUERY SELECT 'yours'::text, v_req.token, v_req.kind, v_req.amount_usd, v_req.reason, v_req.opened_by,
+                        v_req.opened_at + storefront.member_credit_request_ttl(), v_req.closed_how, NULL::timestamptz;
+    RETURN;
+  END IF;
+
+  -- one open request per member
+  SELECT r.token, r.kind, r.amount_usd, r.reason, r.opened_by, r.opened_at INTO v_req
   FROM storefront.member_credit_requests r
   WHERE r.auth_user_id = v_id AND r.closed_how IS NULL
     AND clock_timestamp() <= r.opened_at + storefront.member_credit_request_ttl()
   ORDER BY r.opened_at DESC LIMIT 1;
   IF FOUND THEN
-    -- one open request per member: the screen shows this one to send or cancel
-    RETURN QUERY SELECT v_open.token, v_open.kind, v_open.amount_usd, v_open.reason, v_open.opened_by,
-                        v_open.opened_at + storefront.member_credit_request_ttl(), false;
+    RETURN QUERY SELECT 'other_open'::text, v_req.token, v_req.kind, v_req.amount_usd, v_req.reason, v_req.opened_by,
+                        v_req.opened_at + storefront.member_credit_request_ttl(), NULL::text, NULL::timestamptz;
     RETURN;
+  END IF;
+
+  -- the same movement just went through: ask before doing it again
+  IF NOT v_again THEN
+    SELECT max(r.closed_at) INTO v_last
+    FROM storefront.member_credit_requests r
+    WHERE r.auth_user_id = v_id AND r.closed_how = 'done' AND r.kind = v_kind AND r.amount_usd = v_amount
+      AND r.closed_at > clock_timestamp() - interval '10 minutes';
+    IF v_last IS NOT NULL THEN
+      RETURN QUERY SELECT 'repeat'::text, NULL::uuid, v_kind, v_amount, v_reason, v_actor, NULL::timestamptz, NULL::text, v_last;
+      RETURN;
+    END IF;
   END IF;
 
   IF v_kind = 'taken_back' THEN
@@ -466,11 +510,12 @@ BEGIN
   END IF;
 
   PERFORM set_config('storefront.credit_writer', 'organizers', true);
-  INSERT INTO storefront.member_credit_requests (auth_user_id, kind, amount_usd, reason, opened_by)
-  VALUES (v_id, v_kind, v_amount, v_reason, v_actor)
+  INSERT INTO storefront.member_credit_requests (auth_user_id, kind, amount_usd, reason, opened_by, client_key)
+  VALUES (v_id, v_kind, v_amount, v_reason, v_actor, v_key)
   RETURNING token, opened_at INTO v_new;
   PERFORM set_config('storefront.credit_writer', '', true);
-  RETURN QUERY SELECT v_new.token, v_kind, v_amount, v_reason, v_actor, v_new.opened_at + storefront.member_credit_request_ttl(), true;
+  RETURN QUERY SELECT 'started'::text, v_new.token, v_kind, v_amount, v_reason, v_actor,
+                      v_new.opened_at + storefront.member_credit_request_ttl(), NULL::text, NULL::timestamptz;
 END
 $fn$;
 
