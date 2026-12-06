@@ -62,18 +62,19 @@ AS $$
 $$;
 
 -- the recipient name and address an order's label would carry, as one
--- comparable key (equal = the same name at the same door)
+-- comparable key (equal = the same name at the same door). A JSON array, so
+-- no character typed in one field can stand in for a field boundary.
 CREATE OR REPLACE FUNCTION public.order_ship_to_key(o public.orders)
 RETURNS text
 LANGUAGE sql IMMUTABLE
 AS $$
-  SELECT concat_ws('|',
+  SELECT jsonb_build_array(
            public.ship_box_text(o.contact_name),
            public.ship_box_text(o.address_line1),
            public.ship_box_text(o.address_line2),
            public.ship_box_text(o.city),
            upper(btrim(COALESCE(o.state_code, ''))),
-           left(regexp_replace(COALESCE(o.postal_code, ''), '\D', '', 'g'), 5))
+           left(regexp_replace(COALESCE(o.postal_code, ''), '\D', '', 'g'), 5))::text
 $$;
 
 -- NULL for an order that never shares a box; else campaign, customer, name
@@ -87,7 +88,7 @@ AS $$
      AND COALESCE(o.raw_import->>'source', '') = 'storefront'
      AND o.customer_id IS NOT NULL
      AND btrim(COALESCE(o.address_line1, '')) <> ''
-    THEN concat_ws('|', o.group_buy_id::text, o.customer_id::text, public.order_ship_to_key(o))
+    THEN jsonb_build_array(o.group_buy_id, o.customer_id, public.order_ship_to_key(o))::text
   END
 $$;
 

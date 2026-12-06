@@ -151,7 +151,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   // ticked by default, their lines go in this box too, under one label. The
   // database re-proves every one when the box is made and again right before
   // the label is bought.
-  const [rawPeers, peersLoading] = useLoadAction(listShipBoxOrders, [], { order_id: order.id, group_buy_id: groupBuyId ?? '' });
+  const [rawPeers, peersLoading, , reloadPeers] = useLoadAction(listShipBoxOrders, [], { order_id: order.id, group_buy_id: groupBuyId ?? '' }, { enabled: groupBuyId != null });
   const peers = useMemo(() => rows<QueueOrder & { remaining_summary: string | null; remaining_qty: string | number }>(rawPeers)
     .map(p => ({ ...p, id: Number(p.id) })), [rawPeers]);
   const [unpicked, setUnpicked] = useState<Record<number, boolean>>({});
@@ -661,6 +661,13 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   const insuranceFee = boxOrders.reduce((t, o) => t + Math.round(Number(o.shipping_insurance_override_usd ?? o.shipping_insurance_usd ?? 0) * 100), 0) / 100;
   const customerInsured = insuranceFee > 0;
   const [insureBox, setInsureBox] = useState(customerInsured);
+  // the box's other orders load after the dialog opens and the operator may
+  // tick or untick them (1790109100): until the operator sets Insure by hand,
+  // it follows whether any order in the box paid for insurance
+  const [insureTouched, setInsureTouched] = useState(false);
+  useEffect(() => {
+    if (!insureTouched) setInsureBox(customerInsured);
+  }, [customerInsured, insureTouched]);
   const [insuredValue, setInsuredValue] = useState('');
   const [insuredTouched, setInsuredTouched] = useState(false);
   // Shippo's insurance premium rate: $1.27 per $100 of declared value
@@ -678,7 +685,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
   useEffect(() => {
     if (!insuredTouched) setInsuredValue(calcInsuredValue());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [JSON.stringify(qtys), packable.length, insuredTouched]);
+  }, [JSON.stringify(qtys), packable.length, insuredTouched, insuranceFee]);
 
   // (part-out provenance picker removed 2026-08-31 per Ian — box
   // provenance matters on Receiving transfers, not order shipments)
@@ -1004,7 +1011,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
       }
       if (!draftId) {
         setPurchaseMsg(`Draft not saved — nothing was purchased. Possible causes: a quantity exceeds what remains to pack (another box may have just taken it), the order went on hold / its payment state changed, its ship-to address was corrected since the quote, or the ship-from or return address was edited or archived${boxIds.length > 0 ? ', or one of the other orders in this box changed (hold, payment, name or address)' : ''} — reload and re-quote.`);
-        reloadPackable(); reloadShipments();
+        reloadPackable(); reloadShipments(); reloadPeers();
         return;
       }
       // the pre-ship package photos attach to the draft NOW — before any
@@ -1074,7 +1081,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
       const shippedItems = chosen.map(c => ({ order_item_id: Number(c.line.order_item_id), qty: c.qty, sku: c.line.sku_code }));
       onShipped(chosen.map(c => ({ product_id: Number(c.line.product_id), qty: Number(c.qty) })));
       setRatesResult(null); setPickedRate('');
-      reloadPackable(); reloadShipments(); reload();
+      reloadPackable(); reloadShipments(); reloadPeers(); reload();
       const warn = finWarnings(fin);
       if (warn) setPurchaseMsg(warn);
       // an unlinked label is a box Shippo will silently never email
@@ -1138,14 +1145,14 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
       }
       if (!recordedId) {
         setMsg(`Not recorded — possible causes: a quantity exceeds remaining, this tracking number is already on a shipment or transfer from the last 120 days (retyped a label that's already recorded?), the order's hold/payment/address state changed${boxIds.length > 0 ? ' (or that of another order in this box)' : ''}, or the ship-from address was edited. Nothing was saved.`);
-        reloadPackable(); reloadShipments();
+        reloadPackable(); reloadShipments(); reloadPeers();
         return;
       }
       await uploadPendingPhotos(recordedId);
       setManualSuccess(mTracking.trim());
       const shippedItems = chosen.map(c => ({ order_item_id: Number(c.line.order_item_id), qty: c.qty, sku: c.line.sku_code }));
       onShipped(chosen.map(c => ({ product_id: Number(c.line.product_id), qty: Number(c.qty) })));
-      reloadPackable(); reloadShipments(); reload();
+      reloadPackable(); reloadShipments(); reloadPeers(); reload();
       await runPush(recordedId, 0, carrier, mTracking.trim().toUpperCase().replace(/\s/g, ''), shippedItems);
     } finally {
       manualInFlight.current = false;
@@ -1166,7 +1173,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     await uploadPendingPhotos(s.id);
     const items = (s.items || []).map(i => ({ order_item_id: Number(i.order_item_id), qty: String(i.qty), sku: i.sku_code }));
     onShipped((s.items || []).map(i => ({ product_id: Number(i.product_id), qty: Number(i.qty) })));
-    reloadPackable(); reloadShipments(); reload();
+    reloadPackable(); reloadShipments(); reloadPeers(); reload();
     await runPush(s.id, Number(s.push_epoch || 0), carrier, tracking, items);
   };
 
@@ -1304,7 +1311,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
           ? (finWarnings(fin) || 'A PURCHASED label exists for this draft — recovered instead of deleting.')
           : `A PURCHASED label exists (${existing.transactionId}) — recovery save failed, retry.` }));
         if (fin.ok) await shipmentLanded(s, s.carrier || '', existing.trackingNumber || '');
-        else { reloadPackable(); reloadShipments(); reload(); }
+        else { reloadPackable(); reloadShipments(); reloadPeers(); reload(); }
         return;
       }
     } catch (e: unknown) {
@@ -1319,7 +1326,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     if (!(Array.isArray(del) ? del.length > 0 : !!del)) {
       setRowMsg(m => ({ ...m, [s.id]: 'Not deleted — a purchase attempt started within the last 10 minutes (possibly the other admin), or it was just finalized. Wait, then retry.' }));
     }
-    reloadPackable(); reloadShipments(); reload();
+    reloadPackable(); reloadShipments(); reloadPeers(); reload();
   };
 
   // ask=false when the Cancel shipment panel already confirmed it; returns
@@ -1400,7 +1407,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
           ? 'Marker cleared — you can request again.'
           : 'Not cleared — the marker is under 10 minutes old; a request may be in flight.' }));
       }
-      reloadPackable(); reloadShipments(); reload();
+      reloadPackable(); reloadShipments(); reloadPeers(); reload();
     } catch (e: unknown) {
       setRowMsg(m => ({ ...m, [s.id]: e instanceof Error ? e.message : 'Refund check failed' }));
     } finally {
@@ -1455,7 +1462,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
       // a thrown action is AMBIGUOUS — it may or may not have saved
       setFixMsg({ ok: false, text: 'The correction did not confirm — it may or may not have saved. The numbers refresh now; check them before retrying.' });
     } finally {
-      reloadPackable(); reloadShipments(); reload();
+      reloadPackable(); reloadShipments(); reloadPeers(); reload();
       setFixBusy(false);
     }
   };
@@ -1529,7 +1536,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
       }
       setRowMsg(m => ({ ...m, [s.id]: parts.join(' ') }));
     } finally {
-      reloadPackable(); reloadShipments(); reload();
+      reloadPackable(); reloadShipments(); reloadPeers(); reload();
       cancelInFlight.current = false;
       setCancelBusy(false);
     }
@@ -1612,6 +1619,9 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                         </span>
                       )}
                     </label>
+                  ))}
+                  {peers.filter(p => p.customer_note && !unpicked[p.id]).map(p => (
+                    <p key={`note-${p.id}`} className="text-xs text-amber-300">{p.order_number}: “{p.customer_note}”</p>
                   ))}
                 </div>
               </div>
@@ -1846,7 +1856,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                 <label className="flex items-center gap-1.5 text-xs cursor-pointer w-fit" title={customerInsured
                   ? `The customer paid ${fmtUSD(insuranceFee)} shipping insurance on this order — the label is insured by default`
                   : 'This order has no customer insurance fee — tick to insure anyway'}>
-                  <input type="checkbox" checked={insureBox} onChange={e => setInsureBox(e.target.checked)} />
+                  <input type="checkbox" checked={insureBox} onChange={e => { setInsureTouched(true); setInsureBox(e.target.checked); }} />
                   Insure{customerInsured && <span className="rounded bg-violet-400/10 text-violet-300 text-[10px] font-semibold px-1 py-0.5 uppercase">paid {fmtUSD(insuranceFee)}</span>}
                 </label>
                 {insureBox && (
