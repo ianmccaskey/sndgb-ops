@@ -6,6 +6,7 @@
  * and none of it goes to the assistant (member fields).
  */
 import { shortHash } from '@/lib/explorer';
+import type { Payers } from '@/lib/verifyPayment';
 
 export type MemberWalletChain = 'evm' | 'sol';
 export type MemberWallet = {
@@ -42,20 +43,37 @@ const key = (chain: MemberWalletChain, a: string) => (chain === 'evm' ? a.trim()
 
 export const FAMILY_LABEL: Record<MemberWalletChain, string> = { evm: 'Ethereum / Base', sol: 'Solana' };
 
+const short = (a: string) => shortHash(a, 6, 4);
+const listOf = (as: string[]) => `${as.slice(0, 2).map(short).join(' and ')}${as.length > 2 ? ` and ${as.length - 2} more` : ''}`;
+
 /**
- * One sentence on whether a verified hash came from the member's saved
- * wallet for its network, or null when there is nothing to say (no account,
- * no wallet saved for that network, or the saved one is now ours).
+ * One or two sentences on whether a verified hash's money came from the
+ * member's saved wallet for its network, or null when there is nothing to
+ * say (no account, no wallet saved for that network, or the saved one is
+ * now ours). Only a SENDER of money the wallet kept counts as "sent from";
+ * a signer is said to have signed, and no named sender is "can't tell",
+ * never a non-match.
  */
-export function payerSentence(method: string, payers: string[], member: MemberWallets): string | null {
+export function payerSentence(method: string, payers: Payers, member: MemberWallets): string | null {
   const chain = familyOf(method);
   if (!chain || !member) return null;
   const saved = member.wallets.find(w => w.chain === chain);
   if (!saved || saved.nowOurs) return null;
-  const others = saved.alsoSavedBy > 0 ? ` ${saved.alsoSavedBy} other member${saved.alsoSavedBy === 1 ? '' : 's'} saved the same wallet.` : '';
-  if (payers.some(p => key(chain, p) === key(chain, saved.address))) {
-    return `Sent from the member's saved ${FAMILY_LABEL[chain]} wallet (${shortHash(saved.address, 6, 4)}).${others}`;
+  const label = `the member's saved ${FAMILY_LABEL[chain]} wallet (${short(saved.address)})`;
+  const mine = (a: string) => key(chain, a) === key(chain, saved.address);
+  const shared = saved.alsoSavedBy > 0 ? ` ${saved.alsoSavedBy} other member${saved.alsoSavedBy === 1 ? '' : 's'} saved the same wallet.` : '';
+  const otherSenders = payers.senders.filter(a => !mine(a));
+  const signed = payers.signers.some(mine);
+  if (payers.senders.some(mine)) {
+    return otherSenders.length
+      ? `Part of the money came from ${label}; the rest from ${listOf(otherSenders)}.${shared}`
+      : `Sent from ${label}.${shared}`;
   }
-  const from = payers.length ? ` It came from ${payers.slice(0, 2).map(p => shortHash(p, 6, 4)).join(' / ')}${payers.length > 2 ? ' and others' : ''}.` : '';
-  return `Not from the member's saved ${FAMILY_LABEL[chain]} wallet (${shortHash(saved.address, 6, 4)}).${from} A payment sent from an exchange comes from the exchange's own wallet, so this alone doesn't make it someone else's.`;
+  if (payers.senders.length === 0) {
+    return `The lookup names no sender for the money, so it can't say whether it came from ${label}${signed ? ', though that wallet signed the transaction' : ''}.`;
+  }
+  if (signed) {
+    return `${label[0].toUpperCase()}${label.slice(1)} signed this transaction, but the money came from ${listOf(payers.senders)} (a smart wallet or a relayed payment looks like this).${shared}`;
+  }
+  return `Not from ${label}: the money came from ${listOf(payers.senders)}. A payment sent from an exchange comes from the exchange's own wallet, so this alone doesn't make it someone else's.`;
 }

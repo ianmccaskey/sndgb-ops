@@ -64,13 +64,16 @@ export type TxLookupResult = {
    */
   wallet: { address: string; source: ReceivingWallet['source']; label: string; oursDigest: string };
   /**
-   * Who paid: every address a transfer INTO the receiving wallet came from,
-   * then every signer, once each (EVM without case), never the receiving
-   * wallet itself. The order sheet compares it with the member's saved
-   * wallet (memberWallets.ts); it is evidence for a person, never a gate,
-   * and the assistant's lookup_tx result does not carry it.
+   * Who paid (payersOf): `senders` are the addresses the money the
+   * receiving wallet KEPT came from (transfers into it of a token in
+   * `gains`), `signers` the transaction's signers; each once (EVM without
+   * case), never the receiving wallet. A signer is not a sender: a relayer
+   * or a second signer can sign without sending. The order sheet compares
+   * them with the member's saved wallet (memberWallets.ts); evidence for a
+   * person, never a gate, and the assistant's lookup_tx result does not
+   * carry them.
    */
-  payers: string[];
+  payers: Payers;
   /**
    * Set when the result must not be recorded without a person's decision:
    * one or two sentences for the operator, saying what the chain shows and
@@ -114,27 +117,46 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
     signedByOurOtherWallet: n.ourOtherSigner != null,
     fromOurOtherWallet: n.ourOtherSender != null,
     wallet: { address: wallet.address, source: wallet.source, label, oursDigest: wallet.oursDigest },
-    payers: payersOf(transfers, network, wallet.address, signers),
+    payers: payersOf(transfers, network, wallet.address, signers, n.gains.map(g => g.token)),
     needsPerson,
   };
 }
 
-/** The addresses that paid into `wallet` in one transaction, then its signers, once each; never `wallet`. */
-export function payersOf(transfers: NetTransfer[], network: WalletNetwork, wallet: string, signers: string[]): string[] {
+export type Payers = {
+  /** where the money the wallet kept came from: the senders of transfers into it of a kept token */
+  senders: string[];
+  /** every signer of the transaction (may include a relayer or a co-signer that sent nothing) */
+  signers: string[];
+};
+
+/**
+ * Who paid `wallet` in one transaction: the senders of transfers INTO it of
+ * a token it kept (`keptTokens`, the gains), and apart from them the
+ * signers; each list once per address (EVM without case, Solana exactly),
+ * never `wallet` itself. A transfer of a token that passed straight through
+ * (a swap's hop) names no sender, and a transfer with no `from` is skipped,
+ * so `senders` may be empty: then nobody is named, which is not a non-match.
+ */
+export function payersOf(transfers: NetTransfer[], network: WalletNetwork, wallet: string, signers: string[], keptTokens: string[]): Payers {
   const key = (a: string) => (network === 'sol' ? a.trim() : a.trim().toLowerCase());
   const target = key(wallet);
-  const seen = new Set<string>([target]);
-  const out: string[] = [];
-  const add = (a: string | null | undefined) => {
-    if (!a || !a.trim()) return;
-    const k = key(a);
-    if (seen.has(k)) return;
-    seen.add(k);
-    out.push(a.trim());
+  const kept = new Set(keptTokens);
+  const list = (addresses: (string | null | undefined)[]): string[] => {
+    const seen = new Set<string>([target]);
+    const out: string[] = [];
+    for (const a of addresses) {
+      if (!a || !a.trim()) continue;
+      const k = key(a);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(a.trim());
+    }
+    return out;
   };
-  for (const t of transfers) if (key(t.to ?? '') === target) add(t.from);
-  for (const s of signers) add(s);
-  return out;
+  return {
+    senders: list(transfers.filter(t => kept.has(t.token) && key(t.to ?? '') === target).map(t => t.from)),
+    signers: list(signers),
+  };
 }
 
 /**

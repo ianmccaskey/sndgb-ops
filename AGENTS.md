@@ -569,10 +569,12 @@ where the code fails to honour one; do not propose replacing the decision.
   them only on the order sheet (`getOrderMemberWallets`, its own load and
   never in `getOrder`, whose row feeds the assistant): each address with
   explorer links, flagged when it has since become one of ours or other
-  members saved it too. Verify then adds, on screen only, whether the
-  hash's payers (`TxLookupResult.payers`: senders into the receiving
-  wallet, then signers) include the saved wallet for that network
-  (`src/lib/memberWallets.ts`). Nothing records, verifies, rejects or
+  members saved it too. Verify then says, on screen only, whether the
+  money came from the saved wallet for that network
+  (`src/lib/memberWallets.ts` over `TxLookupResult.payers`: `senders` of
+  the tokens the receiving wallet kept, `signers` apart). Only a sender is
+  "sent from"; a signer that sent nothing is said to have signed, and no
+  named sender is "can't tell", never a non-match. Nothing records, verifies, rejects or
   re-points a payment on a saved wallet, the auto-reconcile pass ignores
   them, and no assistant fact, lookup_tx result or applied proposal's
   audit row carries one. Flag a write or pass that acts on a saved
