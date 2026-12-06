@@ -42,11 +42,12 @@
 --  * storefront.orders_remote_shipping_check: a part of an order may carry
 --    $0 surcharge while another live part of the same order carries it. Every
 --    other row still carries exactly its state's surcharge.
---  * rollback floor: trigger orders_group_writer refuses, from a transaction
---    that did not set storefront.order_group = 'additions-1' (the storefront's
---    loadFreshInputs and cancel), the insert of an addition and, on an order
---    with more than one part, a write of its shipping, surcharge, speed or
---    upgrade fee, or its cancel. An older build would re-price a part as if it
+--  * rollback floor: triggers orders_group_writer / orders_group_cancel
+--    refuse, from a transaction that did not set storefront.order_group =
+--    'additions-1' (the storefront's loadFreshInputs and cancel), the insert
+--    of an addition and, on an order with more than one part, any statement
+--    that names its shipping, surcharge, speed or upgrade fee (even at the
+--    same value), or its cancel. An older build would re-price a part as if it
 --    were alone, or cancel one without moving the shipping it carried.
 --  * backfill: a member's live orders in one buy to one name and address
 --    that Ops has not put in a box (today: the nine above) are linked to the
@@ -200,11 +201,11 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF (NEW.shipping_fee_usd IS DISTINCT FROM OLD.shipping_fee_usd
-      OR NEW.remote_shipping_usd IS DISTINCT FROM OLD.remote_shipping_usd
-      OR NEW.expedite_fee_usd IS DISTINCT FROM OLD.expedite_fee_usd
-      OR NEW.ship_speed IS DISTINCT FROM OLD.ship_speed
-      OR (NEW.status = 'cancelled' AND OLD.status IS DISTINCT FROM 'cancelled'))
+  -- TG_ARGV[0] 'shipping': the statement NAMES the shipping, surcharge, upgrade fee or speed of an order in parts.
+  -- Refused whatever the values: an older build's edit writes them all, and the same $10 it would write for the
+  -- part alone can be the wrong share once its kits move the whole order's step.
+  -- 'status': a cancel, which must move the shipping the part carried
+  IF (TG_ARGV[0] = 'shipping' OR (NEW.status = 'cancelled' AND OLD.status IS DISTINCT FROM 'cancelled'))
      AND storefront.order_has_parts(NEW.id, NEW.adds_to_order_id) THEN
     RAISE EXCEPTION 'This order is part of a bigger order to the same address, which this page doesn''t know about. Reload the page and try again.'
       USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'order-group';
@@ -215,8 +216,13 @@ $$;
 
 DROP TRIGGER IF EXISTS orders_group_writer ON storefront.orders;
 CREATE TRIGGER orders_group_writer
-  BEFORE INSERT OR UPDATE OF shipping_fee_usd, remote_shipping_usd, expedite_fee_usd, ship_speed, status ON storefront.orders
-  FOR EACH ROW EXECUTE FUNCTION storefront.orders_group_writer();
+  BEFORE INSERT OR UPDATE OF shipping_fee_usd, remote_shipping_usd, expedite_fee_usd, ship_speed ON storefront.orders
+  FOR EACH ROW EXECUTE FUNCTION storefront.orders_group_writer('shipping');
+
+DROP TRIGGER IF EXISTS orders_group_cancel ON storefront.orders;
+CREATE TRIGGER orders_group_cancel
+  BEFORE UPDATE OF status ON storefront.orders
+  FOR EACH ROW EXECUTE FUNCTION storefront.orders_group_writer('status');
 
 -- ---------------------------------------------------------------------------
 -- The surcharge is carried once per order
