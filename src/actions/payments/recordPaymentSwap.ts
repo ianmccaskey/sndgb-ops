@@ -1,0 +1,34 @@
+import { action } from '@uibakery/data';
+
+/**
+ * Records (or replaces) our swap of a member's native-coin payment into a
+ * stablecoin on that payment (1790109400, public.record_payment_swap):
+ * evidence on the order sheet that the money sits in our wallet, read
+ * on-chain by lib/verifyPayment.ts lookupSwap. Nothing counts it; the
+ * order's override still says what it received.
+ *
+ * The function takes the order's 42001 lock, re-proves that expected_wallet
+ * (the wallet the lookup read) is still the order's receiving wallet on the
+ * payment's network, refuses a hash that stands as a payment on any order or
+ * is the payment's own, and audits `payment_swap_recorded`. `received` is the
+ * lookup's stablecoins as JSON text ([{token, amount}]); `native_spent` is
+ * blank when the chain showed none. Every refusal RAISEs a plain sentence.
+ */
+function recordPaymentSwap() {
+  return action('recordPaymentSwap', 'SQL', {
+    datasourceName: 'SND GB DB',
+    query: `
+      SELECT r.payment_id, r.received_usd, r.also_orders
+      FROM public.record_payment_swap(
+        {{params.payment_id}}::bigint,
+        {{params.tx_hash}}::text,
+        {{params.expected_wallet}}::text,
+        NULLIF({{params.native_spent}}::text, '')::numeric,
+        {{params.received}}::text::jsonb,
+        {{params.actor}}::text
+      ) r
+    `,
+  });
+}
+
+export default recordPaymentSwap;

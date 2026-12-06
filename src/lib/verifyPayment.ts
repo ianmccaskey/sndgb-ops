@@ -33,7 +33,7 @@
 
 import { getEvmTx } from '@/lib/moralis';
 import { getSolTx } from '@/lib/helius';
-import { netForWallet, STABLES } from '@/lib/txNet';
+import { NATIVE_DUST, netForWallet, STABLES } from '@/lib/txNet';
 import type { NetTransfer, TxGain } from '@/lib/txNet';
 import { isWalletNetwork, missingWalletMessage, shortAddress, walletLabel, WALLETS_UNREAD } from '@/lib/receivingWallet';
 import type { ReceivingWallet, ReceivingWallets, WalletNetwork } from '@/lib/receivingWallet';
@@ -204,23 +204,96 @@ export function walletToCheck(network: WalletNetwork, wallets: ReceivingWallets 
   return { ...w, address: w.address };
 }
 
+/** One transaction read from its network's provider, with the order's wallet there to net it against. */
+async function readTx(method: string, txHash: string, settings: Record<string, string>, wallets: ReceivingWallets | null, what: string) {
+  if (!isWalletNetwork(method)) throw new Error(`Cannot ${what} a ${method} payment.`);
+  if (method === 'sol') {
+    const key = settings.helius_api_key;
+    if (!key) throw new Error('Set the Helius API key in Settings first.');
+    const wallet = walletToCheck('sol', wallets);
+    const tx = await getSolTx(key, txHash);
+    return { network: method, wallet, transfers: tx.transfers as NetTransfer[], signers: tx.signers };
+  }
+  const key = settings.moralis_api_key;
+  if (!key) throw new Error('Set the Moralis API key in Settings first.');
+  const wallet = walletToCheck(method, wallets);
+  const tx = await getEvmTx(key, method, txHash);
+  return { network: method, wallet, transfers: tx.transfers as NetTransfer[], signers: tx.signers };
+}
+
 export async function lookupTxPayment(
   method: string,
   txHash: string,
   settings: Record<string, string>,
   wallets: ReceivingWallets | null,
 ): Promise<TxLookupResult> {
-  if (!isWalletNetwork(method)) throw new Error(`Cannot chain-verify a ${method} payment.`);
-  if (method === 'sol') {
-    const key = settings.helius_api_key;
-    if (!key) throw new Error('Set the Helius API key in Settings first.');
-    const wallet = walletToCheck('sol', wallets);
-    const tx = await getSolTx(key, txHash);
-    return fromTransfers(tx.transfers, 'sol', wallet, tx.signers);
+  const tx = await readTx(method, txHash, settings, wallets, 'chain-verify');
+  return fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
+}
+
+/**
+ * Our swap of a member's native-coin payment into a stablecoin (1790109400,
+ * Ian 2026-12-06: "I want to be able to easily see the swap to confirm that
+ * money is in our wallet"). Evidence on the payment row only: what the
+ * order's receiving wallet spent and the stablecoins it KEPT, netted by the
+ * same rule as every payment (txNet.ts). Nothing counts it; the order's
+ * override still says what it received.
+ */
+export type SwapLookupResult = {
+  network: WalletNetwork;
+  /** the native coin the wallet netted OUT; null when the chain shows none (a wrapped-coin swap) */
+  nativeSpent: number | null;
+  nativeSymbol: 'ETH' | 'SOL';
+  /** the stablecoins the wallet kept, largest first */
+  received: TxGain[];
+  /** `received` at face value */
+  receivedUsd: number;
+  /** the wallet it was read against; pass `address` as the write's expected_wallet */
+  wallet: { address: string; source: ReceivingWallet['source']; label: string };
+};
+
+/**
+ * Pure: one transaction → the swap it shows, or why it is not our swap into a
+ * stablecoin. Our swap is signed by the receiving wallet, keeps a stablecoin
+ * there, takes none of the wallet's own stablecoins out, and brings nothing in
+ * from another wallet of ours (that is a move between our wallets, the swap
+ * having been made elsewhere). Anything else is refused with a sentence
+ * saying what the chain shows.
+ */
+export function swapFromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): SwapLookupResult {
+  const native = network === 'sol' ? 'SOL' : 'ETH';
+  const n = netForWallet(transfers, wallet.address, native, signers, wallet.ours);
+  const label = walletLabel(network, wallet);
+  if (!n.selfSigned) {
+    throw new Error(`Not signed by ${label}: a swap we made from it is. If someone else sent this money, add it as a payment instead.`);
   }
-  const key = settings.moralis_api_key;
-  if (!key) throw new Error('Set the Moralis API key in Settings first.');
-  const wallet = walletToCheck(method, wallets);
-  const tx = await getEvmTx(key, method, txHash);
-  return fromTransfers(tx.transfers, method, wallet, tx.signers);
+  if (n.spent.length) {
+    throw new Error(`${label}'s own stablecoins left in this transaction (${listGains(n.spent)}): not a swap of a native coin into a stablecoin.`);
+  }
+  if (n.ourOtherSender) {
+    throw new Error(`Money came into ${label} from another of our wallets (${shortAddress(n.ourOtherSender)}): a move between our wallets. Paste the swap transaction itself.`);
+  }
+  const received = n.gains.filter(g => STABLES.has(g.token));
+  if (received.length === 0) {
+    throw new Error(`No stablecoin stayed in ${label} in this transaction: not a swap into USDC, USDT or PYUSD.`);
+  }
+  const nativeNet = n.net[native] ?? 0;
+  return {
+    network,
+    nativeSpent: nativeNet < -NATIVE_DUST[native] ? -nativeNet : null,
+    nativeSymbol: native,
+    received,
+    receivedUsd: Math.round(received.reduce((s, g) => s + g.amount, 0) * 1e6) / 1e6,
+    wallet: { address: wallet.address, source: wallet.source, label },
+  };
+}
+
+export async function lookupSwap(
+  method: string,
+  txHash: string,
+  settings: Record<string, string>,
+  wallets: ReceivingWallets | null,
+): Promise<SwapLookupResult> {
+  const tx = await readTx(method, txHash, settings, wallets, 'read a swap for');
+  return swapFromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
 }

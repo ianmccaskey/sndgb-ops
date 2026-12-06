@@ -547,6 +547,21 @@ where the code fails to honour one; do not propose replacing the decision.
   `needsPerson`: no caller records it (the pass lists it under "needs
   you", Verify leaves it pending). Flag a reader that sums inbound
   transfers or records a `needsPerson` result.
+  **Our swap of a member's native-coin payment is shown, never counted**
+  (`1790109400`, Ian 2026-12-06: a member paid in native SOL, he swapped
+  it to USDC, "I want to be able to easily see the swap to confirm that
+  money is in our wallet"). The order sheet's "Record our swap" on a
+  payment that brought in native ETH or SOL reads the swap on-chain
+  (`lookupSwap`, netted by `txNet.ts` against the order's receiving
+  wallet: signed by it, a stablecoin kept there, none of its own
+  stablecoins out, nothing in from another wallet of ours) and stores it
+  in `public.payment_swaps` only through `record_payment_swap` /
+  `remove_payment_swap` (42001, the wallet re-proved, audited). A hash
+  that stands as a payment on any order is refused: a swap pasted as a
+  payment is rejected there first. The override still says what the
+  order received; no recon, P&L, rail card, pass or assistant reads a
+  swap. Flag a reader that counts one or a writer other than the two
+  functions.
 
 - **A crypto payment is verified against the wallet the ORDER was told
   to pay** (`1790105800`, Ian 2026-11-29: "I need to be able to change

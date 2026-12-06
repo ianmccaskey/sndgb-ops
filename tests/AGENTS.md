@@ -20,6 +20,7 @@
 | `coa-lines.test.ts` | `lib/coaLines.ts`: a COA drawn under its product only right below it or a sibling COA, on its own otherwise; the line a COA's SKU names |
 | `payment-senders.test.ts` | `lib/paymentSenders.ts`: the order sheet's "paid from" rows grouped under each Ops payment |
 | `member-wallets.test.ts` | `lib/memberWallets.ts`, `payersOf` in `lib/verifyPayment.ts`: who paid into the receiving wallet, and what the order sheet says about the member's saved wallet |
+| `payment-swaps.test.ts` | `swapFromTransfers` in `lib/verifyPayment.ts`, `lib/paymentSwaps.ts`: what counts as our swap into a stablecoin, and what the order sheet says about it |
 | `server-auto-import.test.ts` | `server/`: SQL compiled as UI Bakery binds it, the passes wired as the browser wires them, the trigger-only handler |
 
 ## Local Contracts

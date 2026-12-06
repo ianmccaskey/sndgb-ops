@@ -16,7 +16,7 @@
 | `fulfillment/` | pack/ship queue, shipment drafts → finalize, cancel, photos, the order upstream lease and pushes, auto-adopt, the orders a box may carry (`listShipBoxOrders`, 1790109100) |
 | `groupBuys/` | campaigns: create, update, open for orders, base44 link |
 | `orders/` | orders, items, fees, credits / refunds, manual orders, the import's writes and lease, audit trail, a customer's whole buy across their orders (`listCustomerBuyOrders`) |
-| `payments/` | hashes, chain verification, overrides, rejections, network re-point, an order's receiving wallets |
+| `payments/` | hashes, chain verification, overrides, rejections, network re-point, an order's receiving wallets, our swaps of native-coin payments (`recordPaymentSwap`, `removePaymentSwap`, `listOrderPaymentSwaps`, 1790109400) |
 | `planner/` | the stock plan |
 | `products/` | catalog products, per-campaign ordering-app links, weight / digital flags |
 | `receiving/` | inbound packages, receive addresses, transfers between addresses, direct-ship candidates, inventory |

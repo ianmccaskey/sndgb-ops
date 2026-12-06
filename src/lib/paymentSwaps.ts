@@ -1,0 +1,102 @@
+/*
+ * Our swap of a member's native-coin payment into a stablecoin (1790109400,
+ * Ian 2026-12-06: "I want to be able to easily see the swap to confirm that
+ * money is in our wallet"), as the order sheet shows it under the payment:
+ * listOrderPaymentSwaps' rows keyed by payment, and the sentences it prints.
+ * Evidence only: the order's override still says what it received, and no
+ * recon, P&L, pass or assistant reads a swap. The swap itself is read
+ * on-chain by lookupSwap (src/lib/verifyPayment.ts).
+ */
+import { dbText } from '@/lib/dbText';
+import type { TxGain } from '@/lib/txNet';
+import { NATIVE_DUST } from '@/lib/txNet';
+
+export type PaymentSwap = {
+  network: 'eth' | 'base' | 'sol';
+  txHash: string;
+  /** the receiving wallet the swap was read against */
+  wallet: string;
+  nativeSymbol: 'ETH' | 'SOL' | null;
+  /** the native coin the wallet spent in the swap; null when the chain showed none */
+  nativeSpent: number | null;
+  /** the stablecoins the wallet kept, largest first */
+  received: TxGain[];
+  receivedUsd: number;
+  recordedBy: string;
+  recordedAt: string;
+  /** other orders whose payments the same swap converted */
+  alsoOrders: string[];
+  /** what every standing payment the swap converts brought in, in the native coin */
+  sharedNative: number | null;
+};
+
+type Row = {
+  payment_id?: unknown; network?: unknown; tx_hash?: unknown; wallet?: unknown; native_symbol?: unknown;
+  native_spent?: unknown; received?: unknown; received_usd?: unknown; recorded_by?: unknown; recorded_at?: unknown;
+  also_orders?: unknown; shared_native?: unknown;
+};
+
+const num = (v: unknown): number | null => {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+const json = (v: unknown): unknown => {
+  if (typeof v !== 'string') return v;
+  try { return JSON.parse(v); } catch { return null; }
+};
+
+/** The action's rows → each payment's swap. A row that is not the table's shape is left out, never guessed. */
+export function parsePaymentSwaps(rows: Row[]): Map<string, PaymentSwap> {
+  const out = new Map<string, PaymentSwap>();
+  for (const r of rows) {
+    const id = r.payment_id == null ? '' : String(r.payment_id);
+    const network = r.network === 'eth' || r.network === 'base' || r.network === 'sol' ? r.network : null;
+    const txHash = dbText(r.tx_hash).trim();
+    const wallet = dbText(r.wallet).trim();
+    const receivedUsd = num(r.received_usd);
+    const rawReceived = json(r.received);
+    if (!id || !network || !txHash || !wallet || receivedUsd == null || !Array.isArray(rawReceived)) continue;
+    const received: TxGain[] = [];
+    for (const g of rawReceived) {
+      const token = g && typeof g === 'object' ? (g as { token?: unknown }).token : null;
+      const amount = g && typeof g === 'object' ? num((g as { amount?: unknown }).amount) : null;
+      if (typeof token === 'string' && amount != null && amount > 0) received.push({ token, amount });
+    }
+    if (received.length === 0) continue;
+    const also = json(r.also_orders);
+    out.set(id, {
+      network, txHash, wallet,
+      nativeSymbol: r.native_symbol === 'ETH' || r.native_symbol === 'SOL' ? r.native_symbol : null,
+      nativeSpent: num(r.native_spent),
+      received, receivedUsd,
+      recordedBy: r.recorded_by == null ? '' : String(r.recorded_by),
+      recordedAt: r.recorded_at == null ? '' : String(r.recorded_at),
+      alsoOrders: Array.isArray(also) ? also.filter((o): o is string => typeof o === 'string') : [],
+      sharedNative: num(r.shared_native),
+    });
+  }
+  return out;
+}
+
+const fmt = (n: number) => String(Math.round(n * 1e9) / 1e9);
+
+/** "Swapped 3.291051994 SOL → 200.134196 USDC", or "Swap kept 200.134196 USDC" when the chain showed no native coin leaving. */
+export function swapSentence(s: Pick<PaymentSwap, 'network' | 'nativeSpent' | 'nativeSymbol' | 'received'>): string {
+  const got = s.received.map(g => `${fmt(g.amount)} ${g.token}`).join(' + ');
+  return s.nativeSpent != null && s.nativeSymbol
+    ? `Swapped ${fmt(s.nativeSpent)} ${s.nativeSymbol} → ${got}`
+    : `Swap kept ${got} (no ${s.network === 'sol' ? 'SOL' : 'ETH'} leaving the wallet showed on-chain)`;
+}
+
+/**
+ * A warning when the swap spent clearly less of the coin than the payments it
+ * converts brought in: some of it is still unswapped or went elsewhere. The
+ * swap pays its own network fee, so spending a little MORE is normal. Null
+ * when it covers them or either side is unknown.
+ */
+export function swapShortfall(s: Pick<PaymentSwap, 'nativeSpent' | 'nativeSymbol' | 'sharedNative'>): string | null {
+  if (s.nativeSpent == null || s.nativeSymbol == null || s.sharedNative == null) return null;
+  if (s.nativeSpent >= s.sharedNative - NATIVE_DUST[s.nativeSymbol]) return null;
+  return `This swap spent ${fmt(s.nativeSpent)} ${s.nativeSymbol}, less than the ${fmt(s.sharedNative)} ${s.nativeSymbol} its payments brought in: the rest is still unswapped or went elsewhere.`;
+}

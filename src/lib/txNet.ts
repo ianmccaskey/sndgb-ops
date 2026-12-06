@@ -50,7 +50,7 @@ export const STABLES: ReadonlySet<string> = new Set(['USDC', 'USDT', 'PYUSD']);
  * Below this a native-coin gain is dust (a token-account rent refund is
  * 0.00203928 SOL; a fee rebate), not a payment. The storefront's figures.
  */
-const NATIVE_DUST: Record<'ETH' | 'SOL', number> = { SOL: 0.005, ETH: 0.0005 };
+export const NATIVE_DUST: Record<'ETH' | 'SOL', number> = { SOL: 0.005, ETH: 0.0005 };
 /** Below this a stablecoin net is rounding, not money (a hundredth of a cent). */
 const STABLE_DUST = 0.0001;
 
