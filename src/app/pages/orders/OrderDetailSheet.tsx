@@ -84,6 +84,8 @@ import { isExpedited, shipSpeedLabel } from '@/lib/shipSpeed';
 import getOrderCoaDetails from '@/actions/orders/getOrderCoaDetails';
 import getOrderMemberWallets from '@/actions/orders/getOrderMemberWallets';
 import { FAMILY_LABEL, parseMemberWallets, payerSentence } from '@/lib/memberWallets';
+import getOrderPaymentSenders from '@/actions/orders/getOrderPaymentSenders';
+import { parsePaymentSenders } from '@/lib/paymentSenders';
 import { coaWebsiteHref } from '@/lib/coaDetails';
 import { campaignMediaUrl } from '@/app/pages/storefront/steps/types';
 
@@ -164,6 +166,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   const [rawMemberWallets, memberWalletsLoading, , reloadMemberWallets] = useLoadAction(getOrderMemberWallets, [], { order_id: orderId }, { enabled: open });
   useReloadOnOpen(orderId, reloadMemberWallets);
   const memberWallets = memberWalletsLoading ? null : parseMemberWallets(rows(rawMemberWallets));
+  // where each storefront payment came FROM, as the storefront recorded it on-chain (1790107900): member
+  // fields as well, so their own load (never getOrder, which feeds the assistant), evidence only
+  const [rawPaySenders, paySendersLoading, , reloadPaySenders] = useLoadAction(getOrderPaymentSenders, [], { order_id: orderId }, { enabled: open });
+  useReloadOnOpen(orderId, reloadPaySenders);
+  const paySenders = paySendersLoading ? null : parsePaymentSenders(rows(rawPaySenders));
   const shipPhotos = rows<{ id: number; shipment_id: number; thumb_data: string }>(rawShipPhotos);
   const [viewShipPhoto, setViewShipPhoto] = useState<string | null>(null);
   const [doGetShipPhoto] = useMutateAction(getShipmentPhoto);
@@ -2221,6 +2228,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                     )}
                   </div>
                 )}
+                {paySenders && paySenders.memberAddresses != null && paySenders.memberAddresses > 1 && (
+                  <p className="mb-1.5 text-xs text-muted-foreground">
+                    The member has paid from {paySenders.memberAddresses} different addresses on p2collective.app; their record in P2 Collective Orders (Members) lists them all.
+                  </p>
+                )}
                 {payments.length === 0 && <p className="text-muted-foreground">No payment records.</p>}
                 {payments.map(p => (
                   <div key={p.id} className={`py-1 border-b last:border-0 ${p.status === 'rejected' ? 'opacity-50' : ''}`}>
@@ -2239,7 +2251,24 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                           <div className="text-xs text-amber-300">This payment includes native {p.native_symbol} with no USD value yet. To count it, set an override below for the order's TOTAL received USD — all payments combined (the override replaces, not adds to, the verified sum).</div>
                         )}
                         {p.tx_hash && <div><TxHash method={p.method} hash={p.tx_hash} /></div>}
-                        {p.receipt_ref && <div className="text-xs text-muted-foreground">receipt: {p.receipt_ref}</div>}
+                        {(paySenders?.byPayment.get(String(p.id)) ?? []).map(s => {
+                          const href = addressExplorerUrl(s.network, s.address);
+                          return (
+                            // the storefront's record of who sent the money it found on-chain: evidence, never a gate
+                            <div key={`${s.chain}:${s.address}`} className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                              <span>paid from</span>
+                              <span className="font-mono text-foreground break-all" title={s.address}>{shortHash(s.address, 6, 4)}</span>
+                              {href && <a href={href} target="_blank" rel="noreferrer" className="text-cyan-300 hover:underline">explorer</a>}
+                              {s.saved && <span className="text-emerald-300">the member's saved wallet</span>}
+                              {s.otherMembers > 0 && (
+                                <span className="text-amber-300">
+                                  {s.otherMembers} other member{s.otherMembers === 1 ? '' : 's'} paid from or saved it too: likely an exchange or a shared wallet
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
+                        {p.receipt_ref &&<div className="text-xs text-muted-foreground">receipt: {p.receipt_ref}</div>}
                         {p.status === 'rejected' && p.notes && <div className="text-xs text-muted-foreground">rejected: {p.notes}</div>}
                         {p.status === 'rejected' && p.tx_hash && (
                           <div className="flex items-center gap-1.5 mt-0.5 flex-wrap">

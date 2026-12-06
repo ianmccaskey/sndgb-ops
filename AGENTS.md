@@ -608,6 +608,32 @@ where the code fails to honour one; do not propose replacing the decision.
   them, and no assistant fact, lookup_tx result or applied proposal's
   audit row carries one. Flag a write or pass that acts on a saved
   wallet, or a member wallet reaching the assistant or an audit row.
+  **The history of the wallets members paid FROM is derived, never
+  written** (`1790107900`, Ian 2026-12-06: "I want to record a history of
+  customer's wallet addresses as they submit payments"; his choices: the
+  member's record and an address search in P2 Collective Orders, and the
+  Ops order sheet; app members only, not base44). The storefront already
+  keeps each claim's inbound transfers (`onchain.transfers`: sender,
+  token, amount) and what the wallet kept (`onchain.gains`);
+  `storefront.v_payment_senders` turns that into one row per standing
+  claim (verified or mismatch; never rejected, pending, an organizer's
+  recorded swap or a `self_signed` claim) and sending address: only a
+  transfer of more than nothing of a token the wallet KEPT (its
+  stablecoins, else the native coin) names a sender, the rule `payersOf`
+  follows, and never one of our wallets (`customer_wallet_is_ours` for
+  that member, so a seller's own shop wallet stays theirs, flagged
+  `own_shop`). Saved wallets show beside it and are rechecked the same
+  way at read time (`now_ours`, counted for no one). Readers are
+  owner-only functions — `member_payment_wallets`,
+  `wallet_address_members` + `wallet_address_owner` (P2 Collective Orders
+  Members), `order_payment_senders` (`getOrderPaymentSenders`, its own
+  load on the order sheet, never `getOrder`, the assistant or Verify's
+  message) — and each says how many OTHER members paid from or saved an
+  address, because an exchange's withdrawal wallet is shared. Nothing
+  gates, verifies or re-points a payment on it. Flag a second writer of
+  wallet history, a reader that names a sender for a zero-value or
+  pass-through transfer or one of our wallets, a grant of these to the
+  storefront or portal role, or a member address reaching the assistant.
 
 - **The ordering-app shipments pass acts only on hand marks with nothing
   recorded here.** `src/lib/autoAdopt.ts` (run by `AutoAdoptProvider`
