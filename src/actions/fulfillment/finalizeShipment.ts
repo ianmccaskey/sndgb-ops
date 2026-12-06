@@ -85,6 +85,15 @@ function finalizeShipment() {
                                       OR COALESCE(up.destination->>'city', '')    <> COALESCE(o.city, '')
                                       OR COALESCE(up.destination->>'state', '')   <> COALESCE(o.state_code, '')
                                       OR COALESCE(up.destination->>'zip', '')     <> COALESCE(o.postal_code, ''))
+                                ) OR EXISTS (
+                                  -- an order sharing the box (1790109100) whose name
+                                  -- or address no longer matches the lead's: its
+                                  -- lines may be going to a door it left
+                                  SELECT 1 FROM shipment_orders so
+                                  JOIN orders mo ON mo.id = so.order_id
+                                  JOIN orders lo ON lo.id = up.order_id
+                                  WHERE so.shipment_id = up.id AND so.order_id <> up.order_id
+                                    AND order_box_key(mo) IS DISTINCT FROM order_box_key(lo)
                                 ),
                                 -- a paid label is recorded no matter what, but a
                                 -- same-fingerprint finalized row within the

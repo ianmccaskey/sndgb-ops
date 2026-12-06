@@ -868,7 +868,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     }
   };
   const finWarnings = (fin: { addressDrift: boolean; trackingCollision: boolean }) => [
-    fin.addressDrift ? 'WARNING: the order\'s address changed since this label was quoted — the label may carry a STALE destination. Verify before shipping the box (refund/re-buy if wrong).' : '',
+    fin.addressDrift ? 'WARNING: the order\'s address (or that of another order this box carries) changed since this label was quoted — the label may carry a STALE destination. Verify before shipping the box (refund/re-buy if wrong).' : '',
     fin.trackingCollision ? 'WARNING: this tracking number already appears on another recent shipment or transfer — verify at Shippo; one of the two may be a double-record.' : '',
   ].filter(Boolean).join(' ');
 
