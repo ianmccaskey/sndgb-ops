@@ -84,9 +84,9 @@ function upsertStorefrontCampaign() {
         next_order_seq = GREATEST(storefront.campaign_settings.next_order_seq, EXCLUDED.next_order_seq)
       -- optimistic concurrency: only the version the page loaded may be
       -- overwritten; a page that saw no row (NULL version) never updates one
-      WHERE extract(epoch from storefront.campaign_settings.updated_at)::text
+      WHERE ('v' || extract(epoch from storefront.campaign_settings.updated_at)::text)
             = (SELECT expected_version FROM inp)
-      RETURNING group_buy_id, code, published, next_order_seq, extract(epoch from updated_at)::text AS version
+      RETURNING group_buy_id, code, published, next_order_seq, ('v' || extract(epoch from updated_at)::text) AS version
     `,
   });
 }

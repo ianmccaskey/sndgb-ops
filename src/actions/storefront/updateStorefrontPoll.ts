@@ -58,7 +58,7 @@ function updateStorefrontPoll() {
         FROM storefront.polls p
         JOIN val v ON v.id = p.id
         WHERE p.status <> 'closed'
-          AND extract(epoch from p.updated_at)::text = v.expected_version
+          AND ('v' || extract(epoch from p.updated_at)::text) = v.expected_version
         FOR UPDATE OF p
       ), upd AS (
         UPDATE storefront.polls p SET
@@ -102,7 +102,7 @@ function updateStorefrontPoll() {
         CROSS JOIN val v
         RETURNING row_pk
       )
-      SELECT id, extract(epoch from updated_at)::text AS version FROM upd
+      SELECT id, ('v' || extract(epoch from updated_at)::text) AS version FROM upd
     `,
   });
 }

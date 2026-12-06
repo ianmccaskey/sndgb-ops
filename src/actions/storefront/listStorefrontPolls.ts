@@ -15,7 +15,7 @@ function listStorefrontPolls() {
       SELECT p.id, p.title, p.description_md, p.status::text AS status, p.opens_at, p.closes_at,
              p.max_choices, p.hide_results_until_close, p.allow_comments,
              p.created_by, p.created_at, p.updated_at,
-             extract(epoch from p.updated_at)::text AS version,
+             ('v' || extract(epoch from p.updated_at)::text) AS version,
              (SELECT count(*) FROM storefront.poll_options o WHERE o.poll_id = p.id) AS option_count,
              (SELECT count(*) FROM storefront.poll_votes v WHERE v.poll_id = p.id) AS vote_count,
              (SELECT count(*) FROM storefront.poll_votes v

@@ -9,7 +9,7 @@ function getStorefrontCampaign() {
              cs.near_default_rail::text AS near_default_rail, cs.insurance_rate_pct, cs.next_order_seq,
              cs.hero_media_id, cs.created_at, cs.updated_at,
              -- opaque version token the page hands back on save (optimistic concurrency)
-             extract(epoch from cs.updated_at)::text AS version
+             ('v' || extract(epoch from cs.updated_at)::text) AS version
       FROM storefront.campaign_settings cs
       WHERE cs.group_buy_id = {{params.group_buy_id}}::bigint
     `,

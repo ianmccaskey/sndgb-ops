@@ -71,7 +71,7 @@ function createStorefrontPoll() {
         FROM ins, val v
         RETURNING row_pk
       )
-      SELECT id, extract(epoch from updated_at)::text AS version FROM ins
+      SELECT id, ('v' || extract(epoch from updated_at)::text) AS version FROM ins
     `,
   });
 }
