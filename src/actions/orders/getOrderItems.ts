@@ -14,10 +14,16 @@ function getOrderItems() {
              -- non-digit char; stripped at the row boundary (dbText)
              oi.direct_vendor_carrier, '#' || oi.direct_vendor_tracking AS direct_vendor_tracking,
              p.sku_code, p.name AS product_name, p.mass_label, cpl.external_id AS product_external_id,
-             dt.carrier AS direct_carrier, '#' || dt.tracking_number AS direct_tracking_number
+             dt.carrier AS direct_carrier, '#' || dt.tracking_number AS direct_tracking_number,
+             -- a COA line and the line it is for (1790109000): each COA
+             -- comes right after its product, drawn under it when the order
+             -- holds that product too (lib/coaLines.ts)
+             oi.group_buy_product_id, gbp.coa_for_line_id, pp.sku_code AS coa_for_sku
       FROM order_items oi
       JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id
       JOIN products p ON p.id = gbp.product_id
+      LEFT JOIN group_buy_products par ON par.id = gbp.coa_for_line_id
+      LEFT JOIN products pp ON pp.id = par.product_id
       -- the ordering-app product id IN THIS ORDER'S CAMPAIGN (1790101900):
       -- "Push changes" matches and adds upstream items by it
       LEFT JOIN campaign_product_links cpl
@@ -37,7 +43,9 @@ function getOrderItems() {
        AND oi.direct_ship AND oi.removed_at IS NULL
        AND COALESCE(dt.refund_status, '') <> 'SUCCESS'
       WHERE oi.order_id = {{params.order_id}}::bigint
-      ORDER BY p.sku_code
+      -- a COA line with no product picked yet comes after the products
+      ORDER BY public.is_coa_sku(p.sku_code) AND gbp.coa_for_line_id IS NULL,
+               COALESCE(pp.sku_code, p.sku_code), gbp.coa_for_line_id IS NOT NULL, p.sku_code, oi.id
     `,
   });
 }

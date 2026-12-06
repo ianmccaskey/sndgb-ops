@@ -59,7 +59,9 @@ type Member = {
   address_line1: string | null; address_line2: string | null; city: string | null; state_code: string | null; postal_code: string | null;
   suspended: boolean; group_buys_open: boolean; is_tester: boolean; orders: MemberOrder[] | string | null;
 };
-type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null; digital: boolean | null; vendor_code: string | null };
+type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null; digital: boolean | null; vendor_code: string | null;
+  /** a COA line: the line it is for (1790109000); listed right after it and marked └ */
+  coa_for_line_id: number | string | null };
 type CampaignRow = { published: boolean; tester_preview: boolean; insurance_rate_pct: string };
 type Line = { key: number; gbp: string; qty: string; direct: boolean };
 /** `email`: the normalized address the answer is for; any edit of the field drops the answer (and any still in flight) */
@@ -564,7 +566,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
                           <SelectContent>
                             {products.map(x => (
                               <SelectItem key={x.group_buy_product_id} value={String(x.group_buy_product_id)}>
-                                {x.sku_code} · {x.product_name}{x.mass_label ? ` ${x.mass_label}` : ''} · {fmtUSD(x.gb_price_usd)}
+                                {x.coa_for_line_id != null ? '└ ' : ''}{x.sku_code} · {x.product_name}{x.mass_label ? ` ${x.mass_label}` : ''} · {fmtUSD(x.gb_price_usd)}
                               </SelectItem>
                             ))}
                           </SelectContent>

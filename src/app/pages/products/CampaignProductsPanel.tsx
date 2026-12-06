@@ -17,6 +17,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { CheckCircle2 } from 'lucide-react';
 import { Field } from '@/components/Field';
+import { coaPlacements, coaProductFromSku } from '@/lib/coaLines';
 
 /**
  * A campaign's product lines: the table and the add / edit form. ONE
@@ -34,9 +35,17 @@ import { Field } from '@/components/Field';
  * line starts with what that product's line says in this campaign already,
  * else in the most recent other campaign that gave it one
  * (`listLastLineDescriptions`), until the operator types in the field.
+ *
+ * A COA line names the product line it is for (1790109000) and is drawn
+ * under it (`lib/coaLines.ts`; `listCampaignProducts` already lists it right
+ * after that product). Picking a COA product shows "COA for": it starts on
+ * the line the COA's SKU names, or on what that COA's line here already
+ * says, until the operator picks; the database refuses a COA line with none.
  */
 
-export type Product = { id: number; external_id: string | null; sku_code: string; name: string; mass_label: string | null; unit_weight_oz: string | null; digital: boolean; active: boolean };
+export type Product = { id: number; external_id: string | null; sku_code: string; name: string; mass_label: string | null; unit_weight_oz: string | null; digital: boolean; active: boolean;
+  /** a COA report (`is_coa_sku`): its line names the product it is for (1790109000) */
+  is_coa?: boolean };
 export type Vendor = { id: number; code: string; active: boolean; in_house: boolean };
 export type CampaignProduct = {
   group_buy_product_id: number; group_buy_id: number; sku_code: string; product_name: string; vendor_code: string;
@@ -52,6 +61,10 @@ export type CampaignProduct = {
   direct_freight_usd: string; direct_box_kits: string; split_fee_usd: string;
   /** what members read under the line on p2collective.app (1790108800); null = none */
   description: string | null;
+  /** a COA line, the line it is for and that line's SKU (1790109000); null on every other line */
+  is_coa: boolean;
+  coa_for_line_id: number | string | null;
+  coa_for_sku: string | null;
 };
 
 /** The CHECK `group_buy_products_description_shape` allows this many characters. */
@@ -134,6 +147,10 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
   // types in the field (as Testing $ does); descFrom names where it came from
   const [descTyped, setDescTyped] = useState(false);
   const [descFrom, setDescFrom] = useState<string | null>(null);
+  // the line a COA line is for (1790109000): follows the product picked
+  // until the operator picks one
+  const [cCoaFor, setCCoaFor] = useState('');
+  const [coaForPicked, setCoaForPicked] = useState(false);
   const [cError, setCError] = useState('');
 
   const cVendorInHouse = vendors.find(v => String(v.id) === cVendor)?.in_house === true;
@@ -161,6 +178,20 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCDesc(startText);
     setDescFrom(startFrom);
   }, [startText, startFrom, cEditing, descTyped, showDescription]);
+
+  // a COA line goes under the product it is for: what its line here already
+  // says (the upsert writes over that line), else the line its SKU names
+  const cProductIsCoa = products.find(p => String(p.id) === cProduct)?.is_coa === true;
+  const coaTargets = campaign.filter(c => !c.is_coa);
+  const coaStart = !cProductIsCoa || !pickedSku
+    ? ''
+    : ownLine?.coa_for_line_id != null
+      ? String(ownLine.coa_for_line_id)
+      : String(coaProductFromSku(pickedSku, coaTargets, c => c.sku_code, c => c.is_coa)?.group_buy_product_id ?? '');
+  useEffect(() => {
+    if (cEditing != null || coaForPicked) return;
+    setCCoaFor(coaStart);
+  }, [coaStart, cEditing, coaForPicked]);
 
   // a half-typed line belongs to the campaign it was typed on
   useEffect(() => { resetCampaignForm(); }, [groupBuyId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -196,6 +227,12 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
       margin = +(price - cost).toFixed(2);
       if (margin < 0) { setCError(`GB price ($${price}) can't be below your unit cost ($${cost}).`); return; }
     }
+    if (cProductIsCoa && !cCoaFor) {
+      setCError(coaTargets.length === 0
+        ? 'A COA is shown under the product it tests. Add that product to this campaign first, then this COA.'
+        : 'Pick the product this COA is for (COA for).');
+      return;
+    }
     const description = cDesc.trim();
     if (description.length > DESCRIPTION_MAX) {
       setCError(`Keep the description to ${DESCRIPTION_MAX.toLocaleString()} characters (it has ${description.length.toLocaleString()}).`);
@@ -213,6 +250,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
         cost_tier_qty: tiered ? cTierQty.trim() : '',
         cost_tier_price: tiered ? cTierPrice.trim() : '',
         description,
+        coa_for_line_id: cProductIsCoa ? cCoaFor : '',
       }) as unknown[] | null;
       // Zero rows = the vendor-change guard refused (kit payments are already
       // attributed to this product under its current vendor).
@@ -234,6 +272,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCFreight('0'); setCDirectFreight('0'); setCDirectBox('30'); setCSplitFee('0');
     setCCap(''); setCTierPrice(''); setCTierQty('');
     setCDesc(''); setDescTyped(false); setDescFrom(null);
+    setCCoaFor(''); setCoaForPicked(false);
     setCError('');
   };
 
@@ -260,6 +299,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCTierQty(c.cost_tier_qty == null ? '' : String(Number(c.cost_tier_qty)));
     setCTierPrice(c.cost_tier_price == null ? '' : String(Number(c.cost_tier_price)));
     setCDesc(c.description ?? ''); setDescTyped(false); setDescFrom(null);
+    setCCoaFor(c.coa_for_line_id == null ? '' : String(c.coa_for_line_id)); setCoaForPicked(false);
     setCError('');
   };
 
@@ -335,6 +375,8 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
   };
 
   const pickerLabel = 'text-[10px] font-semibold uppercase tracking-wide text-muted-foreground';
+  // each COA line sits under the product it is for (the reader lists it right after)
+  const placements = coaPlacements(campaign, c => c.group_buy_product_id, c => c.coa_for_line_id);
   const newLink = 'text-[10px] font-semibold uppercase tracking-wide text-cyan-300 hover:underline focus-visible:outline-none focus-visible:underline disabled:opacity-40 disabled:no-underline';
 
   return (
@@ -379,15 +421,24 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
             </TableRow>
           </TableHeader>
           <TableBody>
-            {campaign.map(c => (
-              <TableRow key={c.group_buy_product_id}>
+            {campaign.map((c, i) => (
+              <TableRow key={c.group_buy_product_id} className={placements[i] === 'under' ? 'bg-muted/20' : undefined}>
                 <TableCell className="font-medium">
-                  {c.sku_code}
-                  {c.description && (
-                    <span className="block max-w-[14rem] truncate text-[10px] font-normal text-muted-foreground" title={c.description}>
-                      {c.description}
-                    </span>
-                  )}
+                  <div className={placements[i] === 'under' ? 'flex items-start gap-1.5 pl-3' : undefined}>
+                    {placements[i] === 'under' && <span aria-hidden className="text-muted-foreground/70">└</span>}
+                    <div className={placements[i] === 'under' ? 'font-normal' : undefined}>
+                      {c.sku_code}
+                      {placements[i] === 'under' && <span className="sr-only">, COA for {c.coa_for_sku}</span>}
+                      {c.is_coa && c.coa_for_line_id == null && (
+                        <span className="block text-[10px] font-normal text-amber-300" title="Edit this line and pick the product it is for, so it shows under that product">no product picked</span>
+                      )}
+                      {c.description && (
+                        <span className="block max-w-[14rem] truncate text-[10px] font-normal text-muted-foreground" title={c.description}>
+                          {c.description}
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </TableCell>
                 <TableCell>
                   {c.vendor_code}
@@ -513,6 +564,24 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
           </div>
           {cVendorInHouse && (
             <p className="text-xs text-muted-foreground">In-house stock: this cost counts against the line's profit only. Nothing is owed or paid to anyone, and the line never shows on the Vendors page.</p>
+          )}
+          {cProductIsCoa && (
+            <div className="space-y-1 max-w-sm">
+              <p className={pickerLabel}>COA for · shown under this product</p>
+              {coaTargets.length === 0 ? (
+                <p className="text-xs text-amber-300">Add the product this COA tests to the campaign first. The COA is shown under it.</p>
+              ) : (
+                <>
+                  <Select value={cCoaFor} onValueChange={v => { setCoaForPicked(true); setCCoaFor(v); }}>
+                    <SelectTrigger className="h-9 w-full" aria-label="COA for"><SelectValue placeholder="Pick the product it tests…" /></SelectTrigger>
+                    <SelectContent>
+                      {coaTargets.map(t => <SelectItem key={t.group_buy_product_id} value={String(t.group_buy_product_id)}>{t.sku_code}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[10px] text-muted-foreground">This COA is listed under that product wherever the campaign's lines are shown.</p>
+                </>
+              )}
+            </div>
           )}
           {cTierQty.trim() !== '' && cTierPrice.trim() !== '' && Number(cTierQty) > 0
             ? <p className="text-xs text-muted-foreground">Tiered vendor cost: ${Number(cTierPrice).toFixed(2)} per {cTierQty} units (unit cost ignored). GB price ${cPrice || '0'} to customer.</p>

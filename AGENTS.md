@@ -820,6 +820,23 @@ where the code fails to honour one; do not propose replacing the decision.
   with testing cost or freight is refused with the reason. A COA is a
   digital copy of a lab report; the product it certifies carries the
   testing cost. Settled with the owner 2026-10-25.
+  **A COA line is shown under the product it is for** (`1790109000`, Ian
+  2026-12-06: "can We make it so COA items are always displayed as a sub
+  item for the product?"). `group_buy_products.coa_for_line_id` names the
+  line of the same campaign whose report it sells (composite FK; trigger
+  `group_buy_products_coa_for`: only a COA line names one, never a COA
+  line; written with none, a line keeps its link or takes the line its SKU
+  names, "COA - R30" → R30). The SKU often does not name it (COA GHK/KPV
+  is for GHK50/KPV20), so the line form's "COA for" picker is required;
+  the database does not refuse a COA line without one, because the Ops
+  release before this one has no picker and keeps saving lines until the
+  next release, so the Products table flags it "no product picked".
+  Readers list each COA right after its product and draw it under it:
+  `listCampaignProducts` / `getOrderItems` order by it, `src/lib/coaLines.ts`
+  places rows; p2collective.app does the same (campaign page, landing
+  strip, order page). Shown only: nothing prices, caps or checks by it.
+  Flag a line list that sorts COA lines apart from their product, or a
+  reader that decides the product from the SKU instead of the link.
 
 - **A COA report states the tested mass and the purity, and the endotoxin
   screening when the lab ran one** (`1790104000`). Every row of

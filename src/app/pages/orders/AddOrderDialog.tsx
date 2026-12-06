@@ -17,7 +17,9 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Plus, Trash2 } from 'lucide-react';
 
-type CampaignProduct = { group_buy_product_id: number; sku_code: string; product_name: string; gb_price_usd: string; status: string };
+type CampaignProduct = { group_buy_product_id: number; sku_code: string; product_name: string; gb_price_usd: string; status: string;
+  /** a COA line: the line it is for (1790109000); listed right after it and marked └ */
+  coa_for_line_id: number | string | null };
 type Line = { key: number; sku: string; qty: string };
 type CreateResult = { id: number | null; order_number: string | null; refused: string | null };
 
@@ -355,7 +357,7 @@ export function AddOrderDialog({ open, onClose, onCreated }: {
                     <SelectContent>
                       {products.map(p => (
                         <SelectItem key={p.group_buy_product_id} value={p.sku_code}>
-                          {p.sku_code} · {p.product_name} · {fmtUSD(p.gb_price_usd)}
+                          {p.coa_for_line_id != null ? '└ ' : ''}{p.sku_code} · {p.product_name} · {fmtUSD(p.gb_price_usd)}
                         </SelectItem>
                       ))}
                     </SelectContent>

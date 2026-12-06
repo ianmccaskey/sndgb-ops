@@ -11,6 +11,12 @@ import { action } from '@uibakery/data';
  * (1790108800): plain text, blank stored as NULL, at most 1,000 characters
  * (CHECK `group_buy_products_description_shape`). The form always sends the
  * line's current text, so a save never drops it.
+ *
+ * `coa_for_line_id` (1790109000) is the line a COA line is for; blank for
+ * every other line. A COA line sent blank gets the line its SKU names when
+ * exactly one line here sells it, and is refused otherwise; the trigger
+ * `group_buy_products_coa_for` holds every rule and raises a plain sentence
+ * (HINT `field:coa_for_line_id`).
  */
 function upsertCampaignProduct() {
   return action('upsertCampaignProduct', 'SQL', {
@@ -19,7 +25,7 @@ function upsertCampaignProduct() {
       INSERT INTO group_buy_products
         (group_buy_id, product_id, vendor_id, unit_cost_usd, margin_usd, target_moq,
          testing_cost_usd, freight_usd, qty_cap, cost_tier_qty, cost_tier_price,
-         direct_freight_usd, direct_box_kits, split_fee_usd, description)
+         direct_freight_usd, direct_box_kits, split_fee_usd, description, coa_for_line_id)
       VALUES (
         {{params.group_buy_id}}::bigint,
         {{params.product_id}}::bigint,
@@ -35,7 +41,8 @@ function upsertCampaignProduct() {
         COALESCE(NULLIF({{params.direct_freight_usd}}::text, '')::numeric, 0),
         COALESCE(NULLIF({{params.direct_box_kits}}::text, '')::int, 30),
         COALESCE(NULLIF({{params.split_fee_usd}}::text, '')::numeric, 0),
-        NULLIF(btrim({{params.description}}::text, ' ' || chr(9) || chr(10) || chr(13)), '')
+        NULLIF(btrim({{params.description}}::text, ' ' || chr(9) || chr(10) || chr(13)), ''),
+        NULLIF({{params.coa_for_line_id}}::text, '')::bigint
       )
       ON CONFLICT (group_buy_id, product_id) DO UPDATE SET
         vendor_id = EXCLUDED.vendor_id,
@@ -50,7 +57,8 @@ function upsertCampaignProduct() {
         direct_freight_usd = EXCLUDED.direct_freight_usd,
         direct_box_kits = EXCLUDED.direct_box_kits,
         split_fee_usd = EXCLUDED.split_fee_usd,
-        description = EXCLUDED.description
+        description = EXCLUDED.description,
+        coa_for_line_id = EXCLUDED.coa_for_line_id
       WHERE (group_buy_products.vendor_id = EXCLUDED.vendor_id
          OR NOT EXISTS (
            SELECT 1 FROM vendor_payments vp

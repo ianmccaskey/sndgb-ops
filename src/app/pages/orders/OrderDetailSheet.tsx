@@ -50,6 +50,7 @@ import { addressExplorerUrl, shortHash } from '@/lib/explorer';
 import { B44_DEFAULT_APP_ID, getB44Order, updateB44Order } from '@/lib/base44';
 import { UPSTREAM_METHOD } from '@/lib/chains';
 import { correctOrderRail } from '@/lib/railCorrection';
+import { coaPlacements } from '@/lib/coaLines';
 import { normalizeTxHash, canonicalTxRef } from '@/lib/parseOrderImport';
 import { Link } from 'react-router-dom';
 import { useApp } from '@/app/AppContext';
@@ -125,6 +126,9 @@ type ItemRow = {
   item_source: string; product_external_id: string | null;
   qty_override: string | null; removed_at: string | null; split_fee_usd: string;
   sku_code: string; product_name: string;
+  // a COA line and the line it is for (1790109000): getOrderItems lists it
+  // right after that product, and it is drawn under it (lib/coaLines.ts)
+  group_buy_product_id: number | string; coa_for_line_id: number | string | null; coa_for_sku: string | null;
   // the label WE bought for this direct line (joined from the transfer
   // log through transfers.direct_order_item_id — never a copied value)
   direct_carrier: string | null; direct_tracking_number: string | null;
@@ -313,7 +317,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
     direct_vendor_tracking: it.direct_vendor_tracking == null ? null : dbText(it.direct_vendor_tracking),
     direct_tracking_number: it.direct_tracking_number == null ? null : dbText(it.direct_tracking_number),
   }));
-  const campaignProducts = rows<{ sku_code: string; gb_price_usd: string; status: string }>(rawCampaignProducts)
+  const itemPlacements = coaPlacements(items, it => it.group_buy_product_id, it => it.coa_for_line_id);
+  const campaignProducts = rows<{ sku_code: string; gb_price_usd: string; status: string; coa_for_line_id: number | string | null }>(rawCampaignProducts)
     .filter(p => p.status === 'active');
   const feeDeltaUsd = o
     ? (Number(o.admin_fee_override_usd ?? o.admin_fee_usd) - Number(o.admin_fee_usd))
@@ -1745,7 +1750,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
 
               <div>
                 <h3 id="ods-items" className="font-semibold mb-1 scroll-mt-14">Items</h3>
-                {items.map(it => {
+                {items.map((it, itemIdx) => {
                   // finalized-shipped progress for packable lines: green =
                   // whole line shipped, amber = part of it, plain = none.
                   // Direct lines keep their own vendor chips; removed
@@ -1755,11 +1760,16 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                   const shipState = it.removed_at || it.direct_ship || !(lineShipped > 0) ? 'none'
                     : lineShipped >= lineEff ? 'full' : 'part';
                   return (
-                  <div key={it.id} className={`py-0.5 ${shipState === 'full' ? 'bg-emerald-400/10 rounded px-1 -mx-1' : shipState === 'part' ? 'bg-amber-400/5 rounded px-1 -mx-1' : ''}`}>
+                  <div key={it.id} className={`py-0.5 ${shipState === 'full' ? 'bg-emerald-400/10 rounded px-1 -mx-1' : shipState === 'part' ? 'bg-amber-400/5 rounded px-1 -mx-1' : ''} ${itemPlacements[itemIdx] === 'under' ? 'pl-4' : ''}`}>
                     <div className="flex justify-between items-center gap-2">
                       <span className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
+                        {itemPlacements[itemIdx] === 'under' && <span aria-hidden className="text-muted-foreground/70">└</span>}
                         <span className={`truncate ${it.removed_at ? 'line-through text-muted-foreground' : ''}`}>
                           {it.sku_code} × {effQty(it) || Number(it.qty)}
+                          {itemPlacements[itemIdx] === 'under' && <span className="sr-only">, COA for {it.coa_for_sku}</span>}
+                          {itemPlacements[itemIdx] === 'alone' && it.coa_for_sku && (
+                            <span className="text-muted-foreground" title="This order has the COA but not the product it tests"> · for {it.coa_for_sku}</span>
+                          )}
                           {it.qty_override != null && !it.removed_at && (
                             <span className="text-amber-300" title={`Ordering app: ${Number(it.qty)}`}> (edited)</span>
                           )}
@@ -1896,7 +1906,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                     <SelectTrigger className="h-7 flex-1 min-w-36 text-xs"><SelectValue placeholder="Add item…" /></SelectTrigger>
                     <SelectContent>
                       {campaignProducts.map(p => (
-                        <SelectItem key={p.sku_code} value={p.sku_code}>{p.sku_code} @ {fmtUSD(p.gb_price_usd)}</SelectItem>
+                        <SelectItem key={p.sku_code} value={p.sku_code}>{p.coa_for_line_id != null ? '└ ' : ''}{p.sku_code} @ {fmtUSD(p.gb_price_usd)}</SelectItem>
                       ))}
                     </SelectContent>
                   </Select>
