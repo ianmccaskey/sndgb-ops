@@ -19,24 +19,24 @@ const t = (from: string | null, to: string, amount = 100, token = 'USDC'): NetTr
 describe('payersOf: who sent the money the receiving wallet kept, apart from who signed', () => {
   test('senders of kept tokens into the wallet, once each, EVM without case; signers listed apart', () => {
     const transfers = [t(MEMBER.toLowerCase(), OURS.toLowerCase()), t(MEMBER, OURS, 20)];
-    expect(payersOf(transfers, 'eth', OURS, [RELAYER, MEMBER], ['USDC'])).toEqual({ senders: [MEMBER.toLowerCase()], signers: [RELAYER, MEMBER] });
+    expect(payersOf(transfers, 'eth', OURS, [RELAYER, MEMBER], ['USDC'])).toEqual({ senders: [MEMBER.toLowerCase()], sendersComplete: true, signers: [RELAYER, MEMBER] });
   });
   test("a token that passed straight through (a swap's hop) names no sender", () => {
     // USDC in from a router and straight back out; only USDT stays
     const swap = [t(ROUTER, OURS, 50, 'USDC'), t(OURS, ROUTER, 50, 'USDC'), t(MEMBER, OURS, 49, 'USDT')];
     expect(payersOf(swap, 'eth', OURS, [MEMBER], ['USDT']).senders).toEqual([MEMBER]);
   });
-  test('never the receiving wallet itself, and a transfer with no from is skipped', () => {
-    expect(payersOf([t(OURS, OURS), t(null, OURS)], 'base', OURS, [OURS], ['USDC'])).toEqual({ senders: [], signers: [] });
+  test('never the receiving wallet itself; a paying transfer with no from leaves the senders incomplete', () => {
+    expect(payersOf([t(OURS, OURS), t(null, OURS)], 'base', OURS, [OURS], ['USDC'])).toEqual({ senders: [], sendersComplete: false, signers: [] });
   });
   test('Solana addresses compare exactly', () => {
-    expect(payersOf([t(SOL_MEMBER, SOL_OURS)], 'sol', SOL_OURS, [SOL_MEMBER.toLowerCase()], ['USDC'])).toEqual({ senders: [SOL_MEMBER], signers: [SOL_MEMBER.toLowerCase()] });
+    expect(payersOf([t(SOL_MEMBER, SOL_OURS)], 'sol', SOL_OURS, [SOL_MEMBER.toLowerCase()], ['USDC'])).toEqual({ senders: [SOL_MEMBER], sendersComplete: true, signers: [SOL_MEMBER.toLowerCase()] });
   });
   test('the lookup result carries them from the gains it computed', () => {
     const w = { address: OURS, source: 'order', ours: [OURS], ours_digest: 'd' };
     const wallets = parseReceivingWallets({ eth: w, base: w, sol: { address: SOL_OURS, source: 'settings', ours: [SOL_OURS], ours_digest: 'd' } });
     const r = fromTransfers([t(MEMBER, OURS, 120)], 'eth', walletToCheck('eth', wallets), [RELAYER]);
-    expect(r.payers).toEqual({ senders: [MEMBER], signers: [RELAYER] });
+    expect(r.payers).toEqual({ senders: [MEMBER], sendersComplete: true, signers: [RELAYER] });
   });
 });
 
@@ -63,7 +63,7 @@ describe('payerSentence: evidence for the operator, never a verdict', () => {
     { chain: 'evm', address: MEMBER, now_ours: false, also_saved_by: 0 },
     { chain: 'sol', address: SOL_MEMBER, now_ours: false, also_saved_by: 2 },
   ]);
-  const p = (senders: string[], signers: string[] = []) => ({ senders, signers });
+  const p = (senders: string[], signers: string[] = [], sendersComplete = true) => ({ senders, sendersComplete, signers });
 
   test('one EVM wallet answers for Ethereum and Base', () => {
     expect(familyOf('eth')).toBe('evm');
@@ -90,6 +90,13 @@ describe('payerSentence: evidence for the operator, never a verdict', () => {
     expect(s).toStartWith("Not from the member's saved Ethereum / Base wallet");
     expect(s).toContain('0xcccc');
     expect(s).toContain("exchange's own wallet");
+  });
+  test('some money with no named sender: never "sent from" or "not from" for all of it', () => {
+    expect(payerSentence('eth', p([MEMBER], [], false), member)).toStartWith("Some of the money came from the member's saved Ethereum / Base wallet");
+    expect(payerSentence('eth', p([MEMBER], [], false), member)).toContain('names no sender for the rest');
+    const s = payerSentence('eth', p([RELAYER], [], false), member) ?? '';
+    expect(s).toContain("for some of the money and no sender for the rest, so it can't say");
+    expect(s).not.toContain('Not from');
   });
   test('a wallet other members saved too says so', () => {
     expect(payerSentence('sol', p([SOL_MEMBER]), member)).toContain('2 other members saved the same wallet.');

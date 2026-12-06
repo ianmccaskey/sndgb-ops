@@ -573,8 +573,10 @@ where the code fails to honour one; do not propose replacing the decision.
   money came from the saved wallet for that network
   (`src/lib/memberWallets.ts` over `TxLookupResult.payers`: `senders` of
   the tokens the receiving wallet kept, `signers` apart). Only a sender is
-  "sent from"; a signer that sent nothing is said to have signed, and no
-  named sender is "can't tell", never a non-match. Nothing records, verifies, rejects or
+  "sent from"; a signer that sent nothing is said to have signed, no
+  named sender is "can't tell", never a non-match, and when some of the
+  money names no sender (`sendersComplete` false) nothing is said about
+  all of it. Nothing records, verifies, rejects or
   re-points a payment on a saved wallet, the auto-reconcile pass ignores
   them, and no assistant fact, lookup_tx result or applied proposal's
   audit row carries one. Flag a write or pass that acts on a saved

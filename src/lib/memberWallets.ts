@@ -51,8 +51,9 @@ const listOf = (as: string[]) => `${as.slice(0, 2).map(short).join(' and ')}${as
  * member's saved wallet for its network, or null when there is nothing to
  * say (no account, no wallet saved for that network, or the saved one is
  * now ours). Only a SENDER of money the wallet kept counts as "sent from";
- * a signer is said to have signed, and no named sender is "can't tell",
- * never a non-match.
+ * a signer is said to have signed, no named sender is "can't tell", never a
+ * non-match, and when some of the money names no sender
+ * (`sendersComplete` false) nothing is said about "all" of it either way.
  */
 export function payerSentence(method: string, payers: Payers, member: MemberWallets): string | null {
   const chain = familyOf(method);
@@ -65,12 +66,18 @@ export function payerSentence(method: string, payers: Payers, member: MemberWall
   const otherSenders = payers.senders.filter(a => !mine(a));
   const signed = payers.signers.some(mine);
   if (payers.senders.some(mine)) {
+    if (!payers.sendersComplete) {
+      return `Some of the money came from ${label}${otherSenders.length ? `, some from ${listOf(otherSenders)}` : ''}; the lookup names no sender for the rest.${shared}`;
+    }
     return otherSenders.length
       ? `Part of the money came from ${label}; the rest from ${listOf(otherSenders)}.${shared}`
       : `Sent from ${label}.${shared}`;
   }
   if (payers.senders.length === 0) {
     return `The lookup names no sender for the money, so it can't say whether it came from ${label}${signed ? ', though that wallet signed the transaction' : ''}.`;
+  }
+  if (!payers.sendersComplete) {
+    return `The lookup names ${listOf(payers.senders)} for some of the money and no sender for the rest, so it can't say whether any came from ${label}${signed ? ', though that wallet signed the transaction' : ''}.`;
   }
   if (signed) {
     return `${label[0].toUpperCase()}${label.slice(1)} signed this transaction, but the money came from ${listOf(payers.senders)} (a smart wallet or a relayed payment looks like this).${shared}`;

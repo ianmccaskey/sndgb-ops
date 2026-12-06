@@ -125,6 +125,8 @@ export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, 
 export type Payers = {
   /** where the money the wallet kept came from: the senders of transfers into it of a kept token */
   senders: string[];
+  /** false when some transfer into the wallet of a kept token names no sender: `senders` is then only part of the story */
+  sendersComplete: boolean;
   /** every signer of the transaction (may include a relayer or a co-signer that sent nothing) */
   signers: string[];
 };
@@ -134,8 +136,9 @@ export type Payers = {
  * a token it kept (`keptTokens`, the gains), and apart from them the
  * signers; each list once per address (EVM without case, Solana exactly),
  * never `wallet` itself. A transfer of a token that passed straight through
- * (a swap's hop) names no sender, and a transfer with no `from` is skipped,
- * so `senders` may be empty: then nobody is named, which is not a non-match.
+ * (a swap's hop) names no sender. A paying transfer with no `from` makes
+ * `sendersComplete` false: the named senders are then only some of the
+ * money, and an empty list names nobody, which is never a non-match.
  */
 export function payersOf(transfers: NetTransfer[], network: WalletNetwork, wallet: string, signers: string[], keptTokens: string[]): Payers {
   const key = (a: string) => (network === 'sol' ? a.trim() : a.trim().toLowerCase());
@@ -153,8 +156,10 @@ export function payersOf(transfers: NetTransfer[], network: WalletNetwork, walle
     }
     return out;
   };
+  const paying = transfers.filter(t => kept.has(t.token) && key(t.to ?? '') === target);
   return {
-    senders: list(transfers.filter(t => kept.has(t.token) && key(t.to ?? '') === target).map(t => t.from)),
+    senders: list(paying.map(t => t.from)),
+    sendersComplete: paying.every(t => !!t.from && !!t.from.trim()),
     signers: list(signers),
   };
 }
