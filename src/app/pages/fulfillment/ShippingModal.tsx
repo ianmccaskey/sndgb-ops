@@ -1620,9 +1620,12 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
                       )}
                     </label>
                   ))}
-                  {peers.filter(p => p.customer_note && !unpicked[p.id]).map(p => (
-                    <p key={`note-${p.id}`} className="text-xs text-amber-300">{p.order_number}: “{p.customer_note}”</p>
-                  ))}
+                  {/* each different note once, with the orders that left it */}
+                  {[...peers.filter(p => p.customer_note?.trim() && !unpicked[p.id])
+                    .reduce((m, p) => m.set(p.customer_note!.trim(), [...(m.get(p.customer_note!.trim()) ?? []), p.order_number]), new Map<string, string[]>())]
+                    .map(([text, nums]) => (
+                      <p key={`note-${nums[0]}`} className="text-xs text-amber-300">{nums.join(', ')}: “{text}”</p>
+                    ))}
                 </div>
               </div>
             )}
