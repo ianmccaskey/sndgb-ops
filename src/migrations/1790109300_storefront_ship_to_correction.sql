@@ -20,7 +20,16 @@
 --    placement picks the open order its kits join by address under it, and
 --    an addition its lead), then the storefront order FOR UPDATE, then the
 --    Ops order row FOR UPDATE (the row a direct-ship transfer draft locks
---    before it compares its quote to the order's address).
+--    before it compares its quote to the order's address), then the buy's
+--    import lease row (public.order_import_state) FOR SHARE.
+--  * Refused while the buy's import lease is held (any token, a stale one
+--    too): a run reads the storefront rows only after claiming the lease
+--    (src/lib/orderImport.ts), so one in flight may have read the old
+--    ship-to and would write it back over Ops' copy after this commits; a
+--    claim made meanwhile waits on the shared row lock and reads the new
+--    one. The Import BUTTON imports what its page pulled before the click,
+--    so a pull older than the correction can still carry the old ship-to
+--    into Ops' copy until the next look (the storefront order stays right).
 --  * Inputs as the storefront's own ship-to form takes them
 --    (p2collective-app lib/customers/ship-to.ts): recipient 2-80 characters,
 --    phone blank or a 10-digit US number (kept as digits and +), street
@@ -203,6 +212,8 @@ DECLARE
   v_sf_txt  text;
   v_sf      storefront.orders%ROWTYPE;
   v_block   text;
+  v_leased  boolean;
+  v_lease   text;
   v_mark    text;
   v_changed jsonb;
 BEGIN
@@ -265,6 +276,22 @@ BEGIN
   END IF;
   -- Ops' copy next: a direct-ship transfer draft locks this row before it compares its quote to the address
   PERFORM 1 FROM public.orders o WHERE o.id = p_order_id FOR UPDATE OF o;
+
+  -- no import of this buy may be in flight: a run reads the storefront rows after it claims the lease
+  -- (src/lib/orderImport.ts), so one that read the old ship-to would write it back over Ops' copy after this
+  -- commits. Held FOR SHARE, a claim made now waits for this commit and reads the new ship-to. Any token
+  -- counts, a stale one too: its holder may still renew and write (the pass takes it over within minutes).
+  -- (the row is locked whatever its token: a claim takes it FOR UPDATE)
+  INSERT INTO public.order_import_state (group_buy_id) VALUES (v_gb) ON CONFLICT (group_buy_id) DO NOTHING;
+  SELECT st.lease_token IS NOT NULL, st.lease_holder INTO v_leased, v_lease
+  FROM public.order_import_state st
+  WHERE st.group_buy_id = v_gb
+  FOR SHARE OF st;
+  IF v_leased THEN
+    RAISE EXCEPTION 'An import of this buy is running right now (%), and it may carry order %''s old ship-to back. Try again in a minute.',
+      COALESCE(v_lease, 'another run'), v_number
+      USING ERRCODE = 'lock_not_available';
+  END IF;
 
   v_block := public.storefront_ship_to_blocked(p_order_id);
   IF v_block IS NOT NULL THEN

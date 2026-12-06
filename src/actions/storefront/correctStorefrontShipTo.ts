@@ -8,8 +8,9 @@ import { action } from '@uibakery/data';
  * storefront order itself is written, and Ops' copy with it.
  *
  * Locks 42001 (the order), then 42010 (the campaign, as the storefront's own
- * edits), then the storefront order and Ops' copy. Refused, with a plain
- * sentence the sheet shows: a ship-to that changed since the form loaded it
+ * edits), then the storefront order and Ops' copy, then the buy's import
+ * lease row. Refused, with a plain sentence the sheet shows: an import of the
+ * buy in flight (it could write the old ship-to back), a ship-to that changed since the form loaded it
  * (`expected_version` from getStorefrontShipTo), an order with a box, a
  * direct-ship transfer or a line shipped direct, one part of an order paid
  * in parts, a cancelled order, a move into or out of Alaska, Hawaii or a US

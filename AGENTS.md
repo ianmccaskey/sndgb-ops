@@ -339,7 +339,10 @@ where the code fails to honour one; do not propose replacing the decision.
   values the import's mapper writes, so Fulfillment and a direct-ship quote's
   address check see the new address at once; the import writes them again).
   Locks 42001 (the order) → 42010 (the campaign, as the storefront's own
-  edits) → the storefront order → Ops' copy; compare-and-set on
+  edits) → the storefront order → Ops' copy → the buy's import lease row
+  (FOR SHARE: refused while any import holds the lease, since a run reads
+  the storefront rows after claiming it and would write the old ship-to back;
+  the Import button's own older pull is the one residual); compare-and-set on
   `storefront_ship_to_version` of what the form loaded; a reason, audited
   `storefront_ship_to_corrected` with which fields changed, never an address.
   Refused (`storefront_ship_to_blocked`, the sentence the form shows first)
