@@ -327,8 +327,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
               <h3 className="text-sm font-medium">Direct ship from the vendor</h3>
               <p className="text-xs text-muted-foreground">
                 Blank: members choose direct ship line by line, on any line with a direct-ship freight above $0 (step 2).
-                A number: direct ship is one choice for the whole order, offered once the order has more than that many kits.
-                COA reports don't count and half kits count as half; every line the vendor can ship then goes direct, and its freight is counted per order, not per line.
+                A number: direct ship is one choice for the whole order, offered once the order has more than that many kits from one vendor.
+                Only that vendor's lines with a direct-ship freight count (not COA reports, not another vendor's lines, not lines left at $0), half kits as half; they then all go direct, and their freight is counted per order, not per line.
                 A change reaches new orders and edits, never an order already placed.
               </p>
             </div>
@@ -345,7 +345,7 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
             </div>
             {directOverOk(gbDirectOver) && gbDirectOver.trim() !== '' && (
               <p className="text-xs text-muted-foreground">
-                An order with more than {Number(gbDirectOver)} kits, COA reports aside, may ship direct from the vendor; one with {Number(gbDirectOver)} or fewer ships from us.
+                An order with more than {Number(gbDirectOver)} kits of one vendor's direct-ship lines may ship them direct; with {Number(gbDirectOver)} or fewer they ship from us.
               </p>
             )}
           </div>

@@ -343,10 +343,13 @@ where the code fails to honour one; do not propose replacing the decision.
   campaign setup"). `group_buys.direct_ship_over_kits` NULL keeps the
   per-line choice (any line whose `direct_freight_usd` is above 0); a
   number N, set in Campaign Setup → Campaign ("Whole order, over kits",
-  not shown for base44), makes it the order's choice: a live storefront
-  order that ships anything direct holds MORE than N physical kits (COA
-  reports never count, half kits half), and then every line the vendor
-  can ship (physical, freight above 0) is direct and no other line is.
+  not shown for base44), makes it the order's choice, counted PER VENDOR (`1790108700`, Ian:
+  another vendor's T100 "doesnt count towards the 50"): a vendor's
+  direct-ship lines (physical, freight above 0) may go direct once the
+  order holds MORE than N kits of them (COA reports and lines without
+  direct ship never count, half kits half), and a live storefront order
+  that ships anything direct sends every direct line of every vendor over
+  the size and nothing else.
   Ian's defaults: back at the size or under, the order ships from us; an
   order wholly direct still pays the campaign's shipping fee.
   p2collective.app prices and offers it (`lib/pricing.ts`

@@ -59,7 +59,7 @@ type Member = {
   address_line1: string | null; address_line2: string | null; city: string | null; state_code: string | null; postal_code: string | null;
   suspended: boolean; group_buys_open: boolean; is_tester: boolean; orders: MemberOrder[] | string | null;
 };
-type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null; digital: boolean | null };
+type Product = { group_buy_product_id: number; sku_code: string; product_name: string; mass_label: string | null; gb_price_usd: string; status: string; split_fee_usd: string | null; direct_freight_usd: string | null; digital: boolean | null; vendor_code: string | null };
 type CampaignRow = { published: boolean; tester_preview: boolean; insurance_rate_pct: string };
 type Line = { key: number; gbp: string; qty: string; direct: boolean };
 /** `email`: the normalized address the answer is for; any edit of the field drops the answer (and any still in flight) */
@@ -223,13 +223,19 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
   const productOf = (id: string) => products.find(p => String(p.group_buy_product_id) === id);
   // a line the vendor can ship direct: its campaign line has a direct-ship freight, and it is not a COA report
   const directOffered = (p: Product | undefined) => !!p && Number(p.direct_freight_usd || 0) > 0 && !p.digital;
-  // the kits that count toward the whole-order size: every physical line, half kits as half, COA reports never
-  const physicalKits = lines.reduce((s, l) => {
+  // the kits that count toward the whole-order size, per vendor (1790108700): each vendor's direct-ship lines,
+  // half kits as half; a COA report or a line without direct ship (another vendor's T100) never counts
+  const directKits = new Map<string, number>();
+  for (const l of lines) {
     const p = productOf(l.gbp);
     const q = Number(l.qty);
-    return p && !p.digital && Number.isFinite(q) && q > 0 ? s + q : s;
-  }, 0);
-  const wholeDirectOpen = directOver !== null && physicalKits > directOver && lines.some(l => directOffered(productOf(l.gbp)));
+    if (p && directOffered(p) && Number.isFinite(q) && q > 0) directKits.set(p.vendor_code ?? '', (directKits.get(p.vendor_code ?? '') ?? 0) + q);
+  }
+  const openVendors = directOver === null ? [] : [...directKits].filter(([, k]) => k > directOver).map(([v]) => v);
+  const mostDirectKits = Math.max(0, ...directKits.values());
+  const wholeDirectOpen = openVendors.length > 0;
+  // a line goes direct with the order's choice when it is a direct-ship line of a vendor over the size
+  const goesDirect = (p: Product | undefined) => directOffered(p) && openVendors.includes(p?.vendor_code ?? '');
   // below the size the order ships from us, whatever the box says (p2collective.app and the database refuse it too)
   const shipsWholeDirect = wholeDirect && wholeDirectOpen;
   const itemsUsd = lines.reduce((s, l) => {
@@ -288,7 +294,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     const request = {
       client_token: clientToken,
       // a whole-order campaign sends direct on exactly the lines the vendor ships, or on none
-      lines: lines.map(l => ({ group_buy_product_id: Number(l.gbp), qty: Number(l.qty), direct_ship: directOver === null ? l.direct : shipsWholeDirect && directOffered(productOf(l.gbp)) })),
+      lines: lines.map(l => ({ group_buy_product_id: Number(l.gbp), qty: Number(l.qty), direct_ship: directOver === null ? l.direct : shipsWholeDirect && goesDirect(productOf(l.gbp)) })),
       rail: option.rail,
       payment_option_id: Number(option.id),
       insurance: insurancePct > 0 && insurance,
@@ -583,8 +589,8 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
                       </label>
                       <p className="text-xs text-muted-foreground">
                         {wholeDirectOpen
-                          ? 'Every line the vendor can ship goes direct; COA reports and lines without direct ship stay with us.'
-                          : `On this buy direct ship is for orders of more than ${directOver} kits (COA reports don't count). This one has ${physicalKits}.`}
+                          ? `The ${openVendors.filter(Boolean).join(' and ') || 'direct-ship'} lines go direct; COA reports, lines without direct ship and vendors under the size stay with us.`
+                          : `On this buy direct ship is for more than ${directOver} kits from one vendor (COA reports and lines without direct ship don't count). This one has ${mostDirectKits}.`}
                       </p>
                     </div>
                   )}
