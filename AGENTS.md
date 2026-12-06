@@ -1199,6 +1199,42 @@ where the code fails to honour one; do not propose replacing the decision.
   that accepts the grant, or a writer of these columns other than the
   function.
 
+- **A member's account credit spends on group buys and in the P² shop,
+  and comes out of the sale it is spent on** (`1790107400`, Ian
+  2026-12-06: "Give them a $100 credit to spend in the group buy or the P2
+  store. It cant be spent on PRT or seller stores"; his answers the same
+  day: out of the sale it is spent on, applied automatically at checkout,
+  never expires, the member is emailed). `storefront.member_credit_entries`
+  is the ledger (given / taken_back by the organizers through
+  `give_member_credit` / `take_back_member_credit`, owner-only, from P2
+  Collective Orders → Members; spent / returned written only by the order
+  triggers when an order's `credit_usd` changes), rows never change or go
+  away (the "credit added" email stamps `notified_at` once), and the
+  balance (`member_credit_balance`) never goes below zero: every movement
+  takes lock 42080 on the member and is checked after it. An order's
+  `credit_usd` changes only while it is unpaid; a cancel returns it (the
+  BEFORE trigger zeroes it, so every cancel path does). A group-buy order
+  keeps `total_usd` as its price and the member pays `total_usd −
+  credit_usd`; the cash gross-up is worked on what credit leaves (CHECK
+  `credit_usd ≤ total_usd − processor_fee_usd`); a no-account order and an
+  Ops-placed order take none. A store order takes credit only in the P²
+  house (trigger), where `total_usd` is what is left to pay
+  (`subtotal + shipping − credit`, CHECK), the P² quote carries the credit
+  as its `discount_usd`, and an order credit pays in full is paid with no
+  payment destination. Ops books a group-buy order's credit as its ONE
+  `order_credits` row with `source = 'member_credit'`, written only by
+  `sync_storefront_member_credit` (the import calls it for every storefront
+  order it writes; it reads the amount from the storefront order itself),
+  so recon reads `due = billed − credits` (matched at $0 when credit paid
+  it all) and P&L books it as "Customer credits" against that buy; an
+  operator cannot add, change or remove that row (trigger;
+  `deleteOrderCredit` skips it), and `v_storefront_import_rows` keeps a
+  live row due while its copy here does not carry its credit. Flag a payment
+  lane that asks for `total_usd` on a credited group-buy order, a writer of
+  the ledger other than the functions and triggers, a credit path into PRT
+  or a member's shop, or an Ops reader that counts a member credit as money
+  received; do not propose an expiry or a second ledger in Ops.
+
 ## Verifying changes
 
 Each child doc's Verification section names its checks: the `src/` type check

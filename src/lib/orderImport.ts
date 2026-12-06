@@ -181,6 +181,8 @@ export type ImportEnv = {
   pruneItems: Act;
   importPayments: Act;
   noteClaimConflict: Act;
+  /** a storefront order's member account credit, as its one 'member_credit' order credit (syncStorefrontMemberCredit, 1790107400) */
+  syncMemberCredit: Act;
   syncRejectedClaims: Act;
   releaseCancelled: Act;
   syncStatus: Act;
@@ -346,6 +348,7 @@ export async function runOrderImport(groupBuyId: number, env: () => ImportEnv, h
       pruneItems: guard(e.pruneItems),
       importPayments: guard(e.importPayments),
       noteClaimConflict: guard(e.noteClaimConflict),
+      syncMemberCredit: guard(e.syncMemberCredit),
       syncRejectedClaims: guard(e.syncRejectedClaims),
       releaseCancelled: guard(e.releaseCancelled),
       syncStatus: guard(e.syncStatus),
@@ -735,6 +738,14 @@ async function importOne(o: ParsedOrder, gbId: number, env: () => ImportEnv, can
     throw new Error(`Only ${itemsWritten}/${mergedItems.length} items matched campaign products`);
   }
   await withRetry(() => env().pruneItems({ order_id: orderId, group_buy_id: gbId, items: JSON.stringify(mergedItems) }));
+
+  // What the member's account credit pays of a storefront order (1790107400)
+  // is this order's one 'member_credit' credit here, read by the function
+  // from the storefront order itself: due = billed − credits, and P&L books
+  // it against this buy. Idempotent; a failure leaves the row red, retried.
+  if (o.raw.source === 'storefront') {
+    await withRetry(() => env().syncMemberCredit({ order_id: orderId, actor: env().actor }));
+  }
 
   // A hash the action did not insert is NOT silently fine: the action
   // names the holder, and only "already on THIS order, not rejected" is

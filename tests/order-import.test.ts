@@ -39,6 +39,7 @@ function fakeEnv(over: Partial<Record<keyof ImportEnv, (p: Record<string, unknow
     pruneItems: act('pruneItems', async () => []),
     importPayments: act('importPayments', async () => [{ hashes_added: 1, skipped: '[]' }]),
     noteClaimConflict: act('noteClaimConflict', async () => []),
+    syncMemberCredit: act('syncMemberCredit', async () => [{ order_id: id, credit_usd: '0.00', changed: false }]),
     syncRejectedClaims: act('syncRejectedClaims', async () => [{ id: 9 }]),
     releaseCancelled: act('releaseCancelled', async () => []),
     syncStatus: act('syncStatus', async () => [{ id: 7 }]),
@@ -252,6 +253,25 @@ describe('one run', () => {
     expect(f.calls.filter(c => c.name === 'recordFailure').map(c => c.p.order_number)).toEqual(['2026-T-001']);
     expect(f.names()).not.toContain('recordDigests');
     expect(out.needsYou[0].reason).toContain('is verified on 2026-T-007');
+  });
+
+  test("a storefront order's member credit is synced once after its items; never a base44 order's; a failed sync leaves the row red", async () => {
+    const f = fakeEnv();
+    await runOrderImport(14, f.env, hooks({ orders: [order('2026-T-001', { sourceDigest: D1 })], cancellations: [] }));
+    const n = f.names();
+    expect(n.filter(x => x === 'syncMemberCredit')).toHaveLength(1);
+    expect(n.indexOf('pruneItems')).toBeLessThan(n.indexOf('syncMemberCredit'));
+    const upserted = f.calls.find(c => c.name === 'upsertItem')!.p.order_id;
+    expect(f.calls.find(c => c.name === 'syncMemberCredit')!.p).toEqual({ order_id: upserted, actor: 'Ian (auto-import)' });
+
+    const b = fakeEnv();
+    await runOrderImport(14, b.env, hooks({ orders: [order('MB6-001', { raw: { source: 'base44' } })], cancellations: [] }, { checked: false, audit: false }));
+    expect(b.names()).not.toContain('syncMemberCredit');
+
+    const bad = fakeEnv({ syncMemberCredit: async () => { throw new Error("Order 2026-T-001's storefront order was not found in the same buy under the same number.") } });
+    const out = await runOrderImport(14, bad.env, hooks({ orders: [order('2026-T-001', { sourceDigest: D1 })], cancellations: [] }));
+    expect(out.results.find(r => r.orderNumber === '2026-T-001')?.ok).toBe(false);
+    expect(bad.names()).not.toContain('recordDigests');
   });
 
   test('a failed release aborts before any order is written; the look still lists it', async () => {

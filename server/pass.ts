@@ -33,6 +33,7 @@ import upsertOrderItem from '../src/actions/orders/upsertOrderItem';
 import deleteOrderItemsNotIn from '../src/actions/orders/deleteOrderItemsNotIn';
 import importPayments from '../src/actions/orders/importPayments';
 import noteStorefrontClaimConflict from '../src/actions/storefront/noteStorefrontClaimConflict';
+import syncStorefrontMemberCredit from '../src/actions/storefront/syncStorefrontMemberCredit';
 import syncStorefrontRejectedClaims from '../src/actions/storefront/syncStorefrontRejectedClaims';
 import releaseCancelledStorefrontClaims from '../src/actions/storefront/releaseCancelledStorefrontClaims';
 import recordStorefrontImportDigests from '../src/actions/storefront/recordStorefrontImportDigests';
@@ -66,7 +67,7 @@ export const RECONCILE_EVERY_MIN = 15;
 /** Every action the server runs — the build checks each one compiles. */
 export const SERVER_ACTIONS: ActionFn[] = [
   importUpsertOrder, upsertOrderItem, deleteOrderItemsNotIn, importPayments,
-  noteStorefrontClaimConflict, syncStorefrontRejectedClaims, releaseCancelledStorefrontClaims,
+  noteStorefrontClaimConflict, syncStorefrontMemberCredit, syncStorefrontRejectedClaims, releaseCancelledStorefrontClaims,
   recordStorefrontImportDigests, cancelStorefrontOrderUnlessMoney, syncOrderStatus,
   recordImportFailure, resolveImportFailuresForOrders, claimOrderImport, renewOrderImport,
   finishOrderImport, listStorefrontImportDue, listStorefrontOrders, screenStorefrontImport,
@@ -84,6 +85,7 @@ export function serverImportEnv(exec: Exec): ImportEnv {
     pruneItems: act(deleteOrderItemsNotIn),
     importPayments: act(importPayments),
     noteClaimConflict: act(noteStorefrontClaimConflict),
+    syncMemberCredit: act(syncStorefrontMemberCredit),
     syncRejectedClaims: act(syncStorefrontRejectedClaims),
     releaseCancelled: act(releaseCancelledStorefrontClaims),
     syncStatus: act(syncOrderStatus),

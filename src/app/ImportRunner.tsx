@@ -6,6 +6,7 @@ import upsertOrderItem from '@/actions/orders/upsertOrderItem';
 import deleteOrderItemsNotIn from '@/actions/orders/deleteOrderItemsNotIn';
 import importPayments from '@/actions/orders/importPayments';
 import noteStorefrontClaimConflict from '@/actions/storefront/noteStorefrontClaimConflict';
+import syncStorefrontMemberCredit from '@/actions/storefront/syncStorefrontMemberCredit';
 import syncStorefrontRejectedClaims from '@/actions/storefront/syncStorefrontRejectedClaims';
 import releaseCancelledStorefrontClaims from '@/actions/storefront/releaseCancelledStorefrontClaims';
 import recordStorefrontImportDigests from '@/actions/storefront/recordStorefrontImportDigests';
@@ -92,6 +93,7 @@ export function ImportRunnerProvider({ children }: { children: React.ReactNode }
   const [doPruneItems] = useMutateAction(deleteOrderItemsNotIn);
   const [doPayments] = useMutateAction(importPayments);
   const [doClaimConflict] = useMutateAction(noteStorefrontClaimConflict);
+  const [doMemberCredit] = useMutateAction(syncStorefrontMemberCredit);
   const [doRejectedClaims] = useMutateAction(syncStorefrontRejectedClaims);
   const [doReleaseCancelled] = useMutateAction(releaseCancelledStorefrontClaims);
   const [doSyncStatus] = useMutateAction(syncOrderStatus);
@@ -118,8 +120,8 @@ export function ImportRunnerProvider({ children }: { children: React.ReactNode }
   // The long-running loop must read the CURRENT user and mutate functions
   // at execution time — a first-render closure would freeze 'Admin'
   // (useUser resolves late) into audit rows.
-  const envRef = useRef({ userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, doCancelUnlessMoney, autoRecon, autoAdopt });
-  envRef.current = { userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, doCancelUnlessMoney, autoRecon, autoAdopt };
+  const envRef = useRef({ userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doMemberCredit, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, doCancelUnlessMoney, autoRecon, autoAdopt });
+  envRef.current = { userName, doUpsert, doUpsertItem, doPruneItems, doPayments, doClaimConflict, doMemberCredit, doRejectedClaims, doReleaseCancelled, doSyncStatus, doRecordFailure, doAutoResolve, doClaimLease, doRenewLease, doFinishRun, doRecordDigests, doCancelUnlessMoney, autoRecon, autoAdopt };
 
   /** the import's actions, read at every call; `label` marks the pass's audit rows */
   const envFor = useCallback((label?: string) => (): ImportEnv => {
@@ -131,6 +133,7 @@ export function ImportRunnerProvider({ children }: { children: React.ReactNode }
       pruneItems: p => e.doPruneItems(p),
       importPayments: p => e.doPayments(p),
       noteClaimConflict: p => e.doClaimConflict(p),
+      syncMemberCredit: p => e.doMemberCredit(p),
       syncRejectedClaims: p => e.doRejectedClaims(p),
       releaseCancelled: p => e.doReleaseCancelled(p),
       syncStatus: p => e.doSyncStatus(p),

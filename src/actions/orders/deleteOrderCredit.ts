@@ -16,6 +16,8 @@ function deleteOrderCredit() {
         USING lck, orders o
         WHERE oc.id = {{params.credit_id}}::bigint
           AND oc.order_id = {{params.order_id}}::bigint
+          -- a member's account credit follows the storefront order (1790107400): never removed here
+          AND oc.source IS NULL
           AND o.id = oc.order_id
           AND o.status NOT IN ('cancelled', 'refunded')
         RETURNING oc.id, oc.order_id, oc.amount_usd, oc.reason
