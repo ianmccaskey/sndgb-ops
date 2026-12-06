@@ -92,15 +92,15 @@ CROSS JOIN LATERAL (
 ) n
 -- the tokens behind the money: what the wallet KEPT (onchain.gains above 0), the stablecoins among them when
 -- there are any, else the network's own coin (ETH on Ethereum and Base, SOL on Solana) and nothing else, the
--- rule Ops' countedTokens follows. The coin counts only when every stablecoin entry is a well-formed zero or
--- absent: one whose amount can't be read might have been the payment. A claim recorded before the storefront
+-- rule Ops' countedTokens follows. The coin counts only when it is all the wallet kept: every other gain entry,
+-- whatever its name or none, is a well-formed zero (an unreadable or unnamed one might have been the payment). A claim recorded before the storefront
 -- kept gains (three, on 2026-11-05…10) has no proof of what stayed, so it names no sender: an empty list,
 -- never "every transfer"
 CROSS JOIN LATERAL (
   SELECT CASE
            WHEN jsonb_typeof(p.onchain->'gains') IS DISTINCT FROM 'array' THEN '{}'::text[]
            WHEN cardinality(st.positive) > 0 THEN st.positive
-           WHEN st.unknown THEN '{}'::text[]
+           WHEN st.other_kept THEN '{}'::text[]
            -- no stablecoin kept: the network's own coin alone, never another token that happened to arrive
            ELSE ARRAY(SELECT g->>'token' FROM jsonb_array_elements(gl.list) g
                       WHERE g->>'token' = CASE WHEN n.network = 'sol' THEN 'SOL' ELSE 'ETH' END
@@ -110,10 +110,11 @@ CROSS JOIN LATERAL (
   CROSS JOIN LATERAL (
     SELECT ARRAY(SELECT g->>'token' FROM jsonb_array_elements(gl.list) g
                  WHERE g->>'token' IN ('USDC', 'USDT', 'PYUSD') AND storefront.json_amount_positive(g->>'amount')) AS positive,
+           -- anything else the wallet may have kept, whatever its name (or none): any entry that is not the
+           -- network's coin and not a well-formed zero leaves the coin's sender unproven as the payer
            EXISTS (SELECT 1 FROM jsonb_array_elements(gl.list) g
-                   WHERE g->>'token' IN ('USDC', 'USDT', 'PYUSD')
-                     AND NOT storefront.json_amount_positive(g->>'amount')
-                     AND NOT storefront.json_amount_zero(g->>'amount')) AS unknown
+                   WHERE COALESCE(g->>'token', '') <> CASE WHEN n.network = 'sol' THEN 'SOL' ELSE 'ETH' END
+                     AND NOT storefront.json_amount_zero(g->>'amount')) AS other_kept
   ) st
 ) k
 -- a sender is the `from` of a transfer INTO the wallet (onchain.transfers is the inbound list) that carried
