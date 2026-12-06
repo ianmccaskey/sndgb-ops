@@ -1276,8 +1276,11 @@ to someone else or cross a boundary a settled decision above closes, break a
 live rule, lose data that can't be rebuilt, or break the migration, build or
 deploy. Emails and alerts, retry windows, crash windows between two commits or
 two databases, races between tabs on organizer screens and odd data in
-evidence-only features are follow-ups: fix them if trivial, else list them
-under "Follow-ups:" in the commit message. Codex's severity label does not
+evidence-only features are follow-ups, but only when the finding meets none
+of the holding criteria: a retry or crash window that defeats a settled
+safeguard (the draft-first Shippo label, a lease, a lock, a send-once ledger)
+or moves money breaks a live rule and holds the push. Fix follow-ups if
+trivial, else list them under "Follow-ups:" in the commit message. Codex's severity label does not
 decide it. From round 3 the focus text states the bar; all open findings
 follow-ups after round 3 = clean; a holding finding still turning up after
 round 5 = stop and ask Ian. The clean sha goes
