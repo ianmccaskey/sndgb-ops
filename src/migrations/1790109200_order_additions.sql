@@ -49,8 +49,9 @@
 --    upgrade fee, or its cancel. An older build would re-price a part as if it
 --    were alone, or cancel one without moving the shipping it carried.
 --  * backfill: a member's live orders in one buy to one name and address
---    (today: the nine above) are linked to the oldest. Nothing they were
---    charged changes; the next write of a part prices by the new rule.
+--    that Ops has not put in a box (today: the nine above) are linked to the
+--    oldest. Nothing they were charged changes; the next write of a part
+--    prices by the new rule.
 --
 -- Nothing in Ops reads the link: each part is an order of its own there, and
 -- Fulfillment already offers a member's paid orders to one name and address
@@ -96,6 +97,12 @@ WITH k AS (
          storefront.order_ship_to_key(o.contact_name, o.address_line1, o.address_line2, o.city, o.state_code, o.postal_code) AS key
     FROM storefront.orders o
    WHERE o.status <> 'cancelled' AND o.auth_user_id IS NOT NULL AND o.adds_to_order_id IS NULL
+     -- an order Ops already put in a box (a draft or a box sent) went, or goes, on its own: it isn't linked
+     AND NOT EXISTS (SELECT 1 FROM public.orders po
+                       JOIN public.shipment_orders so ON so.order_id = po.id
+                       JOIN public.shipments s ON s.id = so.shipment_id
+                      WHERE po.order_number = o.order_number AND po.group_buy_id = o.group_buy_id
+                        AND s.cancelled_at IS NULL AND COALESCE(s.refund_status, '') <> 'SUCCESS')
 ), lead AS (
   SELECT DISTINCT ON (group_buy_id, auth_user_id, key) group_buy_id, auth_user_id, key, id AS lead_id
     FROM k
