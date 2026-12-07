@@ -92,9 +92,10 @@ const asTyped = (s: string) => ({ text: s });
 export const COA_LAB_HEADERS = ['Product', 'Order', 'COA', 'Name on the COA', 'Website or email', 'Logo (300 x 300 PNG)', 'Paid'];
 
 /**
- * The lab's sheet: one row per order and product, so the lab prints one COA
- * per row, with what goes on it and nothing about the member (no ship-to
- * name or email). An order with no details is listed with blank cells, so
+ * The lab's sheet: one row per order and product, with what goes on the
+ * COAs for it and nothing about the member (no ship-to name or email). The
+ * COA column says how many: "2 × COA - R30" is two prints for that order, and
+ * two COA lines for one product are both named there. An order with no details is listed with blank cells, so
  * the lab knows that COA prints plain. Every name is written as a text cell
  * (csv.ts `CsvText`), so a spreadsheet shows it exactly as typed ("007",
  * "01:30 PM", "TRUE" stay as they are); the product too.

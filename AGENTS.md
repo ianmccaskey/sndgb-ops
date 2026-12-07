@@ -1020,8 +1020,8 @@ where the code fails to honour one; do not propose replacing the decision.
   (`coa_for_line_id`; an order under each of its products) with a product
   filter, and "Lock for the lab" (`set_coa_details_locked`, 42070
   exclusive, audited, reopenable) stops changes and downloads the lab's
-  sheet read after the lock, one row per COA; the order sheet shows the
-  details.
+  sheet read after the lock, one row per order and product (its COA
+  column carries the quantity); the order sheet shows the details.
   Nothing about them gates payment, and an order without them gets a
   plain COA. Audit rows say what changed, never the values; the lab's
   sheet carries what goes on the COA, never the member's name or email,

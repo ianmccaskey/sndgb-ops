@@ -28,7 +28,7 @@
 | `moralis.ts` · `helius.ts` · `http.ts` | EVM and Solana providers, fetch with backoff | `verifyPayment`, Financials, Planner |
 | `shippo.ts` · `useShippoHttp.ts` | the Shippo client and its backend transport | Fulfillment, Receiving, Settings |
 | `labelScan.ts` · `imageCapture.ts` · `photoStash.ts` · `photoCoord.ts` · `niimbotPrint.ts` | label scanning, shipment photos, the Niimbot printer helper page | Receiving, Ship dialog, order sheet |
-| `coaDetails.ts` | members' COA details (1790107200) as Ops shows them, grouped and filtered by the product each COA is for, and the lab's sheet (one row per COA: product, what goes on it, never the member) | COA Reports, order sheet |
+| `coaDetails.ts` | members' COA details (1790107200) as Ops shows them, grouped and filtered by the product each COA is for, and the lab's sheet (one row per order and product, the quantity in its COA column; what goes on it, never the member) | COA Reports, order sheet |
 | `coaLines.ts` | a COA line drawn under the product it is for (1790109000): under the row above, or on its own when that product is not in the list; the line a COA's SKU names (the database's own fill) for the line form's start | campaign line table and form, order sheet |
 | `paymentSenders.ts` | where each storefront payment came FROM (1790107900, `getOrderPaymentSenders`), grouped under its Ops payment for the order sheet: the address, whether the member saved it, how many other members share it; evidence on screen, never a gate, never sent to the assistant | order sheet |
 | `memberWallets.ts` | a member's saved pay-from wallets (1790107500) as the order sheet shows them, and whether a verified hash's payers include one: evidence on screen, never a gate, never sent to the assistant | order sheet |

@@ -91,8 +91,9 @@ export function CoaDetailsCard({ groupBuyId, campaignName, userName }: { groupBu
     saveCsv(fileName(productName), coaLabCsv(fresh, campaignMediaUrl));
     return { coas: fresh.length, orders: coaOrderCounts(fresh).orders };
   };
+  // rows, not prints: a row's COA column says how many ("2 × COA - R30")
   const counted = (n: { coas: number; orders: number }) =>
-    `${n.coas} COA${n.coas === 1 ? '' : 's'} (${n.orders} order${n.orders === 1 ? '' : 's'})`;
+    `${n.coas} row${n.coas === 1 ? '' : 's'} (${n.orders} order${n.orders === 1 ? '' : 's'}; the COA column says how many of each)`;
 
   const run = async (what: 'lock' | 'reopen' | 'download') => {
     setBusy(true); setMsg(null);

@@ -69,6 +69,12 @@ describe('COA details for the lab (1790107200)', () => {
     expect(coaProductName({ product_label: null, product_unpicked: false })).toBe('Unnamed product');
   });
 
+  test('two of a COA, or two COA lines for one product, stay one row that names them all', () => {
+    const t = parseCsv(coaLabCsv([row({ coa_lines: '2 × COA - R30, 1 × COA - R30 endotoxin' })], k => k)).rows;
+    expect(t).toHaveLength(2);
+    expect(t[1][2]).toBe('2 × COA - R30, 1 × COA - R30 endotoxin');
+  });
+
   test('the filter narrows rows to one product; counts are orders, not rows', () => {
     expect(coaRowsFor(live, ALL_COA_PRODUCTS)).toHaveLength(5);
     expect(coaRowsFor(live, 'line:140').map(r => r.order_number)).toEqual(['2026-E2-004', '2026-E2-052']);
