@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Fragment, useEffect, useMemo, useState } from 'react';
 import { useLoadAction, useMutateAction } from '@uibakery/data';
 import listCoaDetails from '@/actions/storefront/listCoaDetails';
 import getCoaDetailsLock from '@/actions/storefront/getCoaDetailsLock';
@@ -6,11 +6,12 @@ import setCoaDetailsLocked from '@/actions/storefront/setCoaDetailsLocked';
 import { rows } from '@/lib/rows';
 import { dbText } from '@/lib/dbText';
 import { fmtDateTime } from '@/lib/fmt';
-import { coaLabCsv, coaWebsiteHref, type CoaDetailsRow } from '@/lib/coaDetails';
+import { ALL_COA_PRODUCTS, coaDetailsByProduct, coaLabCsv, coaOrderCounts, coaRowsFor, coaWebsiteHref, type CoaDetailsRow } from '@/lib/coaDetails';
 import { campaignMediaUrl } from './steps/types';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Download, Lock, LockOpen } from 'lucide-react';
 
 type LockRow = { group_buy_id: number; locked_at: string; locked_by: string };
@@ -39,11 +40,15 @@ function saveCsv(fileName: string, text: string) {
  * (1790107200), collected on p2collective.app right after they order and on
  * their order page: one name, website or email, and 300 × 300 logo per
  * order. Optional for members, so an order without details is listed too
- * (its COA prints plain). "Lock for the lab" stops members changing them
- * (the database refuses, not only their page) and downloads the sheet read
- * after the lock, so nothing saved before it is missing; "Reopen" lets them
- * change them again. The sheet carries what goes on each COA and nothing
- * about the member.
+ * (its COA prints plain). Grouped by the product each COA is for (Ian
+ * 2026-12-07: "groups by product and also have a product filter"), the link
+ * the Products page draws COA lines under; an order with COAs for two
+ * products shows under each. The filter narrows the list and the downloaded
+ * sheet to one product. "Lock for the lab" locks every product of the
+ * campaign (the database refuses changes, not only the member's page) and
+ * downloads the whole sheet read after the lock, so nothing saved before it
+ * is missing; "Reopen" lets members change them again. The sheet carries
+ * what goes on each COA and nothing about the member.
  */
 export function CoaDetailsCard({ groupBuyId, campaignName, userName }: { groupBuyId: number; campaignName: string; userName: string }) {
   const params = { group_buy_id: groupBuyId };
@@ -54,34 +59,54 @@ export function CoaDetailsCard({ groupBuyId, campaignName, userName }: { groupBu
 
   const list = rows<CoaDetailsRow>(raw);
   const lock = rows<LockRow>(rawLock)[0] ?? null;
-  const given = list.filter(r => r.display_name != null).length;
+  const groups = useMemo(() => coaDetailsByProduct(list), [list]);
+  const allCounts = coaOrderCounts(list);
 
+  const [product, setProduct] = useState<string>(ALL_COA_PRODUCTS);
   const [confirm, setConfirm] = useState<'lock' | 'reopen' | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  useEffect(() => { setConfirm(null); setMsg(null); }, [groupBuyId]);
+  useEffect(() => { setConfirm(null); setMsg(null); setProduct(ALL_COA_PRODUCTS); }, [groupBuyId]);
 
-  const fileName = () => `coa-details-${slug(campaignName)}-${today()}.csv`;
+  // a product that left the list (its last order cancelled, its line re-linked) falls back to all
+  const picked = groups.find(g => g.key === product) ?? null;
+  const shownGroups = picked ? [picked] : groups;
+  const shownCounts = picked ? coaOrderCounts(picked.rows) : allCounts;
+  // the other products an order's COAs are for, so a row under one product says it is under another too
+  const productsOfOrder = useMemo(() => {
+    const m = new Map<string, string[]>();
+    for (const g of groups) for (const r of g.rows) {
+      const k = String(r.storefront_order_id);
+      m.set(k, [...(m.get(k) ?? []), g.name]);
+    }
+    return m;
+  }, [groups]);
 
-  /** read at click time, never from the list the card loaded earlier */
-  const download = async () => {
-    const fresh = rows<CoaDetailsRow>(await readFresh(params));
-    saveCsv(fileName(), coaLabCsv(fresh, campaignMediaUrl));
-    return fresh.length;
+  const fileName = (productName: string | null) =>
+    `coa-details-${slug(campaignName)}${productName ? `-${slug(productName)}` : ''}-${today()}.csv`;
+
+  /** read at click time, never from the list the card loaded earlier; `productKey` narrows it to one product */
+  const download = async (productKey: string, productName: string | null) => {
+    const fresh = coaRowsFor(rows<CoaDetailsRow>(await readFresh(params)), productKey);
+    saveCsv(fileName(productName), coaLabCsv(fresh, campaignMediaUrl));
+    return { coas: fresh.length, orders: coaOrderCounts(fresh).orders };
   };
+  const counted = (n: { coas: number; orders: number }) =>
+    `${n.coas} COA${n.coas === 1 ? '' : 's'} (${n.orders} order${n.orders === 1 ? '' : 's'})`;
 
   const run = async (what: 'lock' | 'reopen' | 'download') => {
     setBusy(true); setMsg(null);
     try {
       if (what === 'download') {
-        const n = await download();
-        setMsg({ ok: true, text: `Downloaded ${n} order${n === 1 ? '' : 's'}.${lock ? '' : ' Members can still change their details: lock them before the lab prints.'}` });
+        const n = picked ? await download(picked.key, picked.name) : await download(ALL_COA_PRODUCTS, null);
+        setMsg({ ok: true, text: `Downloaded ${counted(n)}${picked ? ` for ${picked.name}` : ''}.${lock ? '' : ' Members can still change their details: lock them before the lab prints.'}` });
         return;
       }
       const r = rows<{ changed: boolean }>(await doSetLocked({ group_buy_id: groupBuyId, locked: what === 'lock' ? 'true' : 'false', actor: userName }))[0];
       if (what === 'lock') {
-        const n = await download();
-        setMsg({ ok: true, text: `${r?.changed === false ? 'Already locked' : 'Locked'}. Downloaded ${n} order${n === 1 ? '' : 's'} for the lab; members now see their details read-only.` });
+        // the lock covers every product, so the sheet that goes with it does too, whatever the filter shows
+        const n = await download(ALL_COA_PRODUCTS, null);
+        setMsg({ ok: true, text: `${r?.changed === false ? 'Already locked' : 'Locked'}. Downloaded ${counted(n)} for the lab, every product; members now see their details read-only.` });
       } else {
         setMsg({ ok: true, text: r?.changed === false ? 'Already open to members.' : 'Reopened. Members can change their details again; lock and download again before the lab prints.' });
       }
@@ -118,7 +143,23 @@ export function CoaDetailsCard({ groupBuyId, campaignName, userName }: { groupBu
 
         {list.length > 0 && (
           <>
-            <p className="text-sm"><span className="font-semibold">{given}</span> of {list.length} order{list.length === 1 ? '' : 's'} with a COA gave details.</p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-sm">
+                <span className="font-semibold">{shownCounts.given}</span> of {shownCounts.orders} order{shownCounts.orders === 1 ? '' : 's'} with a COA{picked ? ` for ${picked.name}` : ''} gave details.
+              </p>
+              <div className="flex items-center gap-2">
+                <label htmlFor="coa-details-product" className="text-xs text-muted-foreground">Product</label>
+                <Select value={picked ? picked.key : ALL_COA_PRODUCTS} onValueChange={setProduct}>
+                  <SelectTrigger id="coa-details-product" className="h-8 w-[14rem] text-xs"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL_COA_PRODUCTS}>All products ({allCounts.orders} order{allCounts.orders === 1 ? '' : 's'})</SelectItem>
+                    {groups.map(g => (
+                      <SelectItem key={g.key} value={g.key}>{g.name} ({g.rows.length})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
             <div className="border rounded overflow-x-auto">
               <Table>
                 <TableHeader>
@@ -132,14 +173,25 @@ export function CoaDetailsCard({ groupBuyId, campaignName, userName }: { groupBu
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {list.map(r => {
+                  {shownGroups.map(g => (
+                  <Fragment key={g.key}>
+                  <TableRow className="bg-muted/40 hover:bg-muted/40">
+                    <TableCell colSpan={6} className="py-1.5">
+                      <span className="font-semibold">{g.name}</span>
+                      <span className="ml-2 text-xs text-muted-foreground">{g.given} of {g.rows.length} gave details</span>
+                      {g.unpicked && <span className="ml-2 text-xs text-amber-300" title="Products → edit this COA line and pick the product it is for, so it groups under that product">pick its product on Products</span>}
+                    </TableCell>
+                  </TableRow>
+                  {g.rows.map(r => {
                     const href = coaWebsiteHref(r.contact, r.contact_kind);
                     const logo = r.logo_key ? campaignMediaUrl(r.logo_key) : null;
+                    const elsewhere = (productsOfOrder.get(String(r.storefront_order_id)) ?? []).filter(n => n !== g.name);
                     return (
-                      <TableRow key={r.storefront_order_id}>
+                      <TableRow key={`${r.storefront_order_id}:${r.product_key}`}>
                         <TableCell className="align-top">
                           <div className="font-mono text-xs">{r.order_number}</div>
                           {r.contact_name && <div className="text-xs text-muted-foreground">{r.contact_name}</div>}
+                          {elsewhere.length > 0 && <div className="text-[11px] text-muted-foreground">also under {elsewhere.join(', ')}</div>}
                         </TableCell>
                         <TableCell className="align-top text-xs">{r.coa_lines}</TableCell>
                         <TableCell className="align-top break-words max-w-[14rem]">
@@ -157,6 +209,8 @@ export function CoaDetailsCard({ groupBuyId, campaignName, userName }: { groupBu
                       </TableRow>
                     );
                   })}
+                  </Fragment>
+                  ))}
                 </TableBody>
               </Table>
             </div>
@@ -170,12 +224,12 @@ export function CoaDetailsCard({ groupBuyId, campaignName, userName }: { groupBu
           {lock && confirm !== 'reopen' && (
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm('reopen')}><LockOpen className="h-3.5 w-3.5 mr-1" />Reopen to members</Button>
           )}
-          <Button size="sm" variant="outline" disabled={busy || list.length === 0} onClick={() => run('download')}><Download className="h-3.5 w-3.5 mr-1" />Download sheet (CSV)</Button>
+          <Button size="sm" variant="outline" disabled={busy || list.length === 0} onClick={() => run('download')}><Download className="h-3.5 w-3.5 mr-1" />{picked ? `Download ${picked.name} (CSV)` : 'Download sheet (CSV)'}</Button>
         </div>
 
         {confirm === 'lock' && (
           <div className="rounded border border-amber-400/40 bg-amber-400/5 p-3 space-y-2">
-            <p className="text-sm">Lock the COA details of every order in this campaign? Members can no longer change them on p2collective.app, and the sheet for the lab downloads with what they saved. {list.length - given > 0 ? `${list.length - given} order${list.length - given === 1 ? ' has' : 's have'} no details and will get a plain COA.` : ''} You can reopen them later.</p>
+            <p className="text-sm">Lock the COA details of every order in this campaign, every product? Members can no longer change them on p2collective.app, and the sheet for the lab downloads with what they saved, for every product. {allCounts.orders - allCounts.given > 0 ? `${allCounts.orders - allCounts.given} order${allCounts.orders - allCounts.given === 1 ? ' has' : 's have'} no details and will get a plain COA.` : ''} You can reopen them later.</p>
             <div className="flex gap-2">
               <Button size="sm" disabled={busy} onClick={() => run('lock')}>{busy ? 'Locking…' : 'Lock and download'}</Button>
               <Button size="sm" variant="outline" disabled={busy} onClick={() => setConfirm(null)}>Not yet</Button>

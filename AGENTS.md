@@ -1016,9 +1016,12 @@ where the code fails to honour one; do not propose replacing the decision.
   from the storefront's session; its BEFORE trigger holds every writer to
   the order being live, holding a COA and its campaign not locked
   (`order_coa_details_guard`, the 42070 key shared, the order row FOR
-  SHARE). COA Reports → "Lock for the lab" (`set_coa_details_locked`,
-  42070 exclusive, audited, reopenable) stops changes and downloads the
-  lab's sheet read after the lock; the order sheet shows the details.
+  SHARE). COA Reports lists them grouped by the product each COA is for
+  (`coa_for_line_id`; an order under each of its products) with a product
+  filter, and "Lock for the lab" (`set_coa_details_locked`, 42070
+  exclusive, audited, reopenable) stops changes and downloads the lab's
+  sheet read after the lock, one row per COA; the order sheet shows the
+  details.
   Nothing about them gates payment, and an order without them gets a
   plain COA. Audit rows say what changed, never the values; the lab's
   sheet carries what goes on the COA, never the member's name or email,
