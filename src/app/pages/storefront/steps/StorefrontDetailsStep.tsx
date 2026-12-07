@@ -19,6 +19,8 @@ import type { CampaignSettingsRow } from './types';
 
 const CODE_RE = /^[A-Z0-9]{2,8}$/;
 const insOf = (cs: CampaignSettingsRow | null) => (cs ? String(Number(cs.insurance_rate_pct)) : '1.27');
+// a saved row without a NEAR rail is "Not offered" (never shown, or saved back, as Base); a new row starts on Base
+const nearOf = (cs: CampaignSettingsRow | null) => (cs ? cs.near_default_rail ?? 'none' : 'base');
 
 export function StorefrontDetailsStep({ groupBuyId, cs, csLoading, hasOrders, base44Linked, onSaved, onDirty }: {
   groupBuyId: number;
@@ -49,7 +51,7 @@ export function StorefrontDetailsStep({ groupBuyId, cs, csLoading, hasOrders, ba
     if (!cs && csLoading && sameCampaign) return;
     const stored: Record<string, string> = {
       code: cs?.code ?? '', desc: cs?.description_md ?? '', pay: cs?.payment_instructions_md ?? '',
-      near: cs?.near_default_rail ?? 'base', ins: insOf(cs),
+      near: nearOf(cs), ins: insOf(cs),
     };
     const setters: Record<string, (v: string) => void> = {
       code: setCode, desc: setDescriptionMd, pay: setPaymentInstructionsMd, near: setNearDefaultRail, ins: setInsuranceRatePct,
@@ -64,7 +66,7 @@ export function StorefrontDetailsStep({ groupBuyId, cs, csLoading, hasOrders, ba
   // an untouched form for a campaign with no row yet is not "unsaved work"
   const dirty = cs
     ? code !== cs.code || descriptionMd !== (cs.description_md ?? '') || paymentInstructionsMd !== (cs.payment_instructions_md ?? '')
-      || nearDefaultRail !== (cs.near_default_rail ?? 'base') || insuranceRatePct !== insOf(cs)
+      || nearDefaultRail !== nearOf(cs) || insuranceRatePct !== insOf(cs)
     : code !== '' || descriptionMd !== '' || paymentInstructionsMd !== '';
   useEffect(() => { onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -134,6 +136,9 @@ export function StorefrontDetailsStep({ groupBuyId, cs, csLoading, hasOrders, ba
                 <SelectItem value="none">Not offered</SelectItem>
               </SelectContent>
             </Select>
+            <p className="text-xs text-muted-foreground">
+              Members get &quot;Bitcoin, ETH or another coin&quot; at checkout only while the buy has an active USDC payment option on this network. The swap pays into that option&apos;s wallet, so an order already placed on another wallet can&apos;t switch to it.
+            </p>
           </div>
           <div className="space-y-1">
             <Label htmlFor="sf-ins">Insurance rate (% of kits)</Label>
