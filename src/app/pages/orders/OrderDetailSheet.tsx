@@ -1665,7 +1665,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
           <>
             <SheetHeader>
               <SheetTitle className="flex items-center gap-2">
-                {o.order_number} <StatusPill value={o.recon_status || 'awaiting'} />
+                {/* a cancelled or refunded order has no reconciliation row: say so, never "awaiting" */}
+                {o.order_number} <StatusPill value={['cancelled', 'refunded'].includes(o.status) ? o.status : (o.recon_status || 'awaiting')} />
                 {isExpedited(o.ship_speed) && (
                   <span className="inline-flex items-center gap-1 rounded bg-rose-600 text-white text-[10px] font-bold px-1.5 py-0.5 uppercase tracking-wide"
                     title={`The member paid ${fmtUSD(o.expedite_fee_usd || 0)} for ${shipSpeedLabel(o.ship_speed)}; ship every box of this order by it.`}>

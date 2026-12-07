@@ -9,6 +9,10 @@ function listOrders() {
              o.city, o.state_code, o.total_usd, o.placed_at,
              c.display_name AS customer_name,
              r.recon_status, r.effective_received_usd, r.diff_usd, r.pending_payment_count,
+             -- what the Recon pill shows: a cancelled or refunded order has no
+             -- reconciliation row, so it says so instead of falling back to awaiting
+             CASE WHEN o.status::text IN ('cancelled', 'refunded') THEN o.status::text
+                  ELSE COALESCE(r.recon_status, 'awaiting') END AS recon_label,
              COALESCE(it.items_summary, '') AS items_summary,
              COALESCE(it.item_count, 0) AS item_count,
              -- derived over ALL non-voided shipments: 'partial' when some
@@ -70,7 +74,9 @@ function listOrders() {
       WHERE o.group_buy_id = {{params.group_buy_id}}::bigint
         AND ({{params.status}}::text = 'all' OR o.status::text = {{params.status}}::text)
         AND ({{params.rail}}::text = 'all' OR o.payment_rail::text = {{params.rail}}::text)
-        AND ({{params.recon}}::text = 'all' OR COALESCE(r.recon_status, 'awaiting') = {{params.recon}}::text)
+        AND ({{params.recon}}::text = 'all'
+             OR CASE WHEN o.status::text IN ('cancelled', 'refunded') THEN o.status::text
+                     ELSE COALESCE(r.recon_status, 'awaiting') END = {{params.recon}}::text)
         AND (
           {{params.search}}::text = ''
           OR o.order_number ILIKE '%' || {{params.search}}::text || '%'

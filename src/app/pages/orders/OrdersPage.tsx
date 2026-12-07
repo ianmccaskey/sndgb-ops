@@ -20,7 +20,7 @@ export type OrderListRow = {
   hold_shipping: boolean; contact_name: string | null; contact_email: string | null;
   discord_username: string | null; city: string | null; state_code: string | null;
   total_usd: string; placed_at: string | null; customer_name: string;
-  recon_status: string | null; effective_received_usd: string | null; diff_usd: string | null;
+  recon_status: string | null; recon_label: string | null; effective_received_usd: string | null; diff_usd: string | null;
   pending_payment_count: string | null; items_summary: string; item_count: string;
   shipment_status: string | null; tracking_number: string | null;
 };
@@ -156,7 +156,7 @@ export function OrdersPage() {
               <span className="text-sm text-muted-foreground truncate">{o.customer_name}</span>
               <span className="flex items-center gap-1.5 shrink-0">
                 <span className="text-xs uppercase text-muted-foreground">{o.payment_rail || '—'}</span>
-                <StatusPill value={o.recon_status || 'awaiting'} />
+                <StatusPill value={o.recon_label || o.recon_status || 'awaiting'} />
               </span>
             </div>
           </button>
@@ -201,7 +201,7 @@ export function OrdersPage() {
                   <TableCell className="max-w-[260px] truncate text-sm" title={o.items_summary}>{o.items_summary}</TableCell>
                   <TableCell className="text-right font-medium">{fmtUSD(o.total_usd)}</TableCell>
                   <TableCell>{o.payment_rail || '—'}</TableCell>
-                  <TableCell><StatusPill value={o.recon_status || 'awaiting'} /></TableCell>
+                  <TableCell><StatusPill value={o.recon_label || o.recon_status || 'awaiting'} /></TableCell>
                   <TableCell className={`text-right ${Math.abs(diff) > 1 ? (diff > 0 ? 'text-rose-400' : 'text-blue-300') : 'text-muted-foreground'}`}>
                     {Math.abs(diff) > 0.005 ? fmtUSD(diff) : '—'}
                   </TableCell>
