@@ -1210,13 +1210,17 @@ where the code fails to honour one; do not propose replacing the decision.
   `listing_coa_take_down` (reason required; the seller sees it, members
   never do) / `listing_coa_put_back` (organizers, P2 Collective Orders →
   Sellers). A link taken down from a shop cannot be added to that shop
-  again until it is put back. At most 12 live reports a listing; one live
-  copy of a link per listing (a retried add with the same details returns
-  the same report). House-linked listings (`p2_product_id`) never take one.
-  `store_listings.coa_report_id` stays unused for member listings. Locks:
-  the shop, then the listing row, then the report (take down / put back:
-  the listing, then the report). Flag a writer that touches the table
-  directly, a member-facing read that returns removed or taken-down rows or
+  again until it is put back. At most 12 live reports a listing, put back
+  included (`1790109600`); one live copy of a link per listing (a retried
+  add with the same details returns the same report). House-linked
+  listings (`p2_product_id`) never take one. `store_listings.coa_report_id`
+  stays unused for member listings. Locks: every writer takes the shop row
+  (FOR NO KEY UPDATE), then the listing row, then the report — take down
+  and put back too since `1790109600`, directly rather than through
+  `shop_lock_seller`, so a paused shop's report can still come down — so
+  the add's shop-wide take-down check reads after any take down it waited
+  for. Flag a writer that touches the table directly or skips the shop
+  lock, a member-facing read that returns removed or taken-down rows or
   who took one down, or an upload path. Settled with the owner 2026-12-07.
 
 - **Member giveaways: set up in P2 Collective Orders, shown on the
