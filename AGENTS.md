@@ -1196,6 +1196,29 @@ where the code fails to honour one; do not propose replacing the decision.
   and adds its render; flag a writer that skips the check or a reader that
   prices or gates by it. Settled with the owner 2026-11-10.
 
+- **A member shop's listing carries its own lab reports** (`1790109500`;
+  Ian, 2026-12-07: "I need a way for the store sellers to add a COA to
+  their products"). `storefront.listing_coas`: the lab's own https link
+  (no upload), the lab, batch, test date, tested mass (mg) and purity (%)
+  — all required, so the store sums it up like a house COA — and endotoxin
+  pass / fail when screened (NULL = not screened). Live = not removed and
+  not taken down; it is live as soon as it is added and the store marks it
+  as posted by the seller. Writers, every rule in the functions:
+  `shop_add_listing_coa` / `shop_remove_listing_coa` (the shop's core,
+  owner-only; the P2 Seller Portal's `portal_*` wrappers for member shops,
+  P2 Collective Orders directly for organizer-run shops) and
+  `listing_coa_take_down` (reason required; the seller sees it, members
+  never do) / `listing_coa_put_back` (organizers, P2 Collective Orders →
+  Sellers). A link taken down from a shop cannot be added to that shop
+  again until it is put back. At most 12 live reports a listing; one live
+  copy of a link per listing (a retried add with the same details returns
+  the same report). House-linked listings (`p2_product_id`) never take one.
+  `store_listings.coa_report_id` stays unused for member listings. Locks:
+  the shop, then the listing row, then the report (take down / put back:
+  the listing, then the report). Flag a writer that touches the table
+  directly, a member-facing read that returns removed or taken-down rows or
+  who took one down, or an upload path. Settled with the owner 2026-12-07.
+
 - **Member giveaways: set up in P2 Collective Orders, shown on the
   storefront's Home, every rule in this database** (`1790104300`). The
   organizers create, edit, end early, cancel and force-redraw in P2
