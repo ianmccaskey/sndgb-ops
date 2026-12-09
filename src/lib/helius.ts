@@ -166,7 +166,7 @@ type HistoryTx = {
  * the page cap stopped the read; `reachedAt` is then the oldest transaction
  * it got to.
  */
-export async function listSolInbound(heliusKey: string, owner: string, sinceIso: string, maxPages = 5): Promise<InboundScan> {
+export async function listSolInbound(heliusKey: string, owner: string, sinceIso: string, maxPages = 20): Promise<InboundScan> {
   const target = owner.trim();
   const since = Math.floor(Date.parse(sinceIso) / 1000);
   if (!Number.isFinite(since)) throw new Error('No start date to read the wallet from.');

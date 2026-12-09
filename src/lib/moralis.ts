@@ -134,7 +134,7 @@ type PagedNative = {
  * `complete` is false when the page cap stopped the read; `reachedAt` is
  * then the oldest transfer it got to.
  */
-export async function listEvmInbound(apiKey: string, chain: EvmChain, address: string, sinceIso: string, maxPages = 5): Promise<InboundScan> {
+export async function listEvmInbound(apiKey: string, chain: EvmChain, address: string, sinceIso: string, maxPages = 20): Promise<InboundScan> {
   const target = address.trim().toLowerCase();
   const hints: InboundHint[] = [];
   // the newest date below which a capped list may be missing transfers
@@ -148,12 +148,18 @@ export async function listEvmInbound(apiKey: string, chain: EvmChain, address: s
     do {
       const q = new URLSearchParams({ chain, from_date: sinceIso, order: 'DESC', limit: '100', ...extra });
       if (cursor) q.set('cursor', cursor);
-      const d = await get(apiKey, `${EVM_BASE}/${path}?${q}`) as { result?: T[]; cursor?: string | null };
-      for (const row of d.result || []) {
+      const d = await get(apiKey, `${EVM_BASE}/${path}?${q}`) as { result?: unknown; cursor?: unknown } | null;
+      // an answer in another shape is refused, never read as an empty, complete history (Codex round 1)
+      if (!d || typeof d !== 'object' || !Array.isArray(d.result)
+          || !(d.cursor == null || typeof d.cursor === 'string')
+          || d.result.some(row => !row || typeof row !== 'object')) {
+        throw new Error('Moralis answered the wallet history in a shape this app does not know, so it was not read.');
+      }
+      for (const row of d.result as T[]) {
         if (row.block_timestamp && (oldest == null || row.block_timestamp < oldest)) oldest = row.block_timestamp;
         take(row);
       }
-      cursor = d.cursor || null;
+      cursor = (d.cursor as string | null | undefined) || null;
       pages++;
     } while (cursor && pages < maxPages);
     if (cursor && oldest && (missingBefore == null || oldest > missingBefore)) missingBefore = oldest;

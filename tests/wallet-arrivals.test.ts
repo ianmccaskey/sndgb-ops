@@ -348,6 +348,12 @@ describe('listEvmInbound (Moralis transfers and native transactions)', () => {
     expect(decodeURIComponent(calls[0])).toContain(`contract_addresses[2]=${PYUSD_ETH}`);
     expect(calls[0]).toContain('from_date=2026-12-06T19%3A41%3A35.000Z');
   });
+  test('an answer in another shape is refused, never read as an empty, complete history', async () => {
+    fakeFetch(() => ({ body: { cursor: null } }));
+    await expect(listEvmInbound('KEY', 'eth', EVM_WALLET, '2026-12-01T00:00:00.000Z')).rejects.toThrow(/shape/);
+    fakeFetch(() => ({ body: { result: [], cursor: 42 } }));
+    await expect(listEvmInbound('KEY', 'eth', EVM_WALLET, '2026-12-01T00:00:00.000Z')).rejects.toThrow(/shape/);
+  });
   test('a capped list says the newest date below which transfers may be missing', async () => {
     fakeFetch(url => (url.includes('/erc20/transfers')
       ? { body: { cursor: 'more', result: [{ block_timestamp: '2026-12-08T00:00:00.000Z' }] } }

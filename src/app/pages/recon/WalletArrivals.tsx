@@ -62,7 +62,8 @@ export type WalletArrivalsState = {
   handled: Arrival[];
   senders: Map<string, SenderRow>;
   owing: OwingOrder[];
-  scan: () => Promise<void>;
+  /** `deep` reads up to 100 pages of each wallet's history instead of 20 */
+  scan: (deep?: boolean) => Promise<void>;
   setHandled: (a: Arrival, handled: Arrival['handled']) => void;
   reloadOwing: () => void;
 };
@@ -114,7 +115,8 @@ export function useWalletArrivals(groupBuyId: number | null, settings: Record<st
     setResult(null); setSenders(new Map()); setError(null); setScannedAt(null);
   }, [groupBuyId]);
 
-  const scan = async () => {
+  const scan = async (deep = false) => {
+    const pages = deep ? 100 : 20;
     if (groupBuyId == null || busyFor.current === groupBuyId) return;
     if (wallets.length === 0) return;
     const needsEvm = wallets.some(w => w.network !== 'sol');
@@ -130,8 +132,8 @@ export function useWalletArrivals(groupBuyId: number | null, settings: Record<st
     try {
       const res = await scanWalletArrivals(wallets, {
         listInbound: w => (w.network === 'sol'
-          ? listSolInbound(settings.helius_api_key, w.address, w.since)
-          : listEvmInbound(settings.moralis_api_key, w.network, w.address, w.since)),
+          ? listSolInbound(settings.helius_api_key, w.address, w.since, pages)
+          : listEvmInbound(settings.moralis_api_key, w.network, w.address, w.since, pages)),
         checkKnown: async items => rows<KnownHash>(await doCheck({ items })),
         readTx: async (network, hash) => {
           const tx = network === 'sol' ? await getSolTx(settings.helius_api_key, hash) : await getEvmTx(settings.moralis_api_key, network, hash);
@@ -230,6 +232,9 @@ export function WalletArrivalsPanel({ state, isStorefront, toleranceUsd, userNam
         <Button size="sm" variant="outline" onClick={() => void state.scan()} disabled={state.scanning}>
           {state.scanning ? 'Scanning…' : r ? 'Scan again' : 'Scan wallets'}
         </Button>
+        {r && !state.scanning && r.wallets.some(n => !n.complete && !n.error) && (
+          <Button size="sm" variant="outline" onClick={() => void state.scan(true)}>Read further back</Button>
+        )}
         {state.scannedAt && !state.scanning && (
           <span className="text-xs text-muted-foreground">Scanned {fmtDateTime(state.scannedAt)}</span>
         )}
@@ -245,7 +250,7 @@ export function WalletArrivalsPanel({ state, isStorefront, toleranceUsd, userNam
               {' '}since {fmtDate(n.wallet.since)}
               {n.error
                 ? <span className="text-rose-400"> — not read: {n.error}</span>
-                : !n.complete && <span className="text-amber-300"> — read back to {fmtDateTime(n.reachedAt)} only; older transfers were not read</span>}
+                : !n.complete && <span className="text-amber-300"> — read back to {fmtDateTime(n.reachedAt)} only; older transfers were not read (Read further back)</span>}
               {n.wallet.otherCampaigns && (
                 <span className="text-amber-300"> — also takes payments for {n.wallet.otherCampaigns}, so an arrival here may be for that buy</span>
               )}
