@@ -990,7 +990,10 @@ where the code fails to honour one; do not propose replacing the decision.
   never sits on an addition (CHECK `orders_ships_alone_unlinked`), and no
   addition names such an order (trigger `orders_ships_alone_guard`), so
   every group rule treats it as an order alone; the storefront never merges
-  a later cart into it or adds one to it. In Ops `order_box_key` is NULL
+  a later cart into it or adds one to it, and a line written into it needs
+  the transaction mark `storefront.ships_alone = 'alone-1'` (trigger
+  `order_items_ships_alone_writer`), so an older build after a rollback is
+  refused rather than merging into it. In Ops `order_box_key` is NULL
   for it (read live by number and campaign), so every box rule keeps it in
   a box of its own and Fulfillment shows "ships on its own" (queue row and
   Ship dialog). Flag a writer that changes the flag after placement, a

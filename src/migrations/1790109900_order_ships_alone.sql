@@ -37,10 +37,17 @@
 --    the order sheet's "same box" leave it out. The key now reads a table, so
 --    it is STABLE instead of IMMUTABLE (no index or generated column uses it).
 --
+-- 3) Rollback floor: a line written into a ships-alone order (its placement,
+--    the member's own edit) comes only from a transaction that set
+--    storefront.ships_alone = 'alone-1' (the storefront's loadFreshInputs,
+--    beside its other writer marks), so an older build, which would merge a
+--    later cart into such an order, is refused instead (trigger
+--    order_items_ships_alone_writer, on INSERT: a merge or an edit rewrites
+--    the lines; a direct-ship switch only updates them and is not affected).
+--    Its additions to one are refused by the guard in 1).
+--
 -- p2collective-app needs this file before its build that offers the choice
--- (REQUIRED_MIGRATIONS). An older build never writes the flag; after a
--- rollback it could still merge new kits into an unpaid ships-alone order
--- (that order then carries them, alone), and its additions to one are refused.
+-- (REQUIRED_MIGRATIONS).
 
 -- ---------------------------------------------------------------------------
 -- 1) The order's choice
@@ -84,6 +91,32 @@ DROP TRIGGER IF EXISTS orders_ships_alone_guard ON storefront.orders;
 CREATE TRIGGER orders_ships_alone_guard
   BEFORE INSERT OR UPDATE OF ships_alone ON storefront.orders
   FOR EACH ROW EXECUTE FUNCTION storefront.orders_ships_alone_guard();
+
+-- ---------------------------------------------------------------------------
+-- 3) Rollback floor: only a build that knows the choice writes such an order's lines
+-- ---------------------------------------------------------------------------
+
+CREATE OR REPLACE FUNCTION storefront.order_items_ships_alone_writer()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF current_setting('storefront.ships_alone', true) IS NOT DISTINCT FROM 'alone-1' THEN
+    RETURN NEW;
+  END IF;
+  IF EXISTS (SELECT 1 FROM storefront.orders o WHERE o.id = NEW.order_id AND o.ships_alone) THEN
+    RAISE EXCEPTION 'That order ships on its own, which this page doesn''t know about. Reload the page and try again.'
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'ships-alone',
+            DETAIL = format('order item for ships-alone order %s from a writer without the mark', NEW.order_id);
+  END IF;
+  RETURN NEW;
+END
+$$;
+
+DROP TRIGGER IF EXISTS order_items_ships_alone_writer ON storefront.order_items;
+CREATE TRIGGER order_items_ships_alone_writer
+  BEFORE INSERT ON storefront.order_items
+  FOR EACH ROW EXECUTE FUNCTION storefront.order_items_ships_alone_writer();
 
 -- ---------------------------------------------------------------------------
 -- 2) Ops' box key: a ships-alone order shares no box
