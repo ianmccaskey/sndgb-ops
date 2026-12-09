@@ -262,6 +262,7 @@ export function StorefrontPage() {
               onStartNew={startNew}
               onCancelNew={cancelNew}
               onDirty={d => setDirty(s => (s.campaign === d ? s : { ...s, campaign: d }))}
+              directLines={!enabled || linesLoading ? null : lines.filter(l => l.vendor_ships_direct && !l.digital && !l.is_coa).map(l => l.sku_code)}
             />
             {base44Only && !creating && (
               <Card className="border-amber-400/40 bg-amber-400/5 mt-4">

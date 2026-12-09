@@ -373,20 +373,28 @@ where the code fails to honour one; do not propose replacing the decision.
   their next order that can still change. Each order imports with the fee it
   was charged and reconciles against its own total, so Ops computes no fee
   per order; Campaign Setup labels it "/ member" except on a base44 campaign.
-- **Direct ship may be ONE choice for the whole order, over a size**
-  (`1790107700`, Ian 2026-12-06: "For this upcoming buy we allow direct
-  ship if the total of physical products (not COA, they dont count)
-  exceeds 30", then "make the whole order minimum number a setting in
-  campaign setup"). `group_buys.direct_ship_over_kits` NULL keeps the
-  per-line choice (any line whose `direct_freight_usd` is above 0); a
-  number N, set in Campaign Setup → Campaign ("Whole order, over kits",
-  not shown for base44), makes it the order's choice, counted PER VENDOR (`1790108700`, Ian:
-  another vendor's T100 "doesnt count towards the 50"): a vendor's
-  direct-ship lines (physical, freight above 0) may go direct once the
-  order holds MORE than N kits of them (COA reports and lines without
-  direct ship never count, half kits half), and a live storefront order
-  that ships anything direct sends every direct line of every vendor over
-  the size and nothing else.
+- **Direct ship may be ONE choice for the whole order, over a size, or a
+  choice per line over a product size** (`1790107700`, Ian 2026-12-06:
+  "For this upcoming buy we allow direct ship if the total of physical
+  products (not COA, they dont count) exceeds 30", then "make the whole
+  order minimum number a setting in campaign setup"). A line may ship
+  direct only when it is ticked "Vendor ships direct" in the line form
+  (`group_buy_products.vendor_ships_direct`, `1790109700`, Ian 2026-12-09:
+  "there is no freight charge from vendor, why does it have to be set
+  above 0"; never on a COA report, by trigger); `direct_freight_usd` is
+  only the vendor's charge per box and may be 0. Both campaign sizes NULL:
+  members choose per line on any ticked line. `group_buys.direct_ship_line_over_kits`
+  N ("Each product, over kits", `1790109700`, Ian: "only if one product is
+  above a certain amount like 30", "Only that product"): still per line, a
+  ticked line may go direct only with MORE than N kits of that product, each
+  line on its own. `group_buys.direct_ship_over_kits` N ("Whole order, over
+  kits"; never set with the other, CHECK `group_buys_direct_ship_one_size`;
+  neither shown for base44) makes it the order's choice, counted PER VENDOR
+  (`1790108700`, Ian: another vendor's T100 "doesnt count towards the 50"):
+  a vendor's ticked physical lines may go direct once the order holds MORE
+  than N kits of them (COA reports and unticked lines never count, half
+  kits half), and a live storefront order that ships anything direct sends
+  every direct line of every vendor over the size and nothing else.
   Ian's defaults: back at the size or under, the order ships from us; an
   order wholly direct still pays the campaign's shipping fee.
   p2collective.app prices and offers it (`lib/pricing.ts`
@@ -396,19 +404,23 @@ where the code fails to honour one; do not propose replacing the decision.
   commit (deferred triggers on `storefront.order_items`, and on
   `storefront.orders` for an order brought back from cancelled or moved
   to another campaign; the commit-time order key `'ship_box_orders'`,
-  42060, taken before it reads the size). A size, a line's freight or a
+  42060, taken before it reads the sizes; per line it refuses an unticked
+  line or one at the product size or under). A size, a line's tick or a
   product's digital flag changed later reaches orders written after it
-  only; the MODE (per line or whole order) can't switch once any order
+  only; the MODE (per line, with or without a product size, or whole
+  order) can't switch once any order
   of the campaign has a direct line, cancelled or refunded ones included
   (they can come back; `group_buys_direct_ship_mode`), so no order's
   freight is ever counted again. `v_direct_freight` counts such a
   campaign's boxes per order, vendor, rate and box size (the group's
   boxes on its first physical line); every other campaign per line, as
-  before. Campaign Setup saves the size compare-and-set
-  (`expected_direct_ship_over_kits`), like the shipping steps. Flag a
-  per-line direct choice on such a campaign, a count that includes COA, a
-  freight reader that counts such a campaign per line, or a check that
-  reads the size before taking the key.
+  before. Campaign Setup saves both sizes compare-and-set
+  (`expected_direct_ship_over_kits`, `expected_direct_ship_line_over_kits`),
+  like the shipping steps. Flag a per-line direct choice on a whole-order
+  campaign, a count that includes COA, a reader that decides a line may
+  ship direct from its freight instead of the tick, a freight reader that
+  counts such a campaign per line, or a check that reads a size before
+  taking the key.
 - **A storefront order's shipping steps up with the kits WE ship**
   (`1790106900`, Ian 2026-12-04: "0-30 kits is $10, 31-60 is $20 etc"; he
   chose the kits we ship). `group_buys.shipping_fee_usd` is every order's

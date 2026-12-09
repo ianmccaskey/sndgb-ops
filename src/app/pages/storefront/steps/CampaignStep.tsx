@@ -33,13 +33,15 @@ const directOverOf = (v: number | string | null | undefined) => (v == null || v 
 /** blank (per line) or a whole number of kits from 0 to 999, as the database's CHECK takes it */
 const directOverOk = (v: string) => v.trim() === '' || /^\d{1,3}$/.test(v.trim());
 
-export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onDirty }: {
+export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onDirty, directLines }: {
   /** true while the page is on ?new=1: the form creates a campaign instead of editing the selected one */
   creating: boolean;
   onCreated: () => void;
   onStartNew: () => void;
   onCancelNew: () => void;
   onDirty: (dirty: boolean) => void;
+  /** the SKUs of this campaign's lines ticked "Vendor ships direct" (1790109700); null while they load */
+  directLines?: string[] | null;
 }) {
   const { groupBuys, groupBuy, setGroupBuyId, reloadGroupBuys } = useApp();
   const [doUpdateGb] = useMutateAction(updateGroupBuy);
@@ -107,7 +109,9 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
   const [gbNextDay, setGbNextDay] = useState('');
   // direct ship as one choice per order, for orders of more than this many physical kits (1790107700); '' = per line
   const [gbDirectOver, setGbDirectOver] = useState('');
-  // the stored size changed elsewhere while a size typed here was unsaved: both kept apart, nothing saved
+  // direct ship per line only for more than this many kits of the product (1790109700); '' = any quantity
+  const [gbDirectLineOver, setGbDirectLineOver] = useState('');
+  // a stored size changed elsewhere while a size typed here was unsaved: both kept apart, nothing saved
   const [directConflict, setDirectConflict] = useState(false);
   // the stored steps changed (another tab or operator) while steps typed here were unsaved: both kept apart, nothing saved
   const [tierConflict, setTierConflict] = useState(false);
@@ -133,15 +137,20 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       tiers: JSON.stringify(parseTiers(groupBuy.shipping_tiers_json)),
       secondDay: upgradeOf(groupBuy.ups_second_day_air_usd), nextDay: upgradeOf(groupBuy.ups_next_day_air_usd),
       directOver: directOverOf(groupBuy.direct_ship_over_kits),
+      directLineOver: directOverOf(groupBuy.direct_ship_line_over_kits),
     };
     const setters: Record<string, (v: string) => void> = {
       name: setGbName, status: setGbStatus, start: setGbStart, end: setGbEnd,
       admin: setGbAdminFee, ship: setGbShipFee, cash: setGbCashPct, tolerance: setGbTolerance,
       tiers: v => setGbTiers(toDrafts(parseTiers(v))),
-      secondDay: setGbSecondDay, nextDay: setGbNextDay, directOver: setGbDirectOver,
+      secondDay: setGbSecondDay, nextDay: setGbNextDay, directOver: setGbDirectOver, directLineOver: setGbDirectLineOver,
     };
+    const typedSize: Record<string, string> = { directOver: gbDirectOver, directLineOver: gbDirectLineOver };
     const prev = seeded.current && seeded.current.id === Number(groupBuy.id) ? seeded.current.v : null;
     if (!prev) { setTierConflict(false); setDirectConflict(false); }
+    // the two direct-ship sizes share one conflict note: either one in conflict raises it
+    let sizeConflict = false;
+    let sizeAgrees = false;
     for (const k of Object.keys(stored)) {
       if (prev && prev[k] === stored[k]) continue;
       // Shipping steps typed here and not saved are kept when the stored steps change elsewhere:
@@ -150,15 +159,17 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
         if (sameSteps(gbTiers, parseTiers(stored.tiers))) { setTierConflict(false); continue; }
         if (!sameSteps(gbTiers, parseTiers(prev.tiers))) { setTierConflict(true); continue; }
       }
-      // the direct-ship size the same way (1790107700, Codex): a size typed here is never overwritten unseen
-      if (k === 'directOver' && prev) {
-        if (directOverOf(gbDirectOver) === stored.directOver) { setDirectConflict(false); continue; }
-        if (directOverOf(gbDirectOver) !== prev.directOver) { setDirectConflict(true); continue; }
+      // the direct-ship sizes the same way (1790107700, Codex; 1790109700): a size typed here is never overwritten unseen
+      if ((k === 'directOver' || k === 'directLineOver') && prev) {
+        if (directOverOf(typedSize[k]) === stored[k]) { sizeAgrees = true; continue; }
+        if (directOverOf(typedSize[k]) !== prev[k]) { sizeConflict = true; continue; }
       }
       setters[k](stored[k]);
     }
+    if (sizeConflict) setDirectConflict(true);
+    else if (sizeAgrees) setDirectConflict(false);
     seeded.current = { id: Number(groupBuy.id), v: stored };
-  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json, groupBuy?.ups_second_day_air_usd, groupBuy?.ups_next_day_air_usd, groupBuy?.direct_ship_over_kits]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [groupBuy?.id, groupBuy?.name, groupBuy?.status, groupBuy?.starts_on, groupBuy?.ends_on, groupBuy?.admin_fee_usd, groupBuy?.shipping_fee_usd, groupBuy?.cash_processor_fee_pct, groupBuy?.reconcile_tolerance_usd, groupBuy?.shipping_tiers_json, groupBuy?.ups_second_day_air_usd, groupBuy?.ups_next_day_air_usd, groupBuy?.direct_ship_over_kits, groupBuy?.direct_ship_line_over_kits]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setGbMsg(null); }, [groupBuy?.id]);
 
   const dirty = !!groupBuy && !creating && (
@@ -169,7 +180,8 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
     || !sameSteps(gbTiers, parseTiers(groupBuy.shipping_tiers_json))
     || upgradeOf(gbSecondDay) !== upgradeOf(groupBuy.ups_second_day_air_usd)
     || upgradeOf(gbNextDay) !== upgradeOf(groupBuy.ups_next_day_air_usd)
-    || directOverOf(gbDirectOver) !== directOverOf(groupBuy.direct_ship_over_kits));
+    || directOverOf(gbDirectOver) !== directOverOf(groupBuy.direct_ship_over_kits)
+    || directOverOf(gbDirectLineOver) !== directOverOf(groupBuy.direct_ship_line_over_kits));
   useEffect(() => { onDirty(dirty); }, [dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const saveCampaign = async (confirmed = false) => {
@@ -192,11 +204,15 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
       return;
     }
     if (directConflict) {
-      setGbMsg({ ok: false, text: 'The direct-ship size was changed elsewhere while you were editing it. Pick "Use the saved size", then make your change again.' });
+      setGbMsg({ ok: false, text: 'A direct-ship size was changed elsewhere while you were editing it. Pick "Use the saved sizes", then make your change again.' });
       return;
     }
-    if (!directOverOk(gbDirectOver)) {
-      setGbMsg({ ok: false, text: 'The direct-ship order size is a whole number of kits from 0 to 999. Leave it blank to let members choose direct ship per line.' });
+    if (!directOverOk(gbDirectOver) || !directOverOk(gbDirectLineOver)) {
+      setGbMsg({ ok: false, text: 'A direct-ship size is a whole number of kits from 0 to 999. Leave both blank to let members choose direct ship on any line the vendor ships direct.' });
+      return;
+    }
+    if (gbDirectOver.trim() !== '' && gbDirectLineOver.trim() !== '') {
+      setGbMsg({ ok: false, text: 'Direct ship goes by one size: each product, or the whole order. Clear one of the two.' });
       return;
     }
     const leavingOpen = groupBuy.status === 'open' && gbStatus !== 'open';
@@ -217,13 +233,16 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
         direct_ship_over_kits: platformOf(groupBuy) === 'base44' ? '' : gbDirectOver.trim() === '' ? 'off' : String(Number(gbDirectOver)),
         // saved only while the stored size is still the one this page loaded
         expected_direct_ship_over_kits: platformOf(groupBuy) === 'base44' ? '' : directOverOf(groupBuy.direct_ship_over_kits) || 'off',
+        // direct ship per line over a product size (1790109700), sent and checked the same way
+        direct_ship_line_over_kits: platformOf(groupBuy) === 'base44' ? '' : gbDirectLineOver.trim() === '' ? 'off' : String(Number(gbDirectLineOver)),
+        expected_direct_ship_line_over_kits: platformOf(groupBuy) === 'base44' ? '' : directOverOf(groupBuy.direct_ship_line_over_kits) || 'off',
         cash_processor_fee_pct: Number(gbCashPct), reconcile_tolerance_usd: Number(gbTolerance),
         notes: groupBuy.notes || '',
       }) as { id: number | string }[] | { id: number | string } | null;
       reloadGroupBuys();
       const row = Array.isArray(res) ? res[0] : res;
       if (!row) {
-        setGbMsg({ ok: false, text: 'Nothing was saved: the shipping steps or the direct-ship size were changed elsewhere since this page loaded. The page now shows them; check them and save again.' });
+        setGbMsg({ ok: false, text: 'Nothing was saved: the shipping steps or a direct-ship size were changed elsewhere since this page loaded. The page now shows them; check them and save again.' });
         return;
       }
       setGbMsg({ ok: true, text: 'Saved.' });
@@ -326,28 +345,45 @@ export function CampaignStep({ creating, onCreated, onStartNew, onCancelNew, onD
             <div>
               <h3 className="text-sm font-medium">Direct ship from the vendor</h3>
               <p className="text-xs text-muted-foreground">
-                Blank: members choose direct ship line by line, on any line with a direct-ship freight above $0 (step 2).
-                A number: direct ship is one choice for the whole order, offered once the order has more than that many kits from one vendor.
-                Only that vendor's lines with a direct-ship freight count (not COA reports, not another vendor's lines, not lines left at $0), half kits as half; they then all go direct, and their freight is counted per order, not per line.
-                A change reaches new orders and edits, never an order already placed.
+                Members may choose direct ship only on lines ticked "Vendor ships direct" in step 2 (never a COA report); the vendor's freight per box is separate and can be $0.
+                Both blank: any such line, any quantity, chosen line by line.
+                Each product: a line may go direct only when the order has more than that many kits of that product, each line on its own.
+                Whole order: one choice for the order, offered once it has more than that many kits of one vendor's direct-ship lines (half kits as half); they then all go direct, and their freight is counted per order, not per line.
+                Use one size, not both. A change reaches new orders and edits, never an order already placed.
               </p>
             </div>
             {directConflict && (
               <div role="alert" className="rounded border border-amber-400/40 bg-amber-400/5 p-3 text-sm space-y-2">
-                <p>The direct-ship size was changed elsewhere while you were editing it{directOverOf(groupBuy.direct_ship_over_kits) ? `: it is now ${directOverOf(groupBuy.direct_ship_over_kits)}` : ': it is now per line'}. Yours is below, unsaved; the campaign is not saved until you pick the saved size.</p>
-                <Button size="sm" variant="outline" onClick={() => { setGbDirectOver(directOverOf(groupBuy.direct_ship_over_kits)); setDirectConflict(false); setGbMsg(null); }}>Use the saved size</Button>
+                <p>A direct-ship size was changed elsewhere while you were editing it: it is now {directOverOf(groupBuy.direct_ship_over_kits) ? `whole order, over ${directOverOf(groupBuy.direct_ship_over_kits)}` : directOverOf(groupBuy.direct_ship_line_over_kits) ? `each product, over ${directOverOf(groupBuy.direct_ship_line_over_kits)}` : 'per line, any quantity'}. Yours is below, unsaved; the campaign is not saved until you pick the saved sizes.</p>
+                <Button size="sm" variant="outline" onClick={() => { setGbDirectOver(directOverOf(groupBuy.direct_ship_over_kits)); setGbDirectLineOver(directOverOf(groupBuy.direct_ship_line_over_kits)); setDirectConflict(false); setGbMsg(null); }}>Use the saved sizes</Button>
               </div>
             )}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <Field label="Each product, over kits">
+                <Input inputMode="numeric" placeholder="any amount" value={gbDirectLineOver} onChange={e => setGbDirectLineOver(e.target.value)} className="h-9 w-full" />
+              </Field>
               <Field label="Whole order, over kits">
                 <Input inputMode="numeric" placeholder="per line" value={gbDirectOver} onChange={e => setGbDirectOver(e.target.value)} className="h-9 w-full" />
               </Field>
             </div>
-            {directOverOk(gbDirectOver) && gbDirectOver.trim() !== '' && (
+            {gbDirectOver.trim() !== '' && gbDirectLineOver.trim() !== '' ? (
+              <p className="text-xs text-amber-300">Pick one: each product, or the whole order. Clear the other before saving.</p>
+            ) : directOverOk(gbDirectOver) && gbDirectOver.trim() !== '' ? (
               <p className="text-xs text-muted-foreground">
                 An order with more than {Number(gbDirectOver)} kits of one vendor's direct-ship lines may ship them direct; with {Number(gbDirectOver)} or fewer they ship from us.
               </p>
-            )}
+            ) : directOverOk(gbDirectLineOver) && gbDirectLineOver.trim() !== '' ? (
+              <p className="text-xs text-muted-foreground">
+                A direct-ship line with more than {Number(gbDirectLineOver)} kits in the order may ship direct; with {Number(gbDirectLineOver)} or fewer that line ships from us. Each product counts on its own.
+              </p>
+            ) : null}
+            {directLines != null && (directLines.length === 0 ? (
+              <p className="text-xs text-amber-300">
+                No line of this buy is ticked "Vendor ships direct" (step 2, edit the line), so no order can ship direct{gbDirectOver.trim() !== '' || gbDirectLineOver.trim() !== '' ? ', whatever the size' : ''}.
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">Vendor ships direct: {directLines.join(', ')}.</p>
+            ))}
           </div>
         )}
         {confirmStatus ? (

@@ -59,6 +59,10 @@ export type CampaignProduct = {
   qty_cap: string | null;
   cost_tier_qty: string | null; cost_tier_price: string | null;
   direct_freight_usd: string; direct_box_kits: string; split_fee_usd: string;
+  /** the vendor ships this line straight to the member: members may choose direct ship on it (1790109700) */
+  vendor_ships_direct: boolean;
+  /** a digital product (a COA report) */
+  digital: boolean;
   /** what members read under the line on p2collective.app (1790108800); null = none */
   description: string | null;
   /** a COA line, the line it is for and that line's SKU (1790109000); null on every other line */
@@ -137,6 +141,8 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
   const [cFreight, setCFreight] = useState('0');
   const [cDirectFreight, setCDirectFreight] = useState('0'); // $ per box, direct-ship lines only
   const [cDirectBox, setCDirectBox] = useState('30'); // kits per box
+  // members may choose direct ship on this line; the freight above may be $0 (1790109700)
+  const [cVendorDirect, setCVendorDirect] = useState(false);
   const [cSplitFee, setCSplitFee] = useState('0'); // $ per split (half) kit line
   const [cCap, setCCap] = useState(''); // optional max available; '' = uncapped
   const [cTierPrice, setCTierPrice] = useState(''); // optional tiered cost: $ per N units
@@ -245,6 +251,8 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
         unit_cost_usd: unitCost, margin_usd: margin, target_moq: Number(cMoq),
         testing_cost_usd: Number(cTesting || 0), freight_usd: Number(cFreight || 0),
         direct_freight_usd: cDirectFreight.trim(), direct_box_kits: cDirectBox.trim(),
+        // a COA report is never shipped direct (the database refuses it too)
+        vendor_ships_direct: cVendorDirect && !cProductDigital && !cProductIsCoa ? 'true' : 'false',
         split_fee_usd: cSplitFee.trim(),
         qty_cap: cCap.trim(),
         cost_tier_qty: tiered ? cTierQty.trim() : '',
@@ -269,7 +277,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCEditing(null);
     setCProduct(''); setCVendor(''); setCCost(''); setCPrice(''); setCMoq('');
     setCTesting(DEFAULT_TESTING); setTestingTyped(false);
-    setCFreight('0'); setCDirectFreight('0'); setCDirectBox('30'); setCSplitFee('0');
+    setCFreight('0'); setCDirectFreight('0'); setCDirectBox('30'); setCVendorDirect(false); setCSplitFee('0');
     setCCap(''); setCTierPrice(''); setCTierQty('');
     setCDesc(''); setDescTyped(false); setDescFrom(null);
     setCCoaFor(''); setCoaForPicked(false);
@@ -294,6 +302,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCFreight(String(Number(c.freight_usd)));
     setCDirectFreight(String(Number(c.direct_freight_usd)));
     setCDirectBox(String(Number(c.direct_box_kits)));
+    setCVendorDirect(c.vendor_ships_direct === true);
     setCSplitFee(String(Number(c.split_fee_usd)));
     setCCap(c.qty_cap == null ? '' : String(Number(c.qty_cap)));
     setCTierQty(c.cost_tier_qty == null ? '' : String(Number(c.cost_tier_qty)));
@@ -430,6 +439,9 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
                     <div className={placements[i] === 'under' ? 'font-normal' : undefined}>
                       {c.sku_code}
                       {placements[i] === 'under' && <span className="sr-only">, COA for {c.coa_for_sku}</span>}
+                      {c.vendor_ships_direct && (
+                        <span className="block text-[10px] font-normal text-violet-300" title="Vendor ships direct: members may choose direct ship on this line">ships direct</span>
+                      )}
                       {c.is_coa && c.coa_for_line_id == null && (
                         <span className="block text-[10px] font-normal text-amber-300" title="Edit this line and pick the product it is for, so it shows under that product">no product picked</span>
                       )}
@@ -627,10 +639,21 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
 
           <div className="space-y-1">
             <p className={pickerLabel}>Direct ship · vendor → customer</p>
+            {cProductDigital || cProductIsCoa ? (
+              <p className="text-xs text-muted-foreground">A COA report is a file, not a box: the vendor never ships it direct.</p>
+            ) : (
+              <label className="flex items-start gap-1.5 text-xs text-muted-foreground cursor-pointer">
+                <input type="checkbox" className="mt-0.5" checked={cVendorDirect} onChange={e => setCVendorDirect(e.target.checked)} />
+                <span>
+                  <span className="font-medium text-foreground">Vendor ships direct.</span>{' '}
+                  Members may choose to have the vendor ship this line straight to them, within the campaign's direct-ship size (Campaign Setup → Campaign). The freight below is what the vendor charges you per box and can stay $0.
+                </span>
+              </label>
+            )}
             <div className="grid gap-3 grid-cols-2 sm:grid-cols-3">
               <div className="space-y-0.5">
                 <Input inputMode="decimal" value={cDirectFreight} onChange={e => setCDirectFreight(e.target.value)} className="h-9 w-full" />
-                <p className="text-[10px] text-muted-foreground">freight $ / box — vendor's charge to ship a direct line (0 = none)</p>
+                <p className="text-[10px] text-muted-foreground">freight $ / box — what the vendor charges you per direct box (0 = free)</p>
               </div>
               <div className="space-y-0.5">
                 <Input inputMode="numeric" value={cDirectBox} onChange={e => setCDirectBox(e.target.value)} className="h-9 w-full" />

@@ -31,6 +31,10 @@ function updateGroupBuy() {
         -- it a choice per line again, a whole number is the kits an order must be MORE than
         direct_ship_over_kits = CASE WHEN COALESCE({{params.direct_ship_over_kits}}::text, '') = '' THEN direct_ship_over_kits
           ELSE NULLIF(NULLIF({{params.direct_ship_over_kits}}::text, 'off'), '')::integer END,
+        -- direct ship per line only over a product size (1790109700): the same blank / 'off' / number;
+        -- never set with the whole-order size (CHECK group_buys_direct_ship_one_size)
+        direct_ship_line_over_kits = CASE WHEN COALESCE({{params.direct_ship_line_over_kits}}::text, '') = '' THEN direct_ship_line_over_kits
+          ELSE NULLIF(NULLIF({{params.direct_ship_line_over_kits}}::text, 'off'), '')::integer END,
         cash_processor_fee_pct = {{params.cash_processor_fee_pct}}::numeric,
         reconcile_tolerance_usd = {{params.reconcile_tolerance_usd}}::numeric,
         notes = NULLIF({{params.notes}}::text, '')
@@ -43,6 +47,9 @@ function updateGroupBuy() {
         -- the same for the direct-ship size (1790107700): 'off' = the tab loaded none, '' = not checked (base44)
         AND (NULLIF({{params.expected_direct_ship_over_kits}}::text, '') IS NULL
              OR COALESCE(direct_ship_over_kits::text, 'off') = NULLIF({{params.expected_direct_ship_over_kits}}::text, ''))
+        -- and for the product size (1790109700)
+        AND (NULLIF({{params.expected_direct_ship_line_over_kits}}::text, '') IS NULL
+             OR COALESCE(direct_ship_line_over_kits::text, 'off') = NULLIF({{params.expected_direct_ship_line_over_kits}}::text, ''))
       RETURNING group_buys.id
     `,
   });

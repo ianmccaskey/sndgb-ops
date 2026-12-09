@@ -21,6 +21,8 @@ export type GroupBuyRow = {
   ups_next_day_air_usd: string | null;
   /** direct ship is one choice for the whole order, open to orders of more than this many physical kits (1790107700); null = chosen per line */
   direct_ship_over_kits: number | string | null;
+  /** chosen per line, a line may go direct only with more than this many kits of its product (1790109700); null = any quantity */
+  direct_ship_line_over_kits: number | string | null;
   cash_processor_fee_pct: string;
   reconcile_tolerance_usd: string;
   notes: string | null;

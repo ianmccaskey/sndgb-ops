@@ -17,6 +17,11 @@ import { action } from '@uibakery/data';
  * exactly one line here sells it, and is refused otherwise; the trigger
  * `group_buy_products_coa_for` holds every rule and raises a plain sentence
  * (HINT `field:coa_for_line_id`).
+ *
+ * `vendor_ships_direct` (1790109700): 'true' / 'false' from the line form's
+ * "Vendor ships direct"; blank keeps what the line holds (a new line starts
+ * unticked). A COA report is refused by trigger
+ * `group_buy_products_vendor_ships_direct`.
  */
 function upsertCampaignProduct() {
   return action('upsertCampaignProduct', 'SQL', {
@@ -25,7 +30,7 @@ function upsertCampaignProduct() {
       INSERT INTO group_buy_products
         (group_buy_id, product_id, vendor_id, unit_cost_usd, margin_usd, target_moq,
          testing_cost_usd, freight_usd, qty_cap, cost_tier_qty, cost_tier_price,
-         direct_freight_usd, direct_box_kits, split_fee_usd, description, coa_for_line_id)
+         direct_freight_usd, direct_box_kits, split_fee_usd, description, coa_for_line_id, vendor_ships_direct)
       VALUES (
         {{params.group_buy_id}}::bigint,
         {{params.product_id}}::bigint,
@@ -42,7 +47,8 @@ function upsertCampaignProduct() {
         COALESCE(NULLIF({{params.direct_box_kits}}::text, '')::int, 30),
         COALESCE(NULLIF({{params.split_fee_usd}}::text, '')::numeric, 0),
         NULLIF(btrim({{params.description}}::text, ' ' || chr(9) || chr(10) || chr(13)), ''),
-        NULLIF({{params.coa_for_line_id}}::text, '')::bigint
+        NULLIF({{params.coa_for_line_id}}::text, '')::bigint,
+        COALESCE(NULLIF({{params.vendor_ships_direct}}::text, '')::boolean, false)
       )
       ON CONFLICT (group_buy_id, product_id) DO UPDATE SET
         vendor_id = EXCLUDED.vendor_id,
@@ -58,7 +64,8 @@ function upsertCampaignProduct() {
         direct_box_kits = EXCLUDED.direct_box_kits,
         split_fee_usd = EXCLUDED.split_fee_usd,
         description = EXCLUDED.description,
-        coa_for_line_id = EXCLUDED.coa_for_line_id
+        coa_for_line_id = EXCLUDED.coa_for_line_id,
+        vendor_ships_direct = COALESCE(NULLIF({{params.vendor_ships_direct}}::text, '')::boolean, group_buy_products.vendor_ships_direct)
       WHERE (group_buy_products.vendor_id = EXCLUDED.vendor_id
          OR NOT EXISTS (
            SELECT 1 FROM vendor_payments vp
