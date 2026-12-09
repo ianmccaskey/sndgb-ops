@@ -12,3 +12,6 @@ graphify-out/
 
 # Server function build output (server/build.ts)
 server/dist/
+
+# The Discord deploy + backup bot is its own repository (p2-discord-bot); it only sits in this folder
+/Discord/
