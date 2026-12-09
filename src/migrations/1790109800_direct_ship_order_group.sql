@@ -43,6 +43,12 @@
 --    payments (Codex, round 1): that vendor's lines stay from us until the
 --    switch sends them too. The storefront's form still offers one choice for
 --    every vendor over the size. A cancel is still not judged (1790107700).
+--    Rollback floor (Codex round 2): a direct line in an order of several
+--    payments is accepted only from a transaction that set
+--    storefront.direct_group = 'group-1' (p2collective.app's loadFreshInputs,
+--    and the switch below): an older storefront build prices a payment on its
+--    own and fails here instead of sending a vendor new to the order direct
+--    while the rest ships from us.
 --
 -- 3) THE SWITCH. storefront.order_direct_ship_set(order, direct, member,
 --    actor, reason) is the one writer of a placed order's direct choice after
@@ -158,6 +164,7 @@ DECLARE
   v_not_offered text;
   v_short_line text;
   v_short_line_kits numeric;
+  v_parts integer;
 BEGIN
   -- the key first: every read below is a new statement after it
   PERFORM pg_advisory_xact_lock(hashtextextended('ship_box_orders', 42060));
@@ -186,11 +193,21 @@ BEGIN
          -- per line with a product size: a direct line whose product is at the size or under across the group
          (array_agg(l.name ORDER BY l.product_kits, l.name) FILTER (WHERE l.direct_ship AND l.direct_line AND NOT l.goes_direct))[1],
          (array_agg(l.product_kits ORDER BY l.product_kits, l.name) FILTER (WHERE l.direct_ship AND l.direct_line AND NOT l.goes_direct))[1],
-         string_agg(DISTINCT l.order_number, ', ')
-    INTO v_direct, v_mismatch, v_short_vendor, v_short_kits, v_not_offered, v_short_line, v_short_line_kits, v_orders
+         string_agg(DISTINCT l.order_number, ', '),
+         count(DISTINCT l.order_id)
+    INTO v_direct, v_mismatch, v_short_vendor, v_short_kits, v_not_offered, v_short_line, v_short_line_kits, v_orders, v_parts
   FROM storefront.order_direct_ship_lines(p_order_id) l;
   IF NOT v_direct THEN
     RETURN;
+  END IF;
+  -- Rollback floor: a direct line in an order of several payments is written only by a writer that chooses for
+  -- all of them (p2collective.app's loadFreshInputs, and order_direct_ship_set, mark the transaction). An older
+  -- storefront build prices a payment on its own and could send a vendor direct while the rest ships from us
+  -- (Codex round 2): it fails here instead. A later change an older build can't honour bumps the value in both places.
+  IF v_parts > 1 AND current_setting('storefront.direct_group', true) IS DISTINCT FROM 'group-1' THEN
+    RAISE EXCEPTION 'Order % is one payment of a bigger order (%), whose direct ship is chosen for all of it. Reload the page and try again.',
+      v_number, v_orders
+      USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:directShip';
   END IF;
   IF v_over IS NULL THEN
     -- direct ship chosen line by line
@@ -487,6 +504,8 @@ BEGIN
 
   SELECT string_agg(DISTINCT l.order_number, ', ') INTO v_orders FROM storefront.order_direct_ship_lines(p_order_id) l;
 
+  -- this writer chooses for every payment of the order (assert_direct_ship_order's rollback floor)
+  PERFORM set_config('storefront.direct_group', 'group-1', true);
   -- the storefront's lines: every line of the group takes the group's choice
   WITH target AS (
     SELECT l.item_id, CASE WHEN p_direct THEN l.goes_direct ELSE false END AS want

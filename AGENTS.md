@@ -408,7 +408,13 @@ where the code fails to honour one; do not propose replacing the decision.
   lines follow that vendor's lines (the storefront prices it that way; Ops'
   Add order is made to follow), and a part whose kits take ANOTHER vendor
   over the size leaves that vendor's lines from us until the switch sends
-  them ("Ship the rest direct too"; Codex round 1). `storefront.order_direct_ship_set`
+  them ("Ship the rest direct too"; Codex round 1). A vendor new to the
+  order follows the order, and an edit keeps only what its STORED lines
+  ship, never what a request sends. Rollback floor (Codex round 2): a direct
+  line in an order of several payments is accepted only from a transaction
+  that set `storefront.direct_group` = `'group-1'` (the storefront's
+  `loadFreshInputs` and the switch), so an older build that prices a
+  payment on its own fails instead. `storefront.order_direct_ship_set`
   is the one writer of a placed order's choice (the whole group, the
   storefront's lines and Ops' copy together; locks 42001 per part → 42010 →
   rows → import lease FOR SHARE, as the ship-to correction): the member on
