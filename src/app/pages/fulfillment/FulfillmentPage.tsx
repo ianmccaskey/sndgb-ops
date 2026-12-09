@@ -922,6 +922,12 @@ export function FulfillmentPage() {
           <Zap className="w-3 h-3" />{shipSpeedLabel(r.ship_speed)}
         </span>
       )}
+      {r.ships_alone && stage !== 'direct' && (
+        <span className="rounded bg-violet-400/10 text-violet-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase"
+          title="The member chose at checkout to ship this order on its own and paid its own shipping. It never shares a box with their other orders to this address.">
+          ships on its own
+        </span>
+      )}
       {matesOf(r).length > 0 && (
         <span className="rounded bg-sky-400/10 text-sky-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase"
           title={`Same member, name and address as ${matesOf(r).map(m => m.order_number).join(', ')} — Ship packs them in one box under one label (untick any to ship it alone)`}>

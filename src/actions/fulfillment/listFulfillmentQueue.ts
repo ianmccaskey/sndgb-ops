@@ -43,6 +43,10 @@ import { action } from '@uibakery/data';
  * it leads (one label, counted once). box_key (md5 of order_box_key, NULL
  * for an order that never shares a box) is equal for paid storefront orders
  * of one member to one name and address — the Ready tab groups by it.
+ *
+ * ships_alone (1790109900): the member chose at checkout to ship the order
+ * on its own and paid its own shipping, read live like the speed; its
+ * box_key is NULL, so it never groups or shares a box.
  */
 function listFulfillmentQueue() {
   return action('listFulfillmentQueue', 'SQL', {
@@ -182,6 +186,7 @@ function listFulfillmentQueue() {
              -- 'standard' for base44, pasted and manual orders
              COALESCE(sp.ship_speed, 'standard') AS ship_speed,
              COALESCE(sp.expedite_fee_usd, 0) AS expedite_fee_usd,
+             COALESCE(sp.ships_alone, false) AS ships_alone,
              -- equal for orders that may share one box (1790109100)
              md5(order_box_key(o)) AS box_key
       FROM orders o
@@ -189,7 +194,7 @@ function listFulfillmentQueue() {
       LEFT JOIN v_order_reconciliation r ON r.order_id = o.id
       LEFT JOIN it ON it.order_id = o.id
       LEFT JOIN LATERAL (
-        SELECT so.ship_speed, so.expedite_fee_usd
+        SELECT so.ship_speed, so.expedite_fee_usd, so.ships_alone
         FROM storefront.orders so
         WHERE COALESCE(o.raw_import->>'source', '') = 'storefront'
           AND so.order_number = o.order_number AND so.group_buy_id = o.group_buy_id

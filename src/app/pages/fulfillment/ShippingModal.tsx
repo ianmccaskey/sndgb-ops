@@ -123,6 +123,8 @@ export type QueueOrder = {
   ship_speed?: string | null; expedite_fee_usd?: string | number | null;
   /** equal for paid storefront orders that may share one box (1790109100) */
   box_key?: string | null;
+  /** the member chose at checkout to ship this order on its own and paid its own shipping (1790109900): it shares no box */
+  ships_alone?: boolean | null;
 };
 
 /** a box's lines as text; with the order each came from when it carries several (1790109100) */
@@ -1597,6 +1599,11 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
             {shipBlockers.map(b => <p key={b} className="text-xs text-rose-400 mt-1">{b}</p>)}
             {/* the member's other paid orders to this name and address
                 (1790109100): ticked ones go in this box under one label */}
+            {order.ships_alone && (
+              <p className="mt-2 rounded border border-violet-500/40 bg-violet-500/10 p-2 text-xs text-violet-200">
+                <span className="font-semibold">Ships on its own.</span> The member chose this at checkout and paid its own shipping: pack it in a box of its own, even if other orders go to this address.
+              </p>
+            )}
             {peersLoading && <p className="text-xs text-muted-foreground mt-1">Checking for other paid orders to this address…</p>}
             {peers.length > 0 && (
               <div className="mt-2 rounded border border-sky-500/40 bg-sky-500/10 p-2">

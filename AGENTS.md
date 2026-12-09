@@ -975,6 +975,29 @@ where the code fails to honour one; do not propose replacing the decision.
   reader that recomputes a part's shipping; do not propose merging paid
   orders or charging each payment its own shipping.
 
+- **A member may ship an order on its own, chosen at checkout only, and it
+  pays its own shipping** (`1790109900`, Ian 2026-12-09: "Some customers
+  place multiple orders to the same address but want them to be shipped
+  individually ... the orders are amended into one single fulfillment to
+  the same address but the option to allow individual shipments. This
+  will incur a separate ship charge if selected"; asked whether it could be
+  switched later: "Checkout only"). Combining stays the default (the merge,
+  the additions above, the shared box). When the member's cart would join
+  an order to that address, p2collective.app's form also offers "Ship this
+  order on its own": the order is placed as its own order with
+  `storefront.orders.ships_alone`, priced alone (its own shipping step,
+  surcharge and faster label). The flag is set at insert and never changes,
+  never sits on an addition (CHECK `orders_ships_alone_unlinked`), and no
+  addition names such an order (trigger `orders_ships_alone_guard`), so
+  every group rule treats it as an order alone; the storefront never merges
+  a later cart into it or adds one to it. In Ops `order_box_key` is NULL
+  for it (read live by number and campaign), so every box rule keeps it in
+  a box of its own and Fulfillment shows "ships on its own" (queue row and
+  Ship dialog). Flag a writer that changes the flag after placement, a
+  merge or addition into a ships-alone order, a box that carries one with
+  another order, or a reader that groups it with the member's other orders;
+  do not propose switching it on a placed order.
+
 - **Group stock is funded equally by the partners, not by the profit
 
   split.** Stock-plan commits and group-stock adjustments sit inside
