@@ -616,6 +616,29 @@ where the code fails to honour one; do not propose replacing the decision.
   order received; no recon, P&L, rail card, pass or assistant reads a
   swap. Flag a reader that counts one or a writer other than the two
   functions.
+  **Money in a buy's wallet with no hash pasted is listed, never matched**
+  (`1790110000`, Ian 2026-12-09, after 860 PYUSD for 2026-E2-134 sat in the
+  Solana wallet unseen because nobody pasted its hash: "Yes, build it").
+  Reconciliation's "No hash" tab scans, for a storefront campaign, the
+  wallets its payment options name (an EVM address on Ethereum and Base)
+  since an hour before its first order (`src/lib/walletArrivals.ts` over
+  the providers' wallet histories, `listEvmInbound` / `listSolInbound`),
+  hides every hash a live Ops payment, a live storefront claim or a
+  recorded swap holds (`checkWalletArrivals`), and nets the rest by the
+  payment lookup's own rule (`fromTransfers`): a move of our own money is
+  counted, never listed, and so is dust under a dollar (address-poisoning
+  spam). Each row shows what the wallet kept, its sender and the orders
+  that sender paid before, and ranks the campaign's owing orders by
+  remaining amount (`arrivalOrderHints`, a hint only). The operator adds
+  the hash to an order through `addPaymentHash` (pending, then verified
+  on-chain as usual) or marks it handled with a reason
+  (`public.wallet_arrivals_handled`, written only by
+  `mark_wallet_arrival_handled` / `unmark_wallet_arrival_handled`,
+  audited). The scan writes nothing, and nothing records, verifies or
+  matches a payment on it; a base44 buy (the shared Settings wallets) is
+  not scanned. Flag a path that adds a hash or a payment from the scan
+  without the operator's click, a reader that counts a handled mark as
+  money, or an arrival reaching the assistant.
 
 - **A crypto payment is verified against the wallet the ORDER was told
   to pay** (`1790105800`, Ian 2026-11-29: "I need to be able to change
@@ -1510,7 +1533,7 @@ where the code fails to honour one; do not propose replacing the decision.
 
 Each child doc's Verification section names its checks: the `src/` type check
 and lint (`src/AGENTS.md`), rolled-back SQL probes on `snd-gb-ops` main
-(`src/actions/AGENTS.md`, `src/migrations/AGENTS.md`), `bun test tests`
+(`src/actions/AGENTS.md`, `src/migrations/AGENTS.md`), `bun test ./tests/`
 (`tests/AGENTS.md`), `bun server/build.ts` (`server/AGENTS.md`). Data loading
 rules (`useLoadAction`'s second argument) are in `src/AGENTS.md`.
 

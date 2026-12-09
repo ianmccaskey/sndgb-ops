@@ -10,6 +10,8 @@
  */
 
 import { fetchWithBackoff } from './http';
+import { NATIVE_DUST } from './txNet';
+import type { InboundHint, InboundScan } from './walletArrivals';
 
 const EVM_BASE = 'https://deep-index.moralis.io/api/v2.2';
 
@@ -112,6 +114,71 @@ export async function getEvmTx(apiKey: string, chain: EvmChain, txHash: string):
   const signer = String(d.from_address || '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(signer)) throw new Error('Could not read the transaction\'s sender from Moralis — click Verify again.');
   return { transfers, signers: [signer] };
+}
+
+type PagedTransfers = {
+  result?: { address?: string; token_address?: string; transaction_hash?: string; to_address?: string; from_address?: string; value?: string | number; block_timestamp?: string }[];
+  cursor?: string | null;
+};
+type PagedNative = {
+  result?: { hash?: string; to_address?: string; from_address?: string; value?: string | number; block_timestamp?: string; receipt_status?: string | number }[];
+  cursor?: string | null;
+};
+
+/**
+ * Money that came INTO `address` on `chain` since `sinceIso`: every listed
+ * stablecoin transfer to it and every plain ETH transaction to it, newest
+ * first, at most `maxPages` pages of 100 of each (1790110000, the no-hash
+ * arrivals list, src/lib/walletArrivals.ts). Only hints: a hash found here
+ * is read in full (getEvmTx) and netted before anything is shown.
+ * `complete` is false when the page cap stopped the read; `reachedAt` is
+ * then the oldest transfer it got to.
+ */
+export async function listEvmInbound(apiKey: string, chain: EvmChain, address: string, sinceIso: string, maxPages = 5): Promise<InboundScan> {
+  const target = address.trim().toLowerCase();
+  const hints: InboundHint[] = [];
+  // the newest date below which a capped list may be missing transfers
+  let missingBefore: string | null = null;
+
+  // one list, newest first, page by page: `take` keeps what it wants from a row
+  const pageThrough = async <T extends { block_timestamp?: string }>(path: string, extra: Record<string, string>, take: (row: T) => void) => {
+    let cursor: string | null = null;
+    let pages = 0;
+    let oldest: string | null = null;
+    do {
+      const q = new URLSearchParams({ chain, from_date: sinceIso, order: 'DESC', limit: '100', ...extra });
+      if (cursor) q.set('cursor', cursor);
+      const d = await get(apiKey, `${EVM_BASE}/${path}?${q}`) as { result?: T[]; cursor?: string | null };
+      for (const row of d.result || []) {
+        if (row.block_timestamp && (oldest == null || row.block_timestamp < oldest)) oldest = row.block_timestamp;
+        take(row);
+      }
+      cursor = d.cursor || null;
+      pages++;
+    } while (cursor && pages < maxPages);
+    if (cursor && oldest && (missingBefore == null || oldest > missingBefore)) missingBefore = oldest;
+  };
+
+  const contracts: Record<string, string> = {};
+  Object.keys(STABLES[chain]).forEach((c, i) => { contracts[`contract_addresses[${i}]`] = c; });
+  await pageThrough<NonNullable<PagedTransfers['result']>[number]>(`${target}/erc20/transfers`, contracts, t => {
+    const meta = STABLES[chain][String(t.address || t.token_address || '').toLowerCase()];
+    if (!meta || String(t.to_address || '').toLowerCase() !== target) return;
+    const amount = Number(t.value || 0) / Math.pow(10, meta.decimals);
+    const hash = String(t.transaction_hash || '').toLowerCase();
+    if (!(amount > 0) || !/^0x[0-9a-f]{64}$/.test(hash)) return;
+    hints.push({ hash, token: meta.symbol, amount, from: t.from_address ? t.from_address.toLowerCase() : null, at: t.block_timestamp || null });
+  });
+  await pageThrough<NonNullable<PagedNative['result']>[number]>(target, {}, t => {
+    if (String(t.to_address || '').toLowerCase() !== target) return;
+    if (t.receipt_status !== undefined && t.receipt_status !== null && String(t.receipt_status) !== '1') return;
+    const amount = Number(t.value || 0) / 1e18;
+    const hash = String(t.hash || '').toLowerCase();
+    if (!(amount >= NATIVE_DUST.ETH) || !/^0x[0-9a-f]{64}$/.test(hash)) return;
+    hints.push({ hash, token: 'ETH', amount, from: t.from_address ? t.from_address.toLowerCase() : null, at: t.block_timestamp || null });
+  });
+
+  return { hints, complete: missingBefore == null, reachedAt: missingBefore };
 }
 
 export type WalletBalances = { usdc: number; usdt: number; pyusd: number; native: number };

@@ -20,7 +20,7 @@
 | `planner/` | the stock plan |
 | `products/` | catalog products, per-campaign ordering-app links, weight / digital flags |
 | `receiving/` | inbound packages, receive addresses, transfers between addresses, direct-ship candidates, inventory |
-| `recon/` | per-order and per-rail reconciliation, pending crypto, the auto-reconcile log |
+| `recon/` | per-order and per-rail reconciliation, pending crypto, the auto-reconcile log, the No hash tab (`listArrivalScanPlan`, `checkWalletArrivals`, `listArrivalOrderCandidates`, `listArrivalSenderHistory`, `markWalletArrivalHandled`, `unmarkWalletArrivalHandled`, 1790110000) |
 | `settings/` | `app_settings` read / write |
 | `shippo/` | Shippo GET / POST (`Shippo API`, contract in `DATASOURCE.md`) |
 | `storefront/` | the `storefront` schema as Ops uses it: Campaign Setup, payment options, testers, visibility, campaign images (upload tickets, slots), orders placed on p2collective.app for a customer (member lookup, order and cancel tickets, no-account orders an account now matches), COA reports, members' COA details (list, lock for the lab), polls, the storefront import's reads and screens, its member-credit sync (`syncStorefrontMemberCredit`, 1790107400), the ship-to correction of a p2collective.app order before any box (`getStorefrontShipTo`, `correctStorefrontShipTo`, 1790109300), and its direct-ship switch for every payment of it (`getStorefrontDirectShip`, `setStorefrontDirectShip`, 1790109800) |

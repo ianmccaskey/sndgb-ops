@@ -9,6 +9,8 @@
  */
 
 import { fetchWithBackoff } from './http';
+import { NATIVE_DUST } from './txNet';
+import type { InboundHint, InboundScan } from './walletArrivals';
 
 const MINTS: Record<string, { symbol: string; decimals: number }> = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: { symbol: 'USDC', decimals: 6 },
@@ -143,6 +145,88 @@ async function rpc(heliusKey: string, method: string, params: unknown[]): Promis
     throw new Error(msg);
   }
   return j.result;
+}
+
+type HistoryTx = {
+  signature?: string;
+  timestamp?: number;
+  transactionError?: unknown;
+  tokenTransfers?: { fromUserAccount?: string; toUserAccount?: string; mint?: string; tokenAmount?: number }[];
+  nativeTransfers?: { fromUserAccount?: string; toUserAccount?: string; amount?: number }[];
+};
+
+/**
+ * Money that came INTO `owner` since `sinceIso`, newest first: the Enhanced
+ * Transactions history of the address with its token accounts' transfers
+ * (`token-accounts=balanceChanged`, which leaves spam that moved no balance
+ * out), at most `maxPages` pages of 100 (1790110000, the no-hash arrivals
+ * list, src/lib/walletArrivals.ts). A listed stablecoin into the owner, or
+ * SOL above dust, makes a hint; each hint's signature is read in full
+ * (getSolTx) and netted before anything is shown. `complete` is false when
+ * the page cap stopped the read; `reachedAt` is then the oldest transaction
+ * it got to.
+ */
+export async function listSolInbound(heliusKey: string, owner: string, sinceIso: string, maxPages = 5): Promise<InboundScan> {
+  const target = owner.trim();
+  const since = Math.floor(Date.parse(sinceIso) / 1000);
+  if (!Number.isFinite(since)) throw new Error('No start date to read the wallet from.');
+  const hints: InboundHint[] = [];
+  let before: string | null = null;
+  let reachedAt: string | null = null;
+  for (let pages = 0; ; pages++) {
+    if (pages >= maxPages) return { hints, complete: false, reachedAt };
+    const q = new URLSearchParams({
+      'api-key': heliusKey, 'token-accounts': 'balanceChanged', limit: '100', 'sort-order': 'desc', 'gte-time': String(since),
+    });
+    if (before) q.set('before-signature', before);
+    let res: Response;
+    try {
+      res = await fetchWithBackoff(`https://api.helius.xyz/v0/addresses/${encodeURIComponent(target)}/transactions?${q}`);
+    } catch {
+      throw new Error('Could not reach Helius — check your network connection.');
+    }
+    if (!res.ok) {
+      const body = await res.json().catch(() => null) as { error?: string; message?: string } | null;
+      const msg = body?.error || body?.message || '';
+      // a stretch with nothing in it: Helius names the signature to go on from
+      const next = /before-?signature`? parameter set to `?([1-9A-HJ-NP-Za-km-z]{32,90})/i.exec(msg)
+        || /\bbefore\b[^1-9A-HJ-NP-Za-km-z]*([1-9A-HJ-NP-Za-km-z]{64,90})/i.exec(msg);
+      if (res.status !== 429 && next) { before = next[1]; continue; }
+      if (res.status === 429) throw new Error('Helius is rate-limiting (429) — wait a few seconds and retry.');
+      throw new Error(msg || `Helius request failed (HTTP ${res.status}).`);
+    }
+    const body = await res.json() as unknown;
+    const txs = (Array.isArray(body) ? body : Array.isArray((body as { transactions?: unknown })?.transactions) ? (body as { transactions: unknown[] }).transactions : null) as HistoryTx[] | null;
+    if (!txs) throw new Error('Helius answered the wallet history in a shape this app does not know.');
+    let oldest: number | null = null;
+    for (const tx of txs) {
+      const sig = String(tx.signature || '');
+      const ts = Number(tx.timestamp || 0);
+      if (ts && (oldest == null || ts < oldest)) oldest = ts;
+      if (!sig || tx.transactionError || (ts && ts < since)) continue;
+      const at = ts ? new Date(ts * 1000).toISOString() : null;
+      for (const t of tx.tokenTransfers || []) {
+        const meta = MINTS[String(t.mint || '')];
+        const amount = Number(t.tokenAmount || 0);
+        if (meta && t.toUserAccount === target && amount > 0) {
+          hints.push({ hash: sig, token: meta.symbol, amount, from: t.fromUserAccount || null, at });
+        }
+      }
+      for (const n of tx.nativeTransfers || []) {
+        const amount = Number(n.amount || 0) / 1e9;
+        if (n.toUserAccount === target && amount >= NATIVE_DUST.SOL) {
+          hints.push({ hash: sig, token: 'SOL', amount, from: n.fromUserAccount || null, at });
+        }
+      }
+    }
+    if (oldest != null) reachedAt = new Date(oldest * 1000).toISOString();
+    // a short page is not proof of the end when token accounts are filtered
+    // in, so only an empty page or one older than the start ends the read
+    if (txs.length === 0 || (oldest != null && oldest < since)) return { hints, complete: true, reachedAt: null };
+    const last = String(txs[txs.length - 1].signature || '');
+    if (!last) return { hints, complete: false, reachedAt };
+    before = last;
+  }
 }
 
 export type SolBalances = { usdc: number; usdt: number; pyusd: number; sol: number };

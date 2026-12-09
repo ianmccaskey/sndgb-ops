@@ -16,7 +16,7 @@ UI Bakery Vibe app for running mixed-vendor group buys — the database-backed r
 | Dashboard | MOQ tracker totals + "where are we" glances |
 | Orders | Orders tab (with per-order recon status inline); **Add order** creates a manual order that exists only in this app (base44-linked or unlinked campaigns), or, on a p2collective.app campaign, places the order on p2collective.app in the customer's account (`1790107300`) |
 | Import | Manual copy-paste into the Orders tab — now parsed, validated, idempotent |
-| Reconciliation | Both audit tabs — per-order and per-rail, the **auto-reconcile** pass (runs on open and after every pull), plus per-row on-chain Verify |
+| Reconciliation | Both audit tabs — per-order and per-rail, the **auto-reconcile** pass (runs on open and after every pull), plus per-row on-chain Verify; **No hash** lists money in a storefront buy's wallets that no payment, claim or swap holds (1790110000) |
 | Vendors | Vendor payment tracking (OVERPAID is loud, vendors are dropdowns) |
 | Products | Products/MOQ tab + Profit tab inputs + the opaque "Adjustments" column |
 | Fulfillment | (new) pack/ship queue, tracking, reship costs |

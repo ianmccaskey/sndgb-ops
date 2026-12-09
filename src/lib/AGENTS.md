@@ -20,12 +20,13 @@
 | `shipSpeed.ts` | the label a member paid for (`storefront.orders.ship_speed`, 1790107100): its name, whether a Shippo rate's service token is that label or faster, and the fastest of several orders sharing one box (1790109100); p2collective.app prices the upgrade, never this | Fulfillment, Ship dialog, order sheet |
 | `customerBuy.ts` | everything one customer ordered in a campaign, added up across their orders (`listCustomerBuyOrders`): per product ordered, sent and in which orders; cancelled orders apart; shown only | order sheet (`CustomerBuyCard`) |
 | `verifyPayment.ts` · `txNet.ts` · `receivingWallet.ts` · `chains.ts` | on-chain lookup of one hash: what our wallet netted per token, against the wallet the order was told to pay; hash shape → networks; `lookupSwap` reads our swap of a native-coin payment by the same netting | Verify buttons, `autoRecon`, assistant, order sheet's Record our swap |
+| `walletArrivals.ts` | money in a storefront buy's wallets with no hash pasted (1790110000): the scan over the providers' wallet histories, what the database holds for each hash, the netting by `fromTransfers`, the dust floor, the owing-order hints; evidence only, never sent to the assistant | Reconciliation's No hash tab |
 | `paymentSwaps.ts` | our swap of a native-coin payment (1790109400, `listOrderPaymentSwaps`) as the order sheet shows it under the payment: the sentence, the wallet, other orders it converted, a shortfall of the coin; shown only, never counted | order sheet |
 | `walletRows.ts` | our wallets as `public.wallets` rows: grouping, EVM twins, pools | Settings, Financials, Planner, Payment options |
 | `parseOrderImport.ts` · `mapB44Order.ts` · `mapStorefrontOrder.ts` | paste / base44 / storefront rows → one `ParsedOrder` shape | Import page, the import, the passes |
 | `assistant.ts` · `useAssistantTools.ts` · `useAssistantHttp.ts` | the read-only assistant, its read tools, its transport | `AskAssistant`, order sheet, Import, Ship dialog, Settings |
 | `base44.ts` | the ordering app's REST client | import, pushes, passes |
-| `moralis.ts` · `helius.ts` · `http.ts` | EVM and Solana providers, fetch with backoff | `verifyPayment`, Financials, Planner |
+| `moralis.ts` · `helius.ts` · `http.ts` | EVM and Solana providers (one hash, balances, and a wallet's incoming transfers `listEvmInbound` / `listSolInbound`), fetch with backoff | `verifyPayment`, `walletArrivals`, Financials, Planner |
 | `shippo.ts` · `useShippoHttp.ts` | the Shippo client and its backend transport | Fulfillment, Receiving, Settings |
 | `labelScan.ts` · `imageCapture.ts` · `photoStash.ts` · `photoCoord.ts` · `niimbotPrint.ts` | label scanning, shipment photos, the Niimbot printer helper page | Receiving, Ship dialog, order sheet |
 | `coaDetails.ts` | members' COA details (1790107200) as Ops shows them, grouped and filtered by the product each COA is for, and the lab's sheet (one row per order and product, the quantity in its COA column; what goes on it, never the member) | COA Reports, order sheet |
@@ -47,7 +48,7 @@
 ## Verification
 
 - `cd src && bun x tsc --noEmit`
-- `bun test tests` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`'s `swapFromTransfers`) and `csv`'s writer
+- `bun test ./tests/` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`'s `swapFromTransfers`), `walletArrivals` (with the two wallet-history readers) and `csv`'s writer
 - `bun server/build.ts` when a module on the server path changed
 
 ## Child DOX Index

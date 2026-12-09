@@ -29,7 +29,7 @@
 ## Verification
 
 - `bun install --cwd server` once (the tests and the build need `pg`)
-- `bun test tests` from the repo root (`tests/server-auto-import.test.ts`)
+- `bun test ./tests/` from the repo root (`tests/server-auto-import.test.ts`)
 - `bun server/build.ts` must finish: it refuses to bundle if any server action does not compile
 - Deploy and the trigger: `server/README.md` (the Neon CLI needs a one-time browser `neon login`)
 

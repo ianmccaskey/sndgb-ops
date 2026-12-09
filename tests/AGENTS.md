@@ -21,6 +21,7 @@
 | `payment-senders.test.ts` | `lib/paymentSenders.ts`: the order sheet's "paid from" rows grouped under each Ops payment |
 | `member-wallets.test.ts` | `lib/memberWallets.ts`, `payersOf` in `lib/verifyPayment.ts`: who paid into the receiving wallet, and what the order sheet says about the member's saved wallet |
 | `payment-swaps.test.ts` | `swapFromTransfers` in `lib/verifyPayment.ts`, `lib/paymentSwaps.ts`: what counts as our swap into a stablecoin, and what the order sheet says about it |
+| `wallet-arrivals.test.ts` | `lib/walletArrivals.ts`, `listSolInbound` / `listEvmInbound`: what the no-hash scan lists, hides as held, ours or dust, reads side by side and goes on from its cache; the order hints; the two wallet-history readers over a faked fetch |
 | `server-auto-import.test.ts` | `server/`: SQL compiled as UI Bakery binds it, the passes wired as the browser wires them, the trigger-only handler |
 
 ## Local Contracts
@@ -31,7 +32,7 @@
 
 ## Verification
 
-- `bun test tests` from the repo root; `bun install --cwd server` first, or `server-auto-import.test.ts` fails on the missing `pg` package
+- `bun test ./tests/` from the repo root (a bare `tests` filter also runs the separate Discord bot's `Discord/tests`); `bun install --cwd server` first, or `server-auto-import.test.ts` fails on the missing `pg` package
 
 ## Child DOX Index
 

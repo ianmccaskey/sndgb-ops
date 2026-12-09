@@ -5,7 +5,7 @@ import listRailRecon from '@/actions/recon/listRailRecon';
 import listPendingCryptoPayments from '@/actions/recon/listPendingCryptoPayments';
 import recordChainVerification from '@/actions/payments/recordChainVerification';
 import addManualPaymentByNumber from '@/actions/payments/addManualPaymentByNumber';
-import { useApp } from '@/app/AppContext';
+import { useApp, platformOf } from '@/app/AppContext';
 import { useAutoRecon } from '@/app/AutoRecon';
 import { AutoReconCard } from '@/components/AutoReconCard';
 import { rows } from '@/lib/rows';
@@ -23,6 +23,7 @@ import { TxHash } from '@/components/TxHash';
 import { OrderDetailSheet } from '@/app/pages/orders/OrderDetailSheet';
 import { Scale } from 'lucide-react';
 import { Field } from '@/components/Field';
+import { useWalletArrivals, WalletArrivalsPanel } from './WalletArrivals';
 
 type ReconRow = {
   order_id: number; order_number: string; customer_name: string; payment_rail: string | null;
@@ -95,6 +96,14 @@ export function ReconPage() {
     if (!autoRecon.state.running && autoRecon.state.summary) reloadAll();
   }, [autoRecon.state.running]); // eslint-disable-line react-hooks/exhaustive-deps
   const runAutoNow = () => { if (groupBuyId != null) void autoRecon.run(groupBuyId, 'manual'); };
+
+  // money in this buy's wallets that no payment, claim or swap holds (1790110000)
+  const arrivals = useWalletArrivals(groupBuyId, settings);
+  const onArrivalHashAdded = () => {
+    reloadAll();
+    arrivals.reloadOwing();
+    if (groupBuyId != null) void autoRecon.run(groupBuyId, 'hash added from the wallet');
+  };
 
   const verifyOne = async (p: PendingPayment) => {
     setVerifying(v => ({ ...v, [p.payment_id]: 'checking…' }));
@@ -254,6 +263,11 @@ export function ReconPage() {
           <TabsTrigger value="orders">Per-order</TabsTrigger>
           <TabsTrigger value="pending">Pending crypto ({pending.length})</TabsTrigger>
           <TabsTrigger value="manual">Record P2P payment</TabsTrigger>
+          {arrivals.hasWallets && (
+            <TabsTrigger value="nohash" className={arrivals.open.length > 0 ? 'text-amber-300' : ''}>
+              No hash ({arrivals.scanning && !arrivals.result ? '…' : arrivals.open.length})
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="orders" className="mt-4 space-y-3">
@@ -433,6 +447,17 @@ export function ReconPage() {
               </TableBody>
             </Table>
           </div>
+        </TabsContent>
+
+        <TabsContent value="nohash" className="mt-4">
+          <WalletArrivalsPanel
+            state={arrivals}
+            isStorefront={platformOf(groupBuy) === 'storefront'}
+            toleranceUsd={parseFloat(groupBuy?.reconcile_tolerance_usd || '1')}
+            userName={userName}
+            onOpenOrder={setOpenOrderId}
+            onHashAdded={onArrivalHashAdded}
+          />
         </TabsContent>
 
         <TabsContent value="manual" className="mt-4">
