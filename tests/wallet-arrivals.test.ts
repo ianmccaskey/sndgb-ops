@@ -313,6 +313,8 @@ describe('listSolInbound (Helius wallet history with token accounts)', () => {
   test('an answer in another shape is refused, never read as no money', async () => {
     fakeFetch(() => ({ body: { result: 'odd' } }));
     await expect(listSolInbound('KEY', SOL_WALLET, '2026-12-01T00:00:00.000Z')).rejects.toThrow(/shape/);
+    fakeFetch(() => ({ body: [{ timestamp: 1, tokenTransfers: [] }] }));
+    await expect(listSolInbound('KEY', SOL_WALLET, '2026-12-01T00:00:00.000Z')).rejects.toThrow(/shape/);
   });
 });
 
@@ -355,11 +357,27 @@ describe('listEvmInbound (Moralis transfers and native transactions)', () => {
     await expect(listEvmInbound('KEY', 'eth', EVM_WALLET, '2026-12-01T00:00:00.000Z')).rejects.toThrow(/shape/);
   });
   test('a capped list says the newest date below which transfers may be missing', async () => {
+    const out = { address: PYUSD_ETH, transaction_hash: evmHash('C'), to_address: EVM_MEMBER, from_address: EVM_WALLET, value: '1' };
     fakeFetch(url => (url.includes('/erc20/transfers')
-      ? { body: { cursor: 'more', result: [{ block_timestamp: '2026-12-08T00:00:00.000Z' }] } }
-      : { body: { cursor: 'more', result: [{ block_timestamp: '2026-12-07T00:00:00.000Z' }] } }));
+      ? { body: { cursor: 'more', result: [{ ...out, block_timestamp: '2026-12-08T00:00:00.000Z' }] } }
+      : { body: { cursor: 'more', result: [{ hash: evmHash('D'), to_address: EVM_MEMBER, value: '1', block_timestamp: '2026-12-07T00:00:00.000Z' }] } }));
     const r = await listEvmInbound('KEY', 'base', EVM_WALLET, '2026-12-01T00:00:00.000Z', 1);
     expect(r.complete).toBe(false);
     expect(r.reachedAt).toBe('2026-12-08T00:00:00.000Z');
+  });
+  test('a capped list with no rows to date it is still incomplete', async () => {
+    fakeFetch(() => ({ body: { cursor: 'more', result: [] } }));
+    const r = await listEvmInbound('KEY', 'eth', EVM_WALLET, '2026-12-01T00:00:00.000Z', 2);
+    expect(r).toEqual({ hints: [], complete: false, reachedAt: null });
+  });
+  test('a row that cannot be read fails the read rather than being skipped', async () => {
+    fakeFetch(url => (url.includes('/erc20/transfers')
+      ? { body: { cursor: null, result: [{ address: PYUSD_ETH, to_address: EVM_WALLET, value: '160000000', block_timestamp: '2026-12-08T03:06:00.000Z' }] } }
+      : { body: { cursor: null, result: [] } }));
+    await expect(listEvmInbound('KEY', 'eth', EVM_WALLET, '2026-12-01T00:00:00.000Z')).rejects.toThrow(/shape/);
+    fakeFetch(url => (url.includes('/erc20/transfers')
+      ? { body: { cursor: null, result: [] } }
+      : { body: { cursor: null, result: [{ hash: evmHash('D'), to_address: EVM_WALLET, value: '5e17', block_timestamp: '2026-12-07T00:00:00.000Z' }] } }));
+    await expect(listEvmInbound('KEY', 'eth', EVM_WALLET, '2026-12-01T00:00:00.000Z')).rejects.toThrow(/shape/);
   });
 });

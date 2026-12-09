@@ -200,10 +200,14 @@ export async function listSolInbound(heliusKey: string, owner: string, sinceIso:
     if (!txs) throw new Error('Helius answered the wallet history in a shape this app does not know.');
     let oldest: number | null = null;
     for (const tx of txs) {
-      const sig = String(tx.signature || '');
+      if (!tx || typeof tx !== 'object' || typeof tx.signature !== 'string' || !tx.signature) {
+        // a row that can't be read fails the read rather than being skipped
+        throw new Error('Helius answered the wallet history in a shape this app does not know.');
+      }
+      const sig = tx.signature;
       const ts = Number(tx.timestamp || 0);
       if (ts && (oldest == null || ts < oldest)) oldest = ts;
-      if (!sig || tx.transactionError || (ts && ts < since)) continue;
+      if (tx.transactionError || (ts && ts < since)) continue;
       const at = ts ? new Date(ts * 1000).toISOString() : null;
       for (const t of tx.tokenTransfers || []) {
         const meta = MINTS[String(t.mint || '')];
