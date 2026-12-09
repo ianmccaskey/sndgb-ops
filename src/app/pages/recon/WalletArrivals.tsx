@@ -352,14 +352,9 @@ function ArrivalCard({ arrival: a, state, toleranceUsd, userName, onOpenOrder, o
     const same = state.owing.filter(o => (o.payment_rail === 'sol' ? 'sol' : o.payment_rail === 'eth' || o.payment_rail === 'base' ? 'evm' : null) === family && !hinted.has(o.order_id));
     return [...hints.map(h => h.order), ...same];
   }, [hints, state.owing, family]);
-  const [orderId, setOrderId] = useState<string>(hints[0]?.exact ? String(hints[0].order.order_id) : '');
-  // the owing orders may load after the card: preselect a match once, never over a pick
-  const preselected = useRef(orderId !== '');
-  useEffect(() => {
-    if (preselected.current || !hints[0]?.exact) return;
-    preselected.current = true;
-    setOrderId(String(hints[0].order.order_id));
-  }, [hints]);
+  // never preselected: an amount match says nothing about who sent the money,
+  // and two members can owe the same amount (Codex round 3). The operator picks.
+  const [orderId, setOrderId] = useState<string>('');
   const [marking, setMarking] = useState(false);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);

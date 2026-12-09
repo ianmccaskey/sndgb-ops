@@ -629,16 +629,17 @@ where the code fails to honour one; do not propose replacing the decision.
   counted, never listed, and so is dust under a dollar (address-poisoning
   spam). Each row shows what the wallet kept, its sender and the orders
   that sender paid before, and ranks the campaign's owing orders by
-  remaining amount (`arrivalOrderHints`, a hint only). The operator adds
-  the hash to an order through `addPaymentHash` (pending, then verified
+  remaining amount (`arrivalOrderHints`, a hint only, never preselected:
+  two members can owe the same amount). The operator picks the order and
+  adds the hash through `addPaymentHash` (pending, then verified
   on-chain as usual) or marks it handled with a reason
   (`public.wallet_arrivals_handled`, written only by
   `mark_wallet_arrival_handled` / `unmark_wallet_arrival_handled`,
   audited). The scan writes nothing, and nothing records, verifies or
   matches a payment on it; a base44 buy (the shared Settings wallets) is
   not scanned. Flag a path that adds a hash or a payment from the scan
-  without the operator's click, a reader that counts a handled mark as
-  money, or an arrival reaching the assistant.
+  without the operator's click and pick, a reader that counts a handled
+  mark as money, or an arrival reaching the assistant.
 
 - **A crypto payment is verified against the wallet the ORDER was told
   to pay** (`1790105800`, Ian 2026-11-29: "I need to be able to change
