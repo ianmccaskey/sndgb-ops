@@ -397,6 +397,27 @@ where the code fails to honour one; do not propose replacing the decision.
   every direct line of every vendor over the size and nothing else.
   Ian's defaults: back at the size or under, the order ships from us; an
   order wholly direct still pays the campaign's shipping fee.
+  **An order paid in parts counts and chooses as ONE order, and a placed
+  order can be switched afterwards** (`1790109800`, Ian 2026-12-09: "allow
+  customers to go back and set their orders as direct ship if it
+  qualifies. I also need to be able to set an order direct ship myself",
+  "if multiple orders were made that put the total over 50"). Both sizes
+  count across the order's group (its lead and live parts,
+  `storefront.order_direct_ship_lines`), and a whole-order choice covers
+  every part: a new part follows the rest (the storefront prices it that
+  way; Ops' Add order is made to follow). `storefront.order_direct_ship_set`
+  is the one writer of a placed order's choice (the whole group, the
+  storefront's lines and Ops' copy together; locks 42001 per part → 42010 →
+  rows → import lease FOR SHARE, as the ship-to correction): the member on
+  p2collective.app's order page, to direct only, while the buy is open;
+  the organizers from the order sheet ("Direct ship",
+  `public.set_storefront_direct_ship`), either way. Ian did not answer the
+  four follow-up questions, so the safe defaults stand: a switch never
+  re-prices (paid parts keep what they paid), every part has a payment in,
+  no part is in a box here or shipped direct, a paid faster UPS label is
+  never left with no box (refused with the reason), and the organizers are
+  held to the same size. The order sheet's per-line "Direct ship from
+  vendor" is for other orders only.
   p2collective.app prices and offers it (`lib/pricing.ts`
   `directShipRefusal`, under the campaign lock), Ops' Add order
   (`MemberOrderDialog`) sends the same, and
@@ -418,7 +439,9 @@ where the code fails to honour one; do not propose replacing the decision.
   (`expected_direct_ship_over_kits`, `expected_direct_ship_line_over_kits`),
   like the shipping steps. Flag a per-line direct choice on a whole-order
   campaign, a count that includes COA, a reader that decides a line may
-  ship direct from its freight instead of the tick, a freight reader that
+  ship direct from its freight instead of the tick, a writer of a placed
+  order's direct choice other than the switch, a switch that re-prices or
+  that a member makes back to us, a part judged without its group, a freight reader that
   counts such a campaign per line, or a check that reads a size before
   taking the key.
 - **A storefront order's shipping steps up with the kits WE ship**

@@ -80,6 +80,7 @@ import { TrackingLink } from '@/components/TrackingLink';
 import { AskAssistant } from '@/components/AskAssistant';
 import { StorefrontPlacedNote } from './StorefrontPlacedNote';
 import { StorefrontShipToEditor } from './StorefrontShipToEditor';
+import { StorefrontDirectShip } from './StorefrontDirectShip';
 import { orderFacts } from '@/lib/assistant';
 import type { ProposedFix } from '@/lib/assistant';
 
@@ -1786,6 +1787,12 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                   && o.storefront_status !== 'cancelled' && !['cancelled', 'refunded'].includes(o.status) && (
                   <StorefrontShipToEditor key={o.id} orderId={o.id} onSaved={reloadOrder} />
                 )}
+                {/* a p2collective.app order's direct ship is the whole order's choice, every payment of it, switched on
+                    the storefront and here together (1790109800); other orders keep the per-line toggle */}
+                {o.raw_import?.source === 'storefront' && o.storefront_order_id != null
+                  && o.storefront_status !== 'cancelled' && !['cancelled', 'refunded'].includes(o.status) && (
+                  <StorefrontDirectShip key={`ds-${o.id}`} orderId={o.id} onSaved={reloadOrder} />
+                )}
                 <div className="text-xs text-muted-foreground mt-1">Placed {fmtDateTime(o.placed_at)} · rail: {o.payment_rail}</div>
               </div>
 
@@ -1928,7 +1935,9 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                                 Edit qty
                               </DropdownMenuItem>
                             )}
-                            {!it.removed_at && (
+                            {/* a p2collective.app order switches as a whole with "Direct ship" above (1790109800):
+                                a line flipped here alone would differ from the member's order on p2collective.app */}
+                            {!it.removed_at && o.raw_import?.source !== 'storefront' && (
                               <DropdownMenuItem onClick={() => toggleDirectShip(it)} title="Who ships this line to the customer">
                                 {it.direct_ship ? 'Ships from us' : 'Direct ship from vendor'}
                               </DropdownMenuItem>
