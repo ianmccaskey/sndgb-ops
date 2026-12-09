@@ -103,8 +103,11 @@ export function useWalletArrivals(groupBuyId: number | null, settings: Record<st
   const [result, setResult] = useState<ArrivalScan | null>(null);
   const [senders, setSenders] = useState<Map<string, SenderRow>>(new Map());
   const cache = useRef(new Map<string, ReadOutcome>());
+  // the campaign the page shows now, the campaign a scan is running for, and
+  // a number per scan: only the latest scan of the shown campaign writes state
   const scanFor = useRef<number | null>(null);
-  const busy = useRef(false);
+  const busyFor = useRef<number | null>(null);
+  const scanSeq = useRef(0);
 
   // a new campaign starts clean: another buy's arrivals are never shown under this one
   useEffect(() => {
@@ -112,7 +115,7 @@ export function useWalletArrivals(groupBuyId: number | null, settings: Record<st
   }, [groupBuyId]);
 
   const scan = async () => {
-    if (busy.current || groupBuyId == null) return;
+    if (groupBuyId == null || busyFor.current === groupBuyId) return;
     if (wallets.length === 0) return;
     const needsEvm = wallets.some(w => w.network !== 'sol');
     const needsSol = wallets.some(w => w.network === 'sol');
@@ -120,8 +123,9 @@ export function useWalletArrivals(groupBuyId: number | null, settings: Record<st
       setError(`Set the ${[needsEvm && !settings.moralis_api_key ? 'Moralis' : '', needsSol && !settings.helius_api_key ? 'Helius' : ''].filter(Boolean).join(' and ')} API key in Settings first.`);
       return;
     }
-    busy.current = true;
+    busyFor.current = groupBuyId;
     const forCampaign = groupBuyId;
+    const seq = ++scanSeq.current;
     setScanning(true); setError(null);
     try {
       const res = await scanWalletArrivals(wallets, {
@@ -141,15 +145,15 @@ export function useWalletArrivals(groupBuyId: number | null, settings: Record<st
           history.set(senderKey(r.chain, r.address), r);
         }
       }
-      if (scanFor.current !== forCampaign) return; // the page moved to another campaign meanwhile
+      if (scanFor.current !== forCampaign || seq !== scanSeq.current) return; // the page moved on meanwhile
       setResult(res);
       setSenders(history);
       setScannedAt(new Date().toISOString());
     } catch (e) {
-      if (scanFor.current === forCampaign) setError(e instanceof Error ? e.message : 'The scan failed.');
+      if (scanFor.current === forCampaign && seq === scanSeq.current) setError(e instanceof Error ? e.message : 'The scan failed.');
     } finally {
-      busy.current = false;
-      setScanning(false);
+      if (busyFor.current === forCampaign) busyFor.current = null;
+      if (seq === scanSeq.current) setScanning(false);
     }
   };
 
@@ -364,8 +368,10 @@ function ArrivalCard({ arrival: a, state, toleranceUsd, userName, onOpenOrder, o
       const res = await doAddHash({ order_id: picked.order_id, method: a.network, tx_hash: a.hash, actor: userName }) as { inserted: string }[] | { inserted: string };
       const inserted = Number(Array.isArray(res) ? res[0]?.inserted : res?.inserted);
       if (inserted) {
-        setMsg({ ok: true, text: `Added to ${picked.order_number} as a pending payment; the on-chain check runs now. Scan again to clear it from this list.` });
+        setMsg({ ok: true, text: `Added to ${picked.order_number} as a pending payment; the on-chain check runs now.` });
         onHashAdded();
+        // the hash is on a payment now: a fresh scan takes it off this list
+        void state.scan();
       } else {
         setMsg({ ok: false, text: 'Not added: that hash is already on a payment, or was rejected on this very order.' });
       }
