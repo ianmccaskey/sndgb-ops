@@ -13,7 +13,7 @@ function getStorefrontDirectShip() {
   return action('getStorefrontDirectShip', 'SQL', {
     datasourceName: 'SND GB DB',
     query: `
-      SELECT s.orders, s.ships_direct, s.offered, s.over_kits, s.line_over_kits, s.direct_kits, s.to_direct, s.to_us
+      SELECT s.orders, s.ships_direct, s.offered, s.more_direct, s.over_kits, s.line_over_kits, s.direct_kits, s.to_direct, s.to_us
       FROM (SELECT public.storefront_order_of(NULLIF({{params.order_id}}::text, '')::bigint) AS sf) x
       CROSS JOIN LATERAL storefront.order_direct_ship_state(x.sf, NULL) s
       WHERE x.sf IS NOT NULL

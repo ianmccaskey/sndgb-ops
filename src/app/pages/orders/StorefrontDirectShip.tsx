@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { firstRow } from '@/lib/rows';
 
 type State = {
-  orders: string | null; ships_direct: boolean; offered: boolean;
+  orders: string | null; ships_direct: boolean; offered: boolean; more_direct: boolean;
   over_kits: number | string | null; line_over_kits: number | string | null;
   direct_kits: string | null; to_direct: string | null; to_us: string | null;
 };
@@ -44,14 +44,15 @@ export function StorefrontDirectShip({ orderId, onSaved }: { orderId: number; on
 
   if (!state || !state.offered) return msg ? <p className="text-xs text-rose-400">{msg.text}</p> : null;
 
-  const toDirect = !state.ships_direct;
-  const blocked = toDirect ? state.to_direct : state.to_us;
+  // a line that could go direct still ships from us (or nothing ships direct yet): offer direct; anything direct: offer back
+  const canDirect = state.more_direct;
+  const canBack = state.ships_direct;
   const size = state.over_kits != null
     ? `more than ${Number(state.over_kits)} kits from one vendor`
     : state.line_over_kits != null ? `more than ${Number(state.line_over_kits)} kits of a product` : null;
   const several = (state.orders ?? '').includes(',');
 
-  const run = async () => {
+  const run = async (toDirect: boolean) => {
     setBusy(true); setMsg(null);
     try {
       const row = firstRow<{ switched_orders: string; switched: boolean }>(await doSet({
@@ -78,7 +79,7 @@ export function StorefrontDirectShip({ orderId, onSaved }: { orderId: number; on
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase">Direct ship</span>
         <span className={`text-xs ${state.ships_direct ? 'text-violet-300' : 'text-muted-foreground'}`}>
-          {state.ships_direct ? 'Vendor ships it direct' : 'Ships from us'}
+          {state.ships_direct ? (state.more_direct ? 'Vendor ships part of it direct' : 'Vendor ships it direct') : 'Ships from us'}
           {several ? ` · together with ${state.orders}` : ''}
         </span>
       </div>
@@ -86,14 +87,21 @@ export function StorefrontDirectShip({ orderId, onSaved }: { orderId: number; on
         {state.direct_kits ? `Vendor-ships-direct kits${several ? ' across these payments' : ''}: ${state.direct_kits}.` : ''}
         {size ? ` This buy allows it for ${size}.` : ''} Switching never changes what the member paid.
       </p>
-      {blocked ? (
-        <p className="text-xs text-amber-300">{blocked}</p>
-      ) : (
+      {canDirect && state.to_direct && <p className="text-xs text-amber-300">{state.to_direct}</p>}
+      {canBack && state.to_us && <p className="text-xs text-amber-300">{state.to_us}</p>}
+      {((canDirect && !state.to_direct) || (canBack && !state.to_us)) && (
         <div className="flex flex-wrap items-center gap-2">
           <Input value={reason} onChange={e => setReason(e.target.value)} maxLength={500} placeholder="Reason (optional)" className="h-8 flex-1 min-w-[10rem] text-xs" />
-          <Button size="sm" variant="outline" className="h-8 text-xs" disabled={busy} onClick={run}>
-            {busy ? 'Switching…' : toDirect ? 'Ship direct from the vendor' : 'Ship from us instead'}
-          </Button>
+          {canDirect && !state.to_direct && (
+            <Button size="sm" variant="outline" className="h-8 text-xs" disabled={busy} onClick={() => run(true)}>
+              {busy ? 'Switching…' : canBack ? 'Ship the rest direct too' : 'Ship direct from the vendor'}
+            </Button>
+          )}
+          {canBack && !state.to_us && (
+            <Button size="sm" variant="outline" className="h-8 text-xs" disabled={busy} onClick={() => run(false)}>
+              {busy ? 'Switching…' : 'Ship from us instead'}
+            </Button>
+          )}
         </div>
       )}
       {msg && <p className={`text-xs ${msg.ok ? 'text-emerald-300' : 'text-rose-400'}`}>{msg.text}</p>}

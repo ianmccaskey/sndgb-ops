@@ -403,9 +403,12 @@ where the code fails to honour one; do not propose replacing the decision.
   qualifies. I also need to be able to set an order direct ship myself",
   "if multiple orders were made that put the total over 50"). Both sizes
   count across the order's group (its lead and live parts,
-  `storefront.order_direct_ship_lines`), and a whole-order choice covers
-  every part: a new part follows the rest (the storefront prices it that
-  way; Ops' Add order is made to follow). `storefront.order_direct_ship_set`
+  `storefront.order_direct_ship_lines`), and on a whole-order campaign each
+  vendor's direct-ship lines go together across every part: a new part's
+  lines follow that vendor's lines (the storefront prices it that way; Ops'
+  Add order is made to follow), and a part whose kits take ANOTHER vendor
+  over the size leaves that vendor's lines from us until the switch sends
+  them ("Ship the rest direct too"; Codex round 1). `storefront.order_direct_ship_set`
   is the one writer of a placed order's choice (the whole group, the
   storefront's lines and Ops' copy together; locks 42001 per part → 42010 →
   rows → import lease FOR SHARE, as the ship-to correction): the member on

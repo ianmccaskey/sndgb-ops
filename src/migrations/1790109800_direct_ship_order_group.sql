@@ -31,14 +31,18 @@
 --    own group, so nothing changes for one.
 --
 -- 2) storefront.assert_direct_ship_order judges the group (same signature,
---    same 42060 key first, same triggers): whole order, a group that ships
---    anything direct sends every goes_direct line of every part and nothing
---    else (one choice for the whole order, as 1790107700 set it, now across
---    its payments); per line, a direct line must be ticked and its product over
---    the size across the group. So a new payment of an order that ships direct
---    ships its kits direct too, and one of an order that ships from us ships
---    from us: p2collective.app prices it that way (lib/pricing.ts, given the
---    other parts' lines). A cancel is still not judged (1790107700).
+--    same 42060 key first, same triggers): whole order, a line goes direct only
+--    when its vendor ships it direct and is over the size across the group, and
+--    each vendor's direct-ship lines go together across every part, all direct
+--    or all from us; per line, a direct line must be ticked and its product over
+--    the size across the group. So a new payment of an order ships each
+--    vendor's kits the way that vendor's lines already go (a vendor new to the
+--    order goes the way the order does), and p2collective.app prices it that
+--    way (lib/pricing.ts followGroup, given the other parts' lines). A payment
+--    whose kits take ANOTHER vendor over the size can't rewrite the earlier
+--    payments (Codex, round 1): that vendor's lines stay from us until the
+--    switch sends them too. The storefront's form still offers one choice for
+--    every vendor over the size. A cancel is still not judged (1790107700).
 --
 -- 3) THE SWITCH. storefront.order_direct_ship_set(order, direct, member,
 --    actor, reason) is the one writer of a placed order's direct choice after
@@ -166,8 +170,15 @@ BEGIN
     RETURN;
   END IF;
   SELECT COALESCE(bool_or(l.direct_ship), false),
-         -- whole order: a line ships direct exactly when it goes direct with the group
-         COALESCE(bool_or(l.direct_ship IS DISTINCT FROM l.goes_direct), false),
+         -- whole order: a line the vendor doesn't ship direct never goes direct, and each vendor's direct-ship
+         -- lines go together across the group, all direct or all from us (a payment added to an order that
+         -- ships one vendor direct follows that vendor's lines, and can't rewrite another vendor's that its kits
+         -- take over the size: the switch sends those too)
+         COALESCE(bool_or(l.direct_ship AND NOT l.direct_line), false)
+           OR EXISTS (SELECT 1 FROM storefront.order_direct_ship_lines(p_order_id) x
+                       WHERE x.direct_line
+                       GROUP BY x.vendor
+                      HAVING bool_or(x.direct_ship) AND bool_or(NOT x.direct_ship)),
          (array_agg(l.vendor ORDER BY l.vendor_kits) FILTER (WHERE l.direct_ship AND l.direct_line AND NOT l.goes_direct))[1],
          (array_agg(l.vendor_kits ORDER BY l.vendor_kits) FILTER (WHERE l.direct_ship AND l.direct_line AND NOT l.goes_direct))[1],
          -- per line: a line sent direct that the vendor doesn't ship direct
@@ -201,7 +212,7 @@ BEGIN
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:directShip';
   END IF;
   IF v_mismatch THEN
-    RAISE EXCEPTION 'On this group buy direct ship is one choice for the whole order, every payment of it (%): every direct-ship line of a vendor over the size goes direct, and nothing else does. Order % mixes the two.',
+    RAISE EXCEPTION 'On this group buy direct ship is one choice for the whole order, every payment of it (%): a vendor''s direct-ship lines over the size go direct together, and nothing else does. Order % mixes the two.',
       v_orders, v_number
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:directShip';
   END IF;
@@ -352,6 +363,7 @@ RETURNS TABLE (
   ships_direct boolean,
   offered boolean,
   qualifies boolean,
+  more_direct boolean,
   over_kits integer,
   line_over_kits integer,
   direct_kits text,
@@ -364,6 +376,8 @@ AS $$
          COALESCE(bool_or(l.direct_line), false),
          -- some line would go direct with the group: over the size, whatever else may hold the switch back
          COALESCE(bool_or(l.goes_direct), false),
+         -- a line that would go direct still ships from us: switching to direct changes something
+         COALESCE(bool_or(l.goes_direct AND NOT l.direct_ship), false),
          (SELECT g.direct_ship_over_kits FROM storefront.orders o JOIN public.group_buys g ON g.id = o.group_buy_id WHERE o.id = p_order_id),
          (SELECT g.direct_ship_line_over_kits FROM storefront.orders o JOIN public.group_buys g ON g.id = o.group_buy_id WHERE o.id = p_order_id),
          -- each vendor's ticked kits across the group, most first: "YUAN-TAI 50"
@@ -374,7 +388,7 @@ AS $$
   FROM storefront.order_direct_ship_lines(p_order_id) l
 $$;
 COMMENT ON FUNCTION storefront.order_direct_ship_state(bigint, uuid) IS
-  'The direct-ship state of a p2collective.app order''s group for the order page (p_member = the member) and Ops'' order sheet (NULL): its payments, whether it ships direct, whether any line is ticked and whether one would go direct (over the size), the sizes, each vendor''s ticked kits, and why each switch is refused (NULL = allowed) (1790109800).';
+  'The direct-ship state of a p2collective.app order''s group for the order page (p_member = the member) and Ops'' order sheet (NULL): its payments, whether it ships direct, whether any line is ticked, whether one would go direct (over the size) and whether one that would still ships from us, the sizes, each vendor''s ticked kits, and why each switch is refused (NULL = allowed) (1790109800).';
 
 -- ---------------------------------------------------------------------------
 -- 5) The switch
