@@ -29,12 +29,16 @@ function listOrders() {
       JOIN customers c ON c.id = o.customer_id
       LEFT JOIN v_order_reconciliation r ON r.order_id = o.id
       LEFT JOIN (
+        -- the order as Ops holds it: each line's EFFECTIVE quantity (an edit
+        -- on the order sheet overrides the imported one) and no line removed
+        -- there, as the order sheet, recon and Fulfillment read it
         SELECT oi.order_id,
-               string_agg(p.sku_code || ' (' || oi.qty || ')', '; ' ORDER BY p.sku_code) AS items_summary,
-               SUM(oi.qty) AS item_count
+               string_agg(p.sku_code || ' (' || COALESCE(oi.qty_override, oi.qty) || ')', '; ' ORDER BY p.sku_code) AS items_summary,
+               SUM(COALESCE(oi.qty_override, oi.qty)) AS item_count
         FROM order_items oi
         JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id
         JOIN products p ON p.id = gbp.product_id
+        WHERE oi.removed_at IS NULL
         GROUP BY oi.order_id
       ) it ON it.order_id = o.id
       LEFT JOIN LATERAL (
