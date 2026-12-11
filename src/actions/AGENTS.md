@@ -10,7 +10,7 @@
 | Folder | Owns |
 | - | - |
 | `assistant/` | the assistant's Messages call (`Anthropic API`, contract in `DATASOURCE.md`) and its audit rows |
-| `campaign/` | campaign lines, admin adjustments incl. Other items, at-cost reallocation, "Mark placed" |
+| `campaign/` | campaign lines (their bulk price, 1790110600), admin adjustments incl. Other items, at-cost reallocation, "Mark placed", the orders owed bulk price credit and crediting them (`listBulkPriceCredits`, `creditBulkPrices`) |
 | `dashboard/` | dashboard stats, MOQ progress, daily series |
 | `financials/` | P&L, expenses, profit split, wallets (`add_receiving_wallet` & co), snapshots, shipping reserve |
 | `fulfillment/` | pack/ship queue, shipment drafts → finalize, cancel, photos, the order upstream lease and pushes, auto-adopt, the orders a box may carry (`listShipBoxOrders`, 1790109100; never a ships-alone order, 1790109900) |

@@ -22,7 +22,9 @@ function listCampaignProducts() {
              -- a COA line and the line it is for (1790109000): each COA
              -- comes right after its product, drawn under it (lib/coaLines.ts)
              public.is_coa_sku(p.sku_code) AS is_coa,
-             gbp.coa_for_line_id, pp.sku_code AS coa_for_sku
+             gbp.coa_for_line_id, pp.sku_code AS coa_for_sku,
+             -- the line's bulk price (1790110600): an order with its add-ons at or over the minimum pays it for every kit
+             gbp.bulk_min_kits, gbp.bulk_price_usd
       FROM v_product_profit vpp
       JOIN group_buy_products gbp ON gbp.id = vpp.group_buy_product_id
       JOIN products p ON p.id = gbp.product_id

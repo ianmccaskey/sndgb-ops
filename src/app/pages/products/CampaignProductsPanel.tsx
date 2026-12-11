@@ -18,6 +18,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { CheckCircle2 } from 'lucide-react';
 import { Field } from '@/components/Field';
 import { coaPlacements, coaProductFromSku } from '@/lib/coaLines';
+import { BulkPriceCredits } from './BulkPriceCredits';
 
 /**
  * A campaign's product lines: the table and the add / edit form. ONE
@@ -41,6 +42,13 @@ import { coaPlacements, coaProductFromSku } from '@/lib/coaLines';
  * after that product). Picking a COA product shows "COA for": it starts on
  * the line the COA's SKU names, or on what that COA's line here already
  * says, until the operator picks; the database refuses a COA line with none.
+ *
+ * A line may carry a bulk price (1790110600): an order, with its add-ons, at
+ * or over the minimum pays it for every kit of the line. p2collective.app
+ * prices it and credits the kits an order paid more for; the database holds
+ * the rules and fixes the pair once an order used it. Not shown for a base44
+ * campaign. Orders that qualified before anything new was written are listed
+ * for crediting (`BulkPriceCredits`).
  */
 
 export type Product = { id: number; external_id: string | null; sku_code: string; name: string; mass_label: string | null; unit_weight_oz: string | null; digital: boolean; active: boolean;
@@ -69,6 +77,9 @@ export type CampaignProduct = {
   is_coa: boolean;
   coa_for_line_id: number | string | null;
   coa_for_sku: string | null;
+  /** the bulk price (1790110600): an order with its add-ons at or over the minimum pays it per kit; null = none */
+  bulk_min_kits: number | string | null;
+  bulk_price_usd: string | null;
 };
 
 /** The CHECK `group_buy_products_description_shape` allows this many characters. */
@@ -157,6 +168,9 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
   // until the operator picks one
   const [cCoaFor, setCCoaFor] = useState('');
   const [coaForPicked, setCoaForPicked] = useState(false);
+  // the bulk price (1790110600): both blank = none
+  const [cBulkMin, setCBulkMin] = useState('');
+  const [cBulkPrice, setCBulkPrice] = useState('');
   const [cError, setCError] = useState('');
 
   const cVendorInHouse = vendors.find(v => String(v.id) === cVendor)?.in_house === true;
@@ -239,6 +253,21 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
         : 'Pick the product this COA is for (COA for).');
       return;
     }
+    // the bulk price: the database refuses each of these too, with the same sentences
+    const bulkMin = cBulkMin.trim();
+    const bulkPrice = cBulkPrice.trim();
+    if ((bulkMin === '') !== (bulkPrice === '')) {
+      setCError('Bulk price: give both the minimum kits and the price, or leave both empty.');
+      return;
+    }
+    if (bulkMin !== '' && !(/^\d+$/.test(bulkMin) && Number(bulkMin) >= 2 && Number(bulkMin) <= 1000)) {
+      setCError('Bulk price: the minimum is a whole number of kits from 2 to 1000.');
+      return;
+    }
+    if (bulkPrice !== '' && !(/^\d+(\.\d{1,2})?$/.test(bulkPrice) && Number(bulkPrice) < price)) {
+      setCError(`Bulk price: enter dollars below the GB price ($${price}).`);
+      return;
+    }
     const description = cDesc.trim();
     if (description.length > DESCRIPTION_MAX) {
       setCError(`Keep the description to ${DESCRIPTION_MAX.toLocaleString()} characters (it has ${description.length.toLocaleString()}).`);
@@ -259,6 +288,8 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
         cost_tier_price: tiered ? cTierPrice.trim() : '',
         description,
         coa_for_line_id: cProductIsCoa ? cCoaFor : '',
+        bulk_min_kits: bulkMin,
+        bulk_price_usd: bulkPrice,
       }) as unknown[] | null;
       // Zero rows = the vendor-change guard refused (kit payments are already
       // attributed to this product under its current vendor).
@@ -281,6 +312,7 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCCap(''); setCTierPrice(''); setCTierQty('');
     setCDesc(''); setDescTyped(false); setDescFrom(null);
     setCCoaFor(''); setCoaForPicked(false);
+    setCBulkMin(''); setCBulkPrice('');
     setCError('');
   };
 
@@ -309,6 +341,8 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
     setCTierPrice(c.cost_tier_price == null ? '' : String(Number(c.cost_tier_price)));
     setCDesc(c.description ?? ''); setDescTyped(false); setDescFrom(null);
     setCCoaFor(c.coa_for_line_id == null ? '' : String(c.coa_for_line_id)); setCoaForPicked(false);
+    setCBulkMin(c.bulk_min_kits == null ? '' : String(Number(c.bulk_min_kits)));
+    setCBulkPrice(c.bulk_price_usd == null ? '' : String(Number(c.bulk_price_usd)));
     setCError('');
   };
 
@@ -411,6 +445,9 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
           </p>
         </div>
       )}
+      {groupBuyId != null && showDescription && campaign.some(c => c.bulk_min_kits != null) && (
+        <BulkPriceCredits groupBuyId={groupBuyId} />
+      )}
       <div className="border rounded-lg overflow-x-auto">
         <Table className="min-w-[1100px]">
           <TableHeader>
@@ -463,7 +500,14 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
                     : fmtUSD(c.unit_cost_usd)}
                 </TableCell>
                 <TableCell className="text-right">{c.cost_tier_price != null ? <span className="text-muted-foreground">—</span> : fmtUSD(c.margin_usd)}</TableCell>
-                <TableCell className="text-right font-medium">{fmtUSD(c.gb_price_usd)}</TableCell>
+                <TableCell className="text-right font-medium">
+                  {fmtUSD(c.gb_price_usd)}
+                  {c.bulk_min_kits != null && c.bulk_price_usd != null && (
+                    <span className="block text-[10px] font-normal text-cyan-300" title={`An order with its add-ons holding ${fmtNum(c.bulk_min_kits)} or more kits of this line pays ${fmtUSD(c.bulk_price_usd)} for every one`}>
+                      {fmtNum(c.bulk_min_kits)}+ · {fmtUSD(c.bulk_price_usd)}
+                    </span>
+                  )}
+                </TableCell>
                 <TableCell className="text-right">{fmtNum(c.target_moq)}</TableCell>
                 <TableCell className={`text-right ${c.moq_met ? 'text-emerald-300 font-medium' : ''}`}>{fmtNum(c.demand_qty)}</TableCell>
                 <TableCell className="text-right font-medium">
@@ -665,6 +709,24 @@ export function CampaignProductsPanel({ groupBuyId, products, vendors, campaign:
               </div>
             </div>
           </div>
+
+          {showDescription && (
+            <div className="space-y-1">
+              <p className={pickerLabel}>Bulk price · per order, add-ons count (optional)</p>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">At</span>
+                <Input inputMode="numeric" placeholder="kits" aria-label="Bulk price minimum kits" value={cBulkMin} onChange={e => setCBulkMin(e.target.value)} className="h-9 w-20" />
+                <span className="text-xs text-muted-foreground">kits or more, $</span>
+                <Input inputMode="decimal" placeholder="price" aria-label="Bulk price per kit" value={cBulkPrice} onChange={e => setCBulkPrice(e.target.value)} className="h-9 w-24" />
+                <span className="text-xs text-muted-foreground">each</span>
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                An order with its add-ons holding at least that many kits of this line pays the bulk price for every one, and kits
+                it already paid more for get the difference back as account credit. It can't change once an order was priced or
+                credited with it.
+              </p>
+            </div>
+          )}
 
           {showDescription && (
             <div className="space-y-1">

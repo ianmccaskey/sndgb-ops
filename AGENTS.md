@@ -1602,7 +1602,46 @@ where the code fails to honour one; do not propose replacing the decision.
   lane that asks for `total_usd` on a credited group-buy order, a writer of
   the ledger other than the functions and triggers, a credit path into PRT
   or a member's shop, or an Ops reader that counts a member credit as money
-  received; do not propose an expiry or a second ledger in Ops.
+  received; do not propose an expiry or a second ledger in Ops. Since
+  `1790110600` the bulk price's credit (next bullet) is given / taken back
+  in the same ledger, as rows that name the order, only by
+  `storefront.bulk_credit_settle`.
+
+- **A campaign line may have a bulk price, reached by the whole order, and
+  kits already paid for get the difference as account credit**
+  (`1790110600`, Ian 2026-12-11, mid-buy on Elora & More 2.0: "10+ kits of
+  Klowverine/$170 per kit" and four more lines; "Yes, build it" to counting
+  add-ons and crediting kits paid for at the higher price).
+  `group_buy_products.bulk_min_kits` / `bulk_price_usd` (both or neither,
+  the price below the line's own; set in the Products line form, hidden for
+  base44; trigger `group_buy_products_bulk_price` holds the shape and FIXES
+  the pair once any order line was priced or any credit given with it).
+  The ORDER is the member's order to one address with its add-ons
+  (`1790109200`): p2collective.app charges a payment's line the bulk price,
+  marked `storefront.order_items.bulk_price`, when the product's kits across
+  the order's live parts (this payment's included, half kits half) reach
+  the minimum; paid parts never re-price. Kits of the order written above
+  the bulk price are owed the difference (`storefront.bulk_credit_owed`, the
+  one rule), given as the member's account credit only by
+  `storefront.bulk_credit_settle` (42010 then 42080; ledger rows `given` /
+  `taken_back` naming the order's first part, the running figure in
+  `storefront.bulk_price_credits`): the storefront settles with every
+  payment it writes or cancels and spends it on that payment first when the
+  member uses credit; kits that drop under the minimum take it back. Deferred
+  triggers hold every writer at commit (`storefront.assert_bulk_prices`: a
+  line written at the bulk price exactly at the minimum, none left at it
+  under, the order's credit settled), so an older storefront build fails
+  instead of charging the list price. Orders that qualified before anything
+  new was written are listed on Products (`BulkPriceCredits`,
+  `public.bulk_price_credits_due`) and credited by the operator's click
+  (`public.credit_bulk_prices`, at the total the list showed, emailed,
+  audited `bulk_price_credited`); the storefront's own settles are not
+  emailed. Ops' product revenue is what each line was charged
+  (`v_product_profit.charged_diff_usd`), and the credit, spent on the buy,
+  is the member credit Ops already books. Flag a payment priced without its
+  order's other parts, a bulk credit worked out outside the database's
+  rule, a line write without a settle, or a reader that prices kits at the
+  list price after a bulk price; do not propose re-pricing paid parts.
 
 ## Verifying changes
 

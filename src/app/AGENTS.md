@@ -24,7 +24,7 @@
 | `/vendors` | Vendors | `vendors/VendorsPage` | vendor payment batches; Other items; kit line price; in-house vendors |
 | `/financials` | Financials | `financials/FinancialsPage`, `DispersionTab` | group stock payout; wallets |
 | `/planner` | Planner | `planner/PlannerPage` | wallets pool; in-house vendors |
-| `/products` | Products | `products/ProductsPage`, `CampaignProductsPanel`, `OrderingAppSync` | COA products are digital; a COA line under its product (the line form's "COA for"); campaign lines (panel shared with Campaign Setup) |
+| `/products` | Products | `products/ProductsPage`, `CampaignProductsPanel`, `BulkPriceCredits` (orders owed bulk price credit, credited by one click), `OrderingAppSync` | COA products are digital; a COA line under its product (the line form's "COA for"); campaign lines (panel shared with Campaign Setup); a line's bulk price, reached by the whole order |
 | `/storefront` | Campaign Setup | `storefront/` → `pages/storefront/AGENTS.md` | campaigns only; one guided page; tester preview; campaign images by one-time ticket |
 | `/coa-reports` | COA Reports | `storefront/CoaReportsPage`, `CoaDetailsCard` | COA report mass, purity, endotoxin, blends; members' COA details locked for the lab |
 | `/polls` | Polls | `storefront/PollsPage` | |

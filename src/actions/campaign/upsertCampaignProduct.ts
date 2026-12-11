@@ -22,6 +22,12 @@ import { action } from '@uibakery/data';
  * "Vendor ships direct"; blank keeps what the line holds (a new line starts
  * unticked). A COA report is refused by trigger
  * `group_buy_products_vendor_ships_direct`.
+ *
+ * `bulk_min_kits` / `bulk_price_usd` (1790110600): the line's bulk price, both
+ * blank for none. The form always sends what the line holds, so a save never
+ * drops it. The trigger `group_buy_products_bulk_price` refuses a half pair, a
+ * price at or over the line's own, and any change once an order was priced or
+ * credited with it, each with a plain sentence (HINT `field:bulk_*`).
  */
 function upsertCampaignProduct() {
   return action('upsertCampaignProduct', 'SQL', {
@@ -30,7 +36,8 @@ function upsertCampaignProduct() {
       INSERT INTO group_buy_products
         (group_buy_id, product_id, vendor_id, unit_cost_usd, margin_usd, target_moq,
          testing_cost_usd, freight_usd, qty_cap, cost_tier_qty, cost_tier_price,
-         direct_freight_usd, direct_box_kits, split_fee_usd, description, coa_for_line_id, vendor_ships_direct)
+         direct_freight_usd, direct_box_kits, split_fee_usd, description, coa_for_line_id, vendor_ships_direct,
+         bulk_min_kits, bulk_price_usd)
       VALUES (
         {{params.group_buy_id}}::bigint,
         {{params.product_id}}::bigint,
@@ -48,7 +55,9 @@ function upsertCampaignProduct() {
         COALESCE(NULLIF({{params.split_fee_usd}}::text, '')::numeric, 0),
         NULLIF(btrim({{params.description}}::text, ' ' || chr(9) || chr(10) || chr(13)), ''),
         NULLIF({{params.coa_for_line_id}}::text, '')::bigint,
-        COALESCE(NULLIF({{params.vendor_ships_direct}}::text, '')::boolean, false)
+        COALESCE(NULLIF({{params.vendor_ships_direct}}::text, '')::boolean, false),
+        NULLIF({{params.bulk_min_kits}}::text, '')::int,
+        NULLIF({{params.bulk_price_usd}}::text, '')::numeric
       )
       ON CONFLICT (group_buy_id, product_id) DO UPDATE SET
         vendor_id = EXCLUDED.vendor_id,
@@ -65,7 +74,9 @@ function upsertCampaignProduct() {
         split_fee_usd = EXCLUDED.split_fee_usd,
         description = EXCLUDED.description,
         coa_for_line_id = EXCLUDED.coa_for_line_id,
-        vendor_ships_direct = COALESCE(NULLIF({{params.vendor_ships_direct}}::text, '')::boolean, group_buy_products.vendor_ships_direct)
+        vendor_ships_direct = COALESCE(NULLIF({{params.vendor_ships_direct}}::text, '')::boolean, group_buy_products.vendor_ships_direct),
+        bulk_min_kits = EXCLUDED.bulk_min_kits,
+        bulk_price_usd = EXCLUDED.bulk_price_usd
       WHERE (group_buy_products.vendor_id = EXCLUDED.vendor_id
          OR NOT EXISTS (
            SELECT 1 FROM vendor_payments vp
