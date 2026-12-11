@@ -2,9 +2,10 @@
  * The wallet an on-chain check nets a transaction against, per network
  * (2026-11-29, Ian: "I need to be able to change the wallet address per
  * buy"). The rule is SQL's, not this file's: public.order_receiving_wallets
- * (migration 1790105800) names, for eth / base / sol, either the wallet the
- * ORDER was told to pay (a storefront order's payment option; an EVM option
- * covers both EVM networks) or the Settings wallet. The reads that feed a
+ * (migrations 1790105800, 1790110200) names, for eth / base / sol, the wallet
+ * the ORDER was told to pay (a storefront order's payment option; an EVM
+ * option covers both EVM networks), else its BUY's own wallet there (an ETH
+ * order paid on Solana), else the Settings wallet. The reads that feed a
  * lookup return its JSON as `wallets`, and recordChainVerification re-proves
  * the address the lookup used before it writes.
  *
@@ -18,11 +19,11 @@ export type WalletNetwork = typeof WALLET_NETWORKS[number];
 export type ReceivingWallet = {
   /** NULL only for a Settings wallet that is not filled in */
   address: string | null;
-  /** 'order' = the wallet this order was told to pay; 'settings' = the fallback */
+  /** 'order' = the wallet this order was told to pay, or its buy's own on a network the order did not pick; 'settings' = the fallback */
   source: 'order' | 'settings';
-  /** for source 'order': the rail of the option the order picked (eth / base / sol) */
+  /** for source 'order': the rail of that option (eth / base / sol) */
   optionRail: string | null;
-  /** for source 'order': the token the option asks for (USDC / USDT) */
+  /** for source 'order': the token the order was told to pay (USDC / USDT); null on a network it did not pick */
   token: string | null;
   /**
    * Every address known as one of OUR wallets in this network's family

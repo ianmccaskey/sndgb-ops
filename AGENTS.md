@@ -661,8 +661,12 @@ where the code fails to honour one; do not propose replacing the decision.
   is the one rule: per network, a storefront order's payment option
   (`storefront.orders.payment_option_id`, matched by storefront id, number
   and campaign as the registry proves it; an EVM option counts on ETH and
-  Base alike), else the Settings wallet (base44, pasted, manual orders, a
-  network outside the option's family). Every lookup takes it —
+  Base alike); on a network outside that option's family (or with no option)
+  the BUY's own option there, active first, then newest (`1790110200`, Ian
+  2026-12-11, order 2026-E2-236: an ETH order paid on Solana to the buy's own
+  wallet was looked for in "the old default sol wallet"); else the Settings
+  wallet (base44, pasted, manual orders, a buy with no wallet on that
+  network). Every lookup takes it —
   `lookupTxPayment(method, hash, settings, wallets)`, fed by
   `listPendingCryptoPayments.wallets` (Reconciliation, the auto-reconcile
   pass and its cross-network re-point) or `getReceivingWallets` read at
@@ -683,8 +687,8 @@ where the code fails to honour one; do not propose replacing the decision.
   options — and a transaction any of them signed, or in which money came
   into the receiving wallet from one of them whoever signed, comes back
   `needsPerson`: money moved between our own wallets, never a buyer's.
-  Flag a lookup that nets against the Settings wallet for an order that
-  names its own, a verification write without `expected_wallet`, or an
+  Flag a lookup that nets against the Settings wallet for an order whose
+  buy has a wallet on that network, a verification write without `expected_wallet`, or an
   edit of an option's address.
   **Every wallet of ours is a `public.wallets` row** (`1790106000`, Ian
   2026-11-30 "Yes, build it", with his three defaults: count Base,

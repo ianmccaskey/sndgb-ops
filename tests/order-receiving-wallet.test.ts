@@ -24,7 +24,7 @@ const settingsJson = {
   base: { address: SETTINGS_EVM, source: 'settings', ours: OURS_EVM, ours_digest: 'd-evm' },
   sol: { address: SETTINGS_SOL, source: 'settings', ours: OURS_SOL, ours_digest: 'd-sol' },
 };
-/** ...and for a storefront order whose buy option is USDC on Ethereum. */
+/** ...and for a storefront order whose buy option is USDC on Ethereum, in a buy with no Solana option. */
 const buyEvmJson = {
   eth: { address: BUY_EVM, source: 'order', option_id: 15, option_rail: 'eth', token: 'USDC', ours: OURS_EVM, ours_digest: 'd-evm' },
   base: { address: BUY_EVM, source: 'order', option_id: 15, option_rail: 'eth', token: 'USDC', ours: OURS_EVM, ours_digest: 'd-evm' },
@@ -132,6 +132,17 @@ describe('netting against the order wallet', () => {
     expect(ok.amountUsd).toBe(40);
     expect(() => fromTransfers([{ token: 'USDT', amount: 40, to: BUY_SOL.toLowerCase(), from: 'M' }], 'sol', walletToCheck('sol', sol), ['M']))
       .toThrow('No transfer to');
+  });
+  test("an ETH order paid on Solana is checked against the buy's own Solana wallet (1790110200)", () => {
+    // what order_receiving_wallets answers once the buy has a Solana option too: no token, the order was not told to send one there
+    const w = parseReceivingWallets({ ...buyEvmJson, sol: { address: BUY_SOL, source: 'order', option_id: 53, option_rail: 'sol', token: null, ours: OURS_SOL, ours_digest: 'd-sol' } })!;
+    expect(w.sol).toEqual({ address: BUY_SOL, source: 'order', optionRail: 'sol', token: null, ours: OURS_SOL, oursDigest: 'd-sol' });
+    const r = fromTransfers([{ token: 'USDC', amount: 545.071374, to: BUY_SOL, from: 'M' }], 'sol', walletToCheck('sol', w), ['M']);
+    expect(r.amountUsd).toBeCloseTo(545.07, 2);
+    expect(r.needsPerson).toBeNull();
+    expect(r.wallet.address).toBe(BUY_SOL);
+    // our own move from the Settings wallet into it is still ours
+    expect(fromTransfers([{ token: 'USDC', amount: 5, to: BUY_SOL, from: SETTINGS_SOL }], 'sol', walletToCheck('sol', w), [SETTINGS_SOL]).needsPerson).not.toBeNull();
   });
   test('no wallets, or none on the network, refuses before any lookup', () => {
     expect(() => walletToCheck('eth', null)).toThrow(WALLETS_UNREAD);
