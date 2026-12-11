@@ -2565,9 +2565,12 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                       <span className="font-semibold uppercase">{railMismatch}</span>
                       {o.raw_import?.source === 'manual'
                         ? ' — a manual order has no upstream, so this correction is local and final.'
+                        : o.raw_import?.source === 'storefront'
+                        ? '. The rail follows the payment pasted on p2collective.app, which names another network. Check which of the two is the real payment.'
                         : ' — the ordering app still attributes it to the wrong network (the hash-list push can\'t fix this; it only syncs hashes).'}
                     </p>
-                    {(o.external_id || o.raw_import?.source === 'manual') && UPSTREAM_METHOD[railMismatch] ? (
+                    {o.raw_import?.source === 'storefront' ? null
+                      : (o.external_id || o.raw_import?.source === 'manual') && UPSTREAM_METHOD[railMismatch] ? (
                       <Button size="sm" variant="outline" className="h-7 text-xs mt-1.5" disabled={saving} onClick={() => correctRail(railMismatch)}>
                         Correct rail to {railMismatch.toUpperCase()}{o.external_id ? ' + push to ordering app' : ''}
                       </Button>

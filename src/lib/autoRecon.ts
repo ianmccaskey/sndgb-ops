@@ -21,9 +21,10 @@ import type { ReceivingWallets } from '@/lib/receivingWallet';
  *  3. RAIL: an order whose verified money sits on one network that is not
  *     its rail is corrected through the same code the order sheet's button
  *     runs (local first, then the ordering-app push with its trail lines).
- *     A storefront order's rail follows its claims on every pull, so it is
- *     reported for the member to fix the claim; Base has no ordering-app
- *     value, so it is reported too.
+ *     A storefront order's rail follows its live claim on every pull (with
+ *     no live claim, the database moves it to its verified payment's rail,
+ *     1790110400), so one whose claim names another rail is reported; Base
+ *     has no ordering-app value, so it is reported too.
  *
  * Which wallet is ours is the ORDER's (2026-11-29, 1790105800): every
  * pending payment arrives with its order's `wallets`
@@ -315,7 +316,7 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
   for (const c of railCandidates) {
     const target = c.verified_method;
     if (c.source === 'storefront') {
-      push({ kind: 'needs_you', orderNumber: c.order_number, orderId: c.order_id, message: `rail is ${c.payment_rail.toUpperCase()} but the verified payment is on ${target.toUpperCase()} — a storefront order's rail follows its claim on every pull, so the member's claim must be corrected on the storefront` });
+      push({ kind: 'needs_you', orderNumber: c.order_number, orderId: c.order_id, message: `rail is ${c.payment_rail.toUpperCase()} but the verified payment is on ${target.toUpperCase()} — its rail follows the payment pasted on p2collective.app, which names another network, so check which of the two is the real payment` });
       continue;
     }
     if (!UPSTREAM_METHOD[target]) {

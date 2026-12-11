@@ -166,7 +166,10 @@ function mapOne(r: StorefrontOrderRow, index: number, errors: ParseResult['error
   // So the header follows the money: confirmed claims (verified / mismatch)
   // decide, else the pending ones. One rail → it becomes the order rail
   // (noted in raw for the import row); several → this order cannot be
-  // allocated to one wallet, and the runner shows it red.
+  // allocated to one wallet, and the runner shows it red. With no live claim
+  // the header rail is sent, and the database writes the rail of the order's
+  // verified Ops payment in its place when it has one
+  // (public.storefront_order_rail, 1790110400).
   const headerRail = String(r.payment_rail || '');
   const live = json(r.payments).filter(p => p.status !== 'rejected' && (p.tx_hash || p.receipt_ref));
   const confirmed = live.filter(p => p.status === 'verified' || p.status === 'mismatch');

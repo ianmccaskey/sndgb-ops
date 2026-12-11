@@ -183,6 +183,20 @@ where the code fails to honour one; do not propose replacing the decision.
   orders the mapper sets `payment_rail` from the live claims (confirmed first);
   a single claim rail wins over the checkout header, several rails turn the
   import row red. Rail cards key on `orders.payment_rail` by design.
+  **With no live claim on p2collective.app, the rail is the one its VERIFIED
+  Ops payment sits on** (`1790110400`, Ian 2026-12-11, order 2026-E2-236: an
+  ETH order paid on Solana, its hash added in Ops because the site takes no
+  Solana hash on an ETH order, sat on the ETH card; "Yes, make the change"):
+  `public.storefront_order_rail` is the rule (the rail picked at checkout when
+  any of that money is there; else the one network its on-chain money sits on;
+  else cash for cash, Venmo, Zelle, PayPal; `other` says nothing, pending and
+  mismatch money never count; none, or several other networks, = the rail
+  picked at checkout), enforced for every writer by triggers on `payments` and on an
+  import's write of `orders.payment_rail`, so a pull never puts the checkout
+  rail back; every change of a storefront order's rail is audited
+  (`storefront_order_rail_changed`). It moves no money: billed and received
+  stay. Flag a writer that sets a storefront order's rail around it, a rail
+  moved by money that is not verified, or the rule overriding a live claim.
 - **Rejected claims are released before any payment imports**, for every
   pulled row (live, cancelled, or skipped by validation); a release that fails
   aborts the run before anything is written.
@@ -590,7 +604,9 @@ where the code fails to honour one; do not propose replacing the decision.
   order sheet's button runs the same code). It never rejects, overrides,
   prices a native coin, moves a hash between orders, or touches a
   storefront order's rail (the mapper owns it) — those stay with the
-  operator, listed under "needs you" where the assistant may propose them.
+  operator, listed under "needs you" where the assistant may propose them
+  (a storefront order whose claim is not live follows its verified Ops
+  payment in the database, `1790110400`).
   Flag a place where the pass would act on ambiguous evidence (two
   networks, a hash another order holds); do not propose widening it to
   rejections or overrides. Settled with the owner 2026-10-25.
