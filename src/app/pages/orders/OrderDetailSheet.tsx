@@ -701,11 +701,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
       setSaving(false);
     }
   };
-  const removeSwap = async (p: PaymentRow) => {
+  const removeSwap = async (p: PaymentRow, sw: PaymentSwap) => {
     setSaving(true); setSwapMsg(null); setSwapCheck(null);
     try {
-      await doRemoveSwap({ payment_id: p.id, actor: userName });
-      setSwapMsg({ id: p.id, text: 'Swap removed from this payment. Anything it counted is taken back off the order.' });
+      await doRemoveSwap({ payment_id: p.id, actor: userName, counted_usd: sw.countedUsd != null ? String(sw.countedUsd) : '' });
+      setSwapMsg({ id: p.id, text: sw.countedUsd != null ? `Swap removed. The ${fmtUSD(sw.countedUsd)} it counted is off the order.` : 'Swap removed from this payment.' });
       reloadSwaps(); reloadPayments(); reloadOrder();
     } catch (e: unknown) {
       setSwapMsg({ id: p.id, text: e instanceof Error ? e.message : 'The swap could not be removed.' });
@@ -2443,7 +2443,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                                           Replace
                                         </Button>
                                       )}
-                                      <Button size="sm" variant="ghost" className="h-6 px-2 text-xs text-rose-400" disabled={saving} onClick={() => removeSwap(p)}>
+                                      <Button size="sm" variant="ghost" className="h-6 px-2 text-xs text-rose-400" disabled={saving} onClick={() => removeSwap(p, sw)}>
                                         Remove
                                       </Button>
                                     </div>

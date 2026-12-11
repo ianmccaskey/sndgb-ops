@@ -25,7 +25,9 @@
 --    written until now). So recon, P&L, rail cards and p2collective.app's
 --    Paid read it with no change. A standing override still wins over the sum
 --    of payments. Removing the swap puts the payment back as the chain
---    verified it.
+--    verified it; remove_payment_swap takes what the operator saw it count,
+--    and refuses if that changed (an Ops tab from before this file passes
+--    nothing, so it removes only swaps shown only).
 --  * payments_swap_guard (BEFORE INSERT OR UPDATE on payments), for every
 --    writer: rejecting a payment drops the swap it counted (audited); its
 --    money, coin, network and hash change no other way while a swap counts;
@@ -420,8 +422,14 @@ $fn$;
 COMMENT ON FUNCTION public.record_payment_swap(bigint, text, text, numeric, jsonb, text, text, numeric) IS
   'Records (or replaces) the swap of a native-coin payment into a stablecoin, read on-chain by the order sheet against the order''s receiving wallet, with our own send when the swap was relayed; with p_count_usd it counts the customer''s share as the payment''s value (1790109400, 1790110100, 1790110300).';
 
-CREATE OR REPLACE FUNCTION public.remove_payment_swap(p_payment_id bigint, p_actor text)
-RETURNS TABLE (payment_id bigint)
+DROP FUNCTION IF EXISTS public.remove_payment_swap(bigint, text);
+DROP FUNCTION IF EXISTS public.remove_payment_swap(bigint, text, numeric);
+CREATE FUNCTION public.remove_payment_swap(
+  p_payment_id bigint,
+  p_actor text,
+  -- what the swap counted as when the operator clicked Remove; NULL = shown only
+  p_expected_counted_usd numeric DEFAULT NULL
+) RETURNS TABLE (payment_id bigint)
 LANGUAGE plpgsql
 AS $fn$
 DECLARE
@@ -441,6 +449,12 @@ BEGIN
   IF v_old.payment_id IS NULL THEN
     RETURN;
   END IF;
+  -- money an operator confirmed since this tab loaded is never taken back unseen (Codex round 2)
+  IF v_old.counted_usd IS DISTINCT FROM p_expected_counted_usd THEN
+    RAISE EXCEPTION 'This swap changed since you opened the order: it %. Reload the order, then remove it if you still want to.',
+      CASE WHEN v_old.counted_usd IS NULL THEN 'no longer counts' ELSE 'now counts $' || v_old.counted_usd END
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
   IF v_old.counted_usd IS NOT NULL THEN
     PERFORM public.set_payment_swap_value(p.id, p.amount_usd - v_old.counted_usd, NULL)
     FROM public.payments p WHERE p.id = p_payment_id;
@@ -451,15 +465,15 @@ BEGIN
   RETURN QUERY SELECT p_payment_id;
 END
 $fn$;
-COMMENT ON FUNCTION public.remove_payment_swap(bigint, text) IS
-  'Removes the swap recorded on a payment, and what it counted, audited with what it said (1790109400, 1790110300).';
+COMMENT ON FUNCTION public.remove_payment_swap(bigint, text, numeric) IS
+  'Removes the swap recorded on a payment, and what it counted as the operator saw it, audited with what it said (1790109400, 1790110300).';
 
 REVOKE EXECUTE ON FUNCTION public.payment_swap_share(bigint, text, numeric, numeric) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION public.payment_swap_preview(bigint, text, numeric, numeric) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION public.set_payment_swap_value(bigint, numeric, numeric) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION public.payments_swap_guard() FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION public.record_payment_swap(bigint, text, text, numeric, jsonb, text, text, numeric) FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION public.remove_payment_swap(bigint, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.remove_payment_swap(bigint, text, numeric) FROM PUBLIC;
 
 INSERT INTO claude_migrations_applied (filename)
 SELECT '1790110300_swap_counts_as_payment.sql'
