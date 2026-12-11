@@ -28,7 +28,10 @@
 -- An order with a refund recorded keeps the rail it has: a refund is recorded
 -- on the order's own rail (addOrderRefund), so moving the order afterwards
 -- would take the refund off one card and its wallet's outflow off another
--- (Codex round 1). A live claim still decides through the import, as before.
+-- (Codex round 1). Removing the refund reads the rail again. A live claim still
+-- decides through the import, as before; none can be made on such an order,
+-- because only an overpaid order is refunded and p2collective.app takes no
+-- payment on a paid one (lib/payments/submit.ts).
 --
 -- Only VERIFIED money with an amount counts. A pending hash or an unpriced
 -- native coin (mismatch) moves nothing.
@@ -36,7 +39,8 @@
 -- It is enforced for every writer, where the two facts change:
 --   * on public.payments: whatever lands, rejects, re-points or removes a
 --     payment re-reads the order's rail in the same transaction (every such
---     writer already holds the order's 42001 lock);
+--     writer already holds the order's 42001 lock), and so does removing a
+--     refund;
 --   * on public.orders: an import writing the mapper's rail gets the same
 --     answer, so the next pull never puts the checkout rail back.
 -- A claim made or rejected on p2collective.app makes the order due for import
@@ -103,11 +107,12 @@ END $$;
 
 REVOKE ALL ON FUNCTION public.orders_storefront_rail() FROM PUBLIC;
 
--- both tables in one order, ahead of the triggers: a write in flight finishes first
-LOCK TABLE public.orders, public.payments IN SHARE ROW EXCLUSIVE MODE;
+-- the tables in one order, ahead of the triggers: a write in flight finishes first
+LOCK TABLE public.orders, public.payments, public.order_refunds IN SHARE ROW EXCLUSIVE MODE;
 DROP TRIGGER IF EXISTS orders_storefront_rail ON public.orders;
 DROP TRIGGER IF EXISTS orders_storefront_rail_audit ON public.orders;
 DROP TRIGGER IF EXISTS payments_storefront_rail ON public.payments;
+DROP TRIGGER IF EXISTS order_refunds_storefront_rail ON public.order_refunds;
 
 CREATE TRIGGER orders_storefront_rail
   BEFORE UPDATE OF payment_rail ON public.orders
@@ -133,7 +138,8 @@ CREATE TRIGGER orders_storefront_rail_audit
   WHEN (NEW.raw_import->>'source' = 'storefront' AND OLD.payment_rail IS DISTINCT FROM NEW.payment_rail)
   EXECUTE FUNCTION public.orders_storefront_rail_audit();
 
--- A payment in Ops landed, changed or went: the order's rail is read again.
+-- A payment in Ops landed, changed or went, or a refund went: the order's rail
+-- is read again.
 CREATE OR REPLACE FUNCTION public.payments_storefront_rail() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
@@ -155,6 +161,11 @@ REVOKE ALL ON FUNCTION public.payments_storefront_rail() FROM PUBLIC;
 
 CREATE TRIGGER payments_storefront_rail
   AFTER INSERT OR DELETE OR UPDATE OF status, method, amount_usd, order_id ON public.payments
+  FOR EACH ROW EXECUTE FUNCTION public.payments_storefront_rail();
+
+-- the refund was what kept the order on its rail
+CREATE TRIGGER order_refunds_storefront_rail
+  AFTER DELETE ON public.order_refunds
   FOR EACH ROW EXECUTE FUNCTION public.payments_storefront_rail();
 
 -- The orders already on the wrong card.
