@@ -25,6 +25,11 @@
 --   * none, and no such money, or on-chain money on several networks, none of
 --     them the one picked: the option picked at checkout, as before.
 --
+-- An order with a refund recorded keeps the rail it has: a refund is recorded
+-- on the order's own rail (addOrderRefund), so moving the order afterwards
+-- would take the refund off one card and its wallet's outflow off another
+-- (Codex round 1). A live claim still decides through the import, as before.
+--
 -- Only VERIFIED money with an amount counts. A pending hash or an unpriced
 -- native coin (mismatch) moves nothing.
 --
@@ -45,8 +50,9 @@
 -- changes what an order is billed or has received.
 
 -- What the rail of a storefront order is, when the rule has an answer; NULL
--- when it has none (not a storefront copy, or a live claim decides).
-CREATE OR REPLACE FUNCTION public.storefront_order_rail(p_order_id bigint, p_order_number text, p_group_buy_id bigint, p_raw jsonb)
+-- when it has none (not a storefront copy, or a live claim decides). p_current
+-- is the rail the order has now.
+CREATE OR REPLACE FUNCTION public.storefront_order_rail(p_order_id bigint, p_order_number text, p_group_buy_id bigint, p_raw jsonb, p_current public.payment_rail)
 RETURNS public.payment_rail
 LANGUAGE sql STABLE
 AS $$
@@ -58,6 +64,7 @@ AS $$
                AND sp.status <> 'rejected'
                AND (COALESCE(sp.tx_hash, '') <> '' OR COALESCE(sp.receipt_ref, '') <> '')
            ) THEN NULL
+           WHEN EXISTS (SELECT 1 FROM public.order_refunds rf WHERE rf.order_id = p_order_id) THEN p_current
            WHEN m.rails IS NULL OR so.payment_rail::text = ANY (m.rails) THEN so.payment_rail
            WHEN cardinality(array_remove(m.rails, 'cash')) = 1 THEN (array_remove(m.rails, 'cash'))[1]::public.payment_rail
            WHEN m.rails = ARRAY['cash'] THEN 'cash'::public.payment_rail
@@ -79,17 +86,17 @@ AS $$
     AND so.group_buy_id = p_group_buy_id
 $$;
 
-COMMENT ON FUNCTION public.storefront_order_rail(bigint, text, bigint, jsonb) IS
-  'The rail a p2collective.app order reconciles on when no live claim there decides it: the rail its verified Ops money sits on (the one picked at checkout if any is there, else its one network, else cash for cash, venmo, zelle, paypal; other says nothing), else the rail picked at checkout. NULL when the import''s mapper decides (a live claim) or the order is not a storefront copy. 1790110400.';
+COMMENT ON FUNCTION public.storefront_order_rail(bigint, text, bigint, jsonb, public.payment_rail) IS
+  'The rail a p2collective.app order reconciles on when no live claim there decides it: the rail its verified Ops money sits on (the one picked at checkout if any is there, else its one network, else cash for cash, venmo, zelle, paypal; other says nothing), else the rail picked at checkout; an order with a refund keeps the rail it has. NULL when the import''s mapper decides (a live claim) or the order is not a storefront copy. 1790110400.';
 
-REVOKE ALL ON FUNCTION public.storefront_order_rail(bigint, text, bigint, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.storefront_order_rail(bigint, text, bigint, jsonb, public.payment_rail) FROM PUBLIC;
 
 -- An import (or anything else) writing a storefront order's rail.
 CREATE OR REPLACE FUNCTION public.orders_storefront_rail() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
   NEW.payment_rail := COALESCE(
-    public.storefront_order_rail(NEW.id, NEW.order_number, NEW.group_buy_id, NEW.raw_import),
+    public.storefront_order_rail(NEW.id, NEW.order_number, NEW.group_buy_id, NEW.raw_import, OLD.payment_rail),
     NEW.payment_rail);
   RETURN NEW;
 END $$;
@@ -133,7 +140,7 @@ BEGIN
   UPDATE public.orders o
   SET payment_rail = r.rail
   FROM (
-    SELECT x.id, public.storefront_order_rail(x.id, x.order_number, x.group_buy_id, x.raw_import) AS rail
+    SELECT x.id, public.storefront_order_rail(x.id, x.order_number, x.group_buy_id, x.raw_import, x.payment_rail) AS rail
     FROM public.orders x
     WHERE x.id IN (CASE WHEN TG_OP <> 'INSERT' THEN OLD.order_id END, CASE WHEN TG_OP <> 'DELETE' THEN NEW.order_id END)
       AND x.raw_import->>'source' = 'storefront'
@@ -154,7 +161,7 @@ CREATE TRIGGER payments_storefront_rail
 UPDATE public.orders o
 SET payment_rail = r.rail
 FROM (
-  SELECT x.id, public.storefront_order_rail(x.id, x.order_number, x.group_buy_id, x.raw_import) AS rail
+  SELECT x.id, public.storefront_order_rail(x.id, x.order_number, x.group_buy_id, x.raw_import, x.payment_rail) AS rail
   FROM public.orders x
   WHERE x.raw_import->>'source' = 'storefront'
 ) r

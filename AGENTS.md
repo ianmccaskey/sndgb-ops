@@ -191,7 +191,8 @@ where the code fails to honour one; do not propose replacing the decision.
   any of that money is there; else the one network its on-chain money sits on;
   else cash for cash, Venmo, Zelle, PayPal; `other` says nothing, pending and
   mismatch money never count; none, or several other networks, = the rail
-  picked at checkout), enforced for every writer by triggers on `payments` and on an
+  picked at checkout; an order with a refund recorded keeps the rail it has,
+  which the refund was recorded on), enforced for every writer by triggers on `payments` and on an
   import's write of `orders.payment_rail`, so a pull never puts the checkout
   rail back; every change of a storefront order's rail is audited
   (`storefront_order_rail_changed`). It moves no money: billed and received
