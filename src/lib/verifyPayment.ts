@@ -90,7 +90,7 @@ export type TxLookupResult = {
 
 const fmt = (n: number) => String(Math.round(n * 1e9) / 1e9);
 const listGains = (gs: TxGain[]) => gs.map(g => `${fmt(g.amount)} ${g.token}`).join(' + ');
-const NEXT_STEP = 'If it converts this order\'s payment, set an order override for the total received; otherwise reject it (reason required).';
+const NEXT_STEP = 'Reject it here (reason required). If it converts a customer\'s ETH or SOL payment, record it under that payment as our swap.';
 
 /** Pure: the netted transfers of one transaction → the lookup's result, or its refusal. */
 export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): TxLookupResult {
@@ -218,12 +218,12 @@ async function readTx(method: string, txHash: string, settings: Record<string, s
     if (!key) throw new Error('Set the Helius API key in Settings first.');
     const wallet = walletToCheck('sol', wallets);
     const tx = await getSolTx(key, txHash);
-    return { network: method, wallet, transfers: tx.transfers as NetTransfer[], signers: tx.signers };
+    return { network: method, wallet, transfers: tx.transfers as NetTransfer[], signers: tx.signers, at: tx.at };
   }
   const key = moralisKey(settings);
   const wallet = walletToCheck(method, wallets);
   const evm = await getEvmTx(key, method, txHash);
-  return { network: method, wallet, transfers: evm.transfers as NetTransfer[], signers: evm.signers, evm };
+  return { network: method, wallet, transfers: evm.transfers as NetTransfer[], signers: evm.signers, at: evm.at, evm };
 }
 
 function moralisKey(settings: Record<string, string>): string {
@@ -238,7 +238,7 @@ const RELAY_WINDOW_MS = 24 * 3600_000;
 const RELAY_MAX_READS = 25;
 const shiftIso = (iso: string, ms: number) => new Date(Date.parse(iso) + ms).toISOString();
 
-type OurSend = { hash: string; maker: string; order: FusionOrder };
+type OurSend = { hash: string; maker: string; at: string | null; order: FusionOrder };
 
 /**
  * The send of OURS that placed an order `fill` filled, or null when none of
@@ -262,7 +262,7 @@ async function findOurSend(key: string, network: 'eth' | 'base', makers: string[
       const tx = await getEvmTx(key, network, hash);
       if (!tx.signers.includes(maker)) continue;
       const order = fusionOrdersPlaced(tx.logs, maker).find(o => filled.has(o.orderHash));
-      if (order) return { hash, maker, order };
+      if (order) return { hash, maker, at: tx.at, order };
     }
     if (!sent.complete || sent.hashes.length > RELAY_MAX_READS) finished = false;
   }
@@ -323,6 +323,10 @@ export async function lookupTxPayment(
  * order's receiving wallet spent and the stablecoins it KEPT, netted by the
  * same rule as every payment (txNet.ts). Nothing counts it; the order's
  * override still says what it received.
+ *
+ * Since 1790110300 the operator may confirm it as the payment's value: the
+ * database works out the customer's share (payment_swap_share), this read
+ * only says what the chain shows.
  */
 export type SwapRead = {
   network: WalletNetwork;
@@ -341,6 +345,8 @@ export type SwapLookupResult = SwapRead & {
   txHash: string;
   /** a relayed (1inch Fusion) swap's other half: our own transaction that sent the ETH; null for a swap made in one */
   sentTxHash: string | null;
+  /** when our coin left for the swap (a relayed one's send, not its fill) */
+  at: string | null;
 };
 
 /**
@@ -411,7 +417,33 @@ function keptBySwap(n: WalletNet, network: WalletNetwork, wallet: ReceivingWalle
   };
 }
 
+/**
+ * Our swap read from the hash the operator pasted, for the payment
+ * `paidTxHash` brought in. Only a swap made after that payment arrived can
+ * have converted it: an earlier one pasted by mistake is refused, since a
+ * recorded swap may count as the payment's value (1790110300).
+ */
 export async function lookupSwap(
+  method: string,
+  txHash: string,
+  settings: Record<string, string>,
+  wallets: ReceivingWallets | null,
+  paidTxHash: string,
+): Promise<SwapLookupResult> {
+  const swap = await readSwap(method, txHash, settings, wallets);
+  const paid = await readTx(method, paidTxHash, settings, wallets, 'read a swap for');
+  const left = Date.parse(swap.at ?? '');
+  const arrived = Date.parse(paid.at ?? '');
+  if (!Number.isFinite(left) || !Number.isFinite(arrived)) {
+    throw new Error('Could not read when this swap was made and when the customer paid, so it was not taken. Try again in a minute.');
+  }
+  if (left < arrived) {
+    throw new Error('This swap was made before this payment arrived, so it did not convert it: paste the swap made after it.');
+  }
+  return swap;
+}
+
+async function readSwap(
   method: string,
   txHash: string,
   settings: Record<string, string>,
@@ -428,12 +460,12 @@ export async function lookupSwap(
       if (placed.length) {
         const fill = await findFill(key, tx.network, address, tx.evm, placed);
         if (!fill) throw new Error('This is our own ETH going into a 1inch swap, and no stablecoin has arrived from that order yet. Wait a minute and try again; if 1inch says it expired, the ETH comes back and there is no swap to record.');
-        return { ...relayedSwapFromFill(fill.tx, tx.network, tx.wallet, fill.order), txHash: fill.hash, sentTxHash: pasted };
+        return { ...relayedSwapFromFill(fill.tx, tx.network, tx.wallet, fill.order), txHash: fill.hash, sentTxHash: pasted, at: tx.at };
       }
     } else {
       const ours = await findOurSend(key, tx.network, [address], tx.evm);
-      if (ours) return { ...relayedSwapFromFill(tx.evm, tx.network, tx.wallet, ours.order), txHash: pasted, sentTxHash: ours.hash };
+      if (ours) return { ...relayedSwapFromFill(tx.evm, tx.network, tx.wallet, ours.order), txHash: pasted, sentTxHash: ours.hash, at: ours.at };
     }
   }
-  return { ...swapFromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers), txHash: pasted, sentTxHash: null };
+  return { ...swapFromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers), txHash: pasted, sentTxHash: null, at: tx.at };
 }

@@ -31,8 +31,8 @@ export type SolTransfer = {
   at: string | null;
 };
 
-/** One signature, parsed: listed token and SOL transfers in BOTH directions, and every account that signed. */
-export type SolTx = { transfers: SolTransfer[]; signers: string[] };
+/** One signature, parsed: listed token and SOL transfers in BOTH directions, and every account that signed, and the block's time. */
+export type SolTx = { transfers: SolTransfer[]; signers: string[]; at: string | null };
 
 /**
  * The parsed transaction. Transfers come back in both directions — the
@@ -104,7 +104,7 @@ export async function getSolTx(heliusKey: string, signature: string): Promise<So
     if (k.signer) signers.push(k.pubkey);
   }
   if (signers.length === 0) throw unreadable;
-  return { transfers, signers };
+  return { transfers, signers, at };
 }
 
 /**

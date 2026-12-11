@@ -10,16 +10,17 @@ import { action } from '@uibakery/data';
  * where the swap's hash also stands as a payment (added or re-opened after
  * the swap was recorded, which no lock between two orders prevents), for the
  * operator to reject there. `sent_tx_hash`: our own transaction that sent the
- * ETH into a relayed swap (1790110100), NULL for a swap made in one. Its own load: our wallets'
- * evidence, nothing counts it. Hashes and wallets are '#'-guarded (strip
- * with lib/dbText).
+ * ETH into a relayed swap (1790110100), NULL for a swap made in one.
+ * `counted_usd`: what the swap counts as on this payment (1790110300), NULL
+ * when it is shown only. Hashes and wallets are '#'-guarded (strip with
+ * lib/dbText).
  */
 function listOrderPaymentSwaps() {
   return action('listOrderPaymentSwaps', 'SQL', {
     datasourceName: 'SND GB DB',
     query: `
       SELECT s.payment_id, s.network, '#' || s.tx_hash AS tx_hash, '#' || s.sent_tx_hash AS sent_tx_hash, '#' || s.wallet AS wallet,
-             s.native_symbol, s.native_spent, s.received, s.received_usd, s.recorded_by, s.recorded_at,
+             s.native_symbol, s.native_spent, s.received, s.received_usd, s.counted_usd, s.native_counted, s.recorded_by, s.recorded_at,
              COALESCE((SELECT jsonb_agg(DISTINCT o2.order_number ORDER BY o2.order_number)
                        FROM public.payment_swaps s2
                        JOIN public.payments p2 ON p2.id = s2.payment_id

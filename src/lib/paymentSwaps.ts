@@ -3,11 +3,13 @@
  * Ian 2026-12-06: "I want to be able to easily see the swap to confirm that
  * money is in our wallet"), as the order sheet shows it under the payment:
  * listOrderPaymentSwaps' rows keyed by payment, and the sentences it prints.
- * Evidence only: the order's override still says what it received, and no
- * recon, P&L, pass or assistant reads a swap. The swap itself is read
- * on-chain by lookupSwap (src/lib/verifyPayment.ts).
+ * A swap the operator confirmed counts as the payment's value (1790110300):
+ * the database works out the share and writes it on the payment, and
+ * everything that sums payments reads it there, never from a swap. The swap
+ * itself is read on-chain by lookupSwap (src/lib/verifyPayment.ts).
  */
 import { dbText } from '@/lib/dbText';
+import { fmtUSD } from '@/lib/fmt';
 import type { TxGain } from '@/lib/txNet';
 import { NATIVE_DUST } from '@/lib/txNet';
 
@@ -25,6 +27,8 @@ export type PaymentSwap = {
   /** the stablecoins the wallet kept, largest first */
   received: TxGain[];
   receivedUsd: number;
+  /** what it counts as on this payment (1790110300); null = shown only */
+  countedUsd: number | null;
   recordedBy: string;
   recordedAt: string;
   /** other orders whose payments the same swap converted */
@@ -41,7 +45,7 @@ export type PaymentSwap = {
 
 type Row = {
   payment_id?: unknown; network?: unknown; tx_hash?: unknown; sent_tx_hash?: unknown; wallet?: unknown; native_symbol?: unknown;
-  native_spent?: unknown; received?: unknown; received_usd?: unknown; recorded_by?: unknown; recorded_at?: unknown;
+  native_spent?: unknown; received?: unknown; received_usd?: unknown; counted_usd?: unknown; recorded_by?: unknown; recorded_at?: unknown;
   also_orders?: unknown; shared_native?: unknown; standing_payment?: unknown;
 };
 
@@ -78,7 +82,7 @@ export function parsePaymentSwaps(rows: Row[]): Map<string, PaymentSwap> {
       network, txHash, sentTxHash: dbText(r.sent_tx_hash).trim() || null, wallet,
       nativeSymbol: r.native_symbol === 'ETH' || r.native_symbol === 'SOL' ? r.native_symbol : null,
       nativeSpent: num(r.native_spent),
-      received, receivedUsd,
+      received, receivedUsd, countedUsd: num(r.counted_usd),
       recordedBy: r.recorded_by == null ? '' : String(r.recorded_by),
       recordedAt: r.recorded_at == null ? '' : String(r.recorded_at),
       alsoOrders: Array.isArray(also) ? also.filter((o): o is string => typeof o === 'string') : [],
@@ -97,6 +101,41 @@ export function swapSentence(s: Pick<PaymentSwap, 'network' | 'nativeSpent' | 'n
   return s.nativeSpent != null && s.nativeSymbol
     ? `Swapped ${fmt(s.nativeSpent)} ${s.nativeSymbol} → ${got}`
     : `Swap kept ${got} (no ${s.network === 'sol' ? 'SOL' : 'ETH'} leaving the wallet showed on-chain)`;
+}
+
+/** previewPaymentSwap's row: what counting a swap would do to the order. */
+export type SwapPreview = {
+  countUsd: number | null;
+  /** why it counts nothing; null when it counts */
+  refusal: string | null;
+  overrideUsd: number | null;
+  dueUsd: number | null;
+  receivedAfterUsd: number | null;
+  statusAfter: 'matched' | 'short' | 'over' | null;
+};
+
+export function parseSwapPreview(r: Record<string, unknown> | null | undefined): SwapPreview | null {
+  if (!r) return null;
+  const countUsd = num(r.count_usd);
+  const refusal = typeof r.refusal === 'string' && r.refusal.trim() ? r.refusal.trim() : null;
+  // exactly one of the two: anything else is not the function's answer
+  if ((countUsd == null) === (refusal == null)) return null;
+  const s = r.status_after;
+  return {
+    countUsd, refusal, overrideUsd: num(r.override_usd), dueUsd: num(r.due_usd), receivedAfterUsd: num(r.received_after_usd),
+    statusAfter: s === 'matched' || s === 'short' || s === 'over' ? s : null,
+  };
+}
+
+/** What the operator reads before confirming: the figure, and what it makes of the order. */
+export function swapPreviewSentence(v: SwapPreview): string {
+  if (v.countUsd == null) return v.refusal ?? 'This swap can\'t be counted: set an override.';
+  const counts = `This counts ${fmtUSD(v.countUsd)} as what the customer paid here.`;
+  if (v.overrideUsd != null) return `${counts} The order has an override of ${fmtUSD(v.overrideUsd)}, which still decides what it received.`;
+  if (v.dueUsd == null || v.receivedAfterUsd == null || v.statusAfter == null) return counts;
+  const order = `The order is due ${fmtUSD(v.dueUsd)} and will have received ${fmtUSD(v.receivedAfterUsd)}`;
+  const gap = fmtUSD(Math.abs(v.dueUsd - v.receivedAfterUsd));
+  return `${counts} ${order}: ${v.statusAfter === 'matched' ? 'matched' : `${gap} ${v.statusAfter}`}.`;
 }
 
 /**

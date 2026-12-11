@@ -226,8 +226,8 @@ export async function runAutoRecon(groupBuyId: number, deps: AutoReconDeps): Pro
     if (status === 'verified') {
       push({ kind: repointedFrom ? 'repointed' : 'verified', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `$${res.amountUsd.toFixed(2)} verified on ${where} — ${shortHash(p.tx_hash)}` });
     } else {
-      push({ kind: repointedFrom ? 'repointed' : 'mismatch', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `native ${res.nativeAmount} ${res.nativeSymbol} found on ${where} — needs USD pricing (set an override on the order)` });
-      if (repointedFrom) push({ kind: 'needs_you', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `native ${res.nativeAmount} ${res.nativeSymbol} on ${onMethod.toUpperCase()} needs USD pricing — set an override for the order's TOTAL received` });
+      push({ kind: repointedFrom ? 'repointed' : 'mismatch', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `native ${res.nativeAmount} ${res.nativeSymbol} found on ${where} — needs a USD value (record our swap of it on the order, or set an override)` });
+      if (repointedFrom) push({ kind: 'needs_you', orderNumber: p.order_number, orderId: p.order_id, paymentId: p.payment_id, message: `native ${res.nativeAmount} ${res.nativeSymbol} on ${onMethod.toUpperCase()} needs a USD value — record our swap of it on the order, or set an override for the order's TOTAL received` });
     }
   };
 

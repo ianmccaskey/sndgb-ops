@@ -34,6 +34,7 @@ Key invariants:
 - One quantity basis: `final_count = customer demand + audited admin adjustments`.
 - Orders upsert on `order_number`; re-importing an export refreshes rather than duplicates.
 - Payment overrides require a reason and are written to `audit_log`.
+- A native ETH / SOL payment is worth what our swap of it produced, once the operator confirms the figure under that payment (`1790110300`): the customer's share of the swap, written on the payment by `record_payment_swap`. An override is for when there is no swap to record, and still wins over the sum of payments.
 - Zip codes are text (leading zeros survive); states normalize to 2-letter codes at import.
 - Ordering-app product ids are linked **per campaign** (`campaign_product_links`, `1790101900`): base44 keeps a separate Product record per group buy, so Mixed Buy #5's R30 and Elora & More's R30 are different ids. Imports, the product sync, the shipment push, the order-sheet push and the fulfillment check all resolve the link through the order's own campaign. `products.external_id` is a frozen legacy column — never read or write it.
 

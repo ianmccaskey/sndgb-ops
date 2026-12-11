@@ -14,11 +14,13 @@ import undoPaymentRejection from '@/actions/payments/undoPaymentRejection';
 import recordChainVerification from '@/actions/payments/recordChainVerification';
 import getReceivingWallets from '@/actions/payments/getReceivingWallets';
 import { lookupSwap, lookupTxPayment } from '@/lib/verifyPayment';
+import type { SwapLookupResult } from '@/lib/verifyPayment';
 import listOrderPaymentSwaps from '@/actions/payments/listOrderPaymentSwaps';
+import previewPaymentSwap from '@/actions/payments/previewPaymentSwap';
 import recordPaymentSwap from '@/actions/payments/recordPaymentSwap';
 import removePaymentSwap from '@/actions/payments/removePaymentSwap';
-import { parsePaymentSwaps, swapSentence, swapShortfall } from '@/lib/paymentSwaps';
-import type { PaymentSwap } from '@/lib/paymentSwaps';
+import { parsePaymentSwaps, parseSwapPreview, swapPreviewSentence, swapSentence, swapShortfall } from '@/lib/paymentSwaps';
+import type { PaymentSwap, SwapPreview } from '@/lib/paymentSwaps';
 import { parseReceivingWallets, WALLETS_UNREAD } from '@/lib/receivingWallet';
 import setOrderItemComp from '@/actions/orders/setOrderItemComp';
 import setOrderItemDirectShip from '@/actions/orders/setOrderItemDirectShip';
@@ -436,6 +438,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   const [doUndoRejection] = useMutateAction(undoPaymentRejection);
   const [doRecordVerification] = useMutateAction(recordChainVerification);
   const [doRecordSwap] = useMutateAction(recordPaymentSwap);
+  const [doPreviewSwap] = useMutateAction(previewPaymentSwap);
   const [doRemoveSwap] = useMutateAction(removePaymentSwap);
   // read action invoked imperatively: the wallet a Verify nets against is
   // read at click time, never from a row the sheet loaded earlier
@@ -529,6 +532,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   // recording our swap of a native-coin payment (1790109400)
   const [swapForId, setSwapForId] = useState<number | null>(null);
   const [swapHash, setSwapHash] = useState('');
+  // a swap read on-chain and what it would count as, waiting for the operator's confirm
+  const [swapCheck, setSwapCheck] = useState<{ id: number; swap: SwapLookupResult; preview: SwapPreview } | null>(null);
   const [swapMsg, setSwapMsg] = useState<{ id: number; text: string } | null>(null);
   const [pushMsg, setPushMsg] = useState('');
   const [pushing, setPushing] = useState(false);
@@ -544,7 +549,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
       setRejectingId(null); setRejectReason('');
       setUndoingId(null); setUndoReason('');
       setNewHash(''); setPayMsg(''); setPushMsg('');
-      setSwapForId(null); setSwapHash(''); setSwapMsg(null);
+      setSwapForId(null); setSwapHash(''); setSwapMsg(null); setSwapCheck(null);
       setNewHashMethod(o.payment_rail === 'sol' || o.payment_rail === 'base' ? o.payment_rail : 'eth');
       setCashAmt(''); setCashRef(''); setCashMsg('');
       setCashMethod(o.payment_rail === 'cash' ? 'zelle' : 'other');
@@ -621,7 +626,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
       const wrote = Array.isArray(recorded) ? recorded.length > 0 : !!recorded;
       const nativeOnly = res.amountUsd === 0 && res.nativeAmount != null && res.nativeAmount > 0;
       const message = !wrote ? 'Skipped — the payment is no longer pending on this network, or the order\'s wallet there changed. Reload and verify again.'
-        : nativeOnly ? `Native ${res.nativeAmount} ${res.nativeSymbol} found — needs USD pricing; set an order override below to count it.`
+        : nativeOnly ? `Native ${res.nativeAmount} ${res.nativeSymbol} found, with no USD value yet. Once it is swapped to a stablecoin, record the swap under this payment to count it.`
         : `Verified on-chain: ${fmtUSD(res.amountUsd)}.`;
       // whether the money came from the wallet the member saved (1790107500): evidence on screen only, after the
       // write, never a gate. Not in the returned message: an applied assistant proposal writes that to its audit
@@ -639,49 +644,69 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
     }
   };
 
-  // Our swap of a member's native-coin payment into a stablecoin (1790109400): read on-chain against the
-  // wallet THIS order was told to pay, read at click time like Verify's, and recorded on the payment as
-  // evidence that the money sits in our wallet. It counts nothing: the override still says what the order
-  // received. The function re-proves the wallet under the order's lock and refuses a hash that stands as a
-  // payment anywhere (a swap pasted as one is rejected there first).
-  // Either transaction of a relayed (1inch) swap may be pasted: the lookup finds the other and hands back both
-  // (1790110100), and the one the stablecoin arrived in is recorded as the swap.
-  const recordSwap = async (p: PaymentRow) => {
+  // Our swap of a member's native-coin payment into a stablecoin (1790109400), as that payment's value
+  // (1790110300). Two steps: Check reads the swap on-chain against the wallet THIS order was told to pay, read at
+  // click time like Verify's, and asks the database what it counts as here (the customer's share); the operator
+  // then confirms that figure, and the database works it out again under the order's lock, refusing if it moved.
+  // Either transaction of a relayed (1inch) swap may be pasted (1790110100). A hash that stands as a payment
+  // anywhere is refused: a swap pasted as one is rejected there first.
+  const checkSwap = async (p: PaymentRow, pasted: string) => {
     if (!o) return;
-    const hash = swapHash.trim();
+    const hash = pasted.trim();
     if (!hash) { setSwapMsg({ id: p.id, text: 'Paste the swap transaction first.' }); return; }
-    setSaving(true); setSwapMsg(null);
+    setSaving(true); setSwapMsg(null); setSwapCheck(null);
     try {
       const w = firstRow<{ order_number: string | null; wallets: unknown }>(
         await doReadWallets({ group_buy_id: o.group_buy_id, order_id: o.id, tx_hash: '' }),
       );
       if (!w || w.order_number !== o.order_number) throw new Error(WALLETS_UNREAD);
-      const res = await lookupSwap(p.method, hash, settings, parseReceivingWallets(w.wallets));
-      const out = firstRow<{ payment_id: unknown }>(await doRecordSwap({
+      const swap = await lookupSwap(p.method, hash, settings, parseReceivingWallets(w.wallets), p.tx_hash ?? '');
+      const preview = parseSwapPreview(firstRow<Record<string, unknown>>(await doPreviewSwap({
         payment_id: p.id,
-        tx_hash: res.txHash,
-        sent_tx_hash: res.sentTxHash ?? '',
-        expected_wallet: res.wallet.address,
-        native_spent: res.nativeSpent != null ? String(res.nativeSpent) : '',
-        received: JSON.stringify(res.received),
-        actor: userName,
-      }));
-      if (!out) throw new Error('The swap was not recorded: reload the order and try again.');
-      setSwapMsg({ id: p.id, text: `${swapSentence(res)} into ${res.wallet.label}. Recorded.` });
-      setSwapForId(null); setSwapHash('');
-      reloadSwaps();
+        tx_hash: swap.txHash,
+        native_spent: swap.nativeSpent != null ? String(swap.nativeSpent) : '',
+        received_usd: swap.receivedUsd,
+      })));
+      if (!preview) throw new Error('Could not work out what this swap counts as: reload the order and try again.');
+      setSwapCheck({ id: p.id, swap, preview });
     } catch (e: unknown) {
       setSwapMsg({ id: p.id, text: e instanceof Error ? e.message : 'The swap could not be read.' });
     } finally {
       setSaving(false);
     }
   };
-  const removeSwap = async (p: PaymentRow) => {
+  const recordSwap = async (p: PaymentRow) => {
+    if (!swapCheck || swapCheck.id !== p.id) return;
+    const { swap, preview } = swapCheck;
     setSaving(true); setSwapMsg(null);
     try {
+      const out = firstRow<{ payment_id: unknown }>(await doRecordSwap({
+        payment_id: p.id,
+        tx_hash: swap.txHash,
+        sent_tx_hash: swap.sentTxHash ?? '',
+        expected_wallet: swap.wallet.address,
+        native_spent: swap.nativeSpent != null ? String(swap.nativeSpent) : '',
+        received: JSON.stringify(swap.received),
+        count_usd: preview.countUsd != null ? String(preview.countUsd) : '',
+        actor: userName,
+      }));
+      if (!out) throw new Error('The swap was not recorded: reload the order and try again.');
+      setSwapMsg({ id: p.id, text: preview.countUsd != null ? `Recorded. This payment now counts ${fmtUSD(preview.countUsd)} from the swap.` : 'Recorded, without counting it.' });
+      setSwapForId(null); setSwapHash(''); setSwapCheck(null);
+      reloadSwaps(); reloadPayments(); reloadOrder();
+    } catch (e: unknown) {
+      setSwapCheck(null);
+      setSwapMsg({ id: p.id, text: e instanceof Error ? e.message : 'The swap could not be recorded.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+  const removeSwap = async (p: PaymentRow) => {
+    setSaving(true); setSwapMsg(null); setSwapCheck(null);
+    try {
       await doRemoveSwap({ payment_id: p.id, actor: userName });
-      setSwapMsg({ id: p.id, text: 'Swap removed from this payment.' });
-      reloadSwaps();
+      setSwapMsg({ id: p.id, text: 'Swap removed from this payment. Anything it counted is taken back off the order.' });
+      reloadSwaps(); reloadPayments(); reloadOrder();
     } catch (e: unknown) {
       setSwapMsg({ id: p.id, text: e instanceof Error ? e.message : 'The swap could not be removed.' });
     } finally {
@@ -2358,13 +2383,14 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                           )}
                         </div>
                         {p.native_symbol && p.value_at_pay_usd == null && p.status !== 'rejected' && o.override_usd == null && (
-                          <div className="text-xs text-amber-300">This payment includes native {p.native_symbol} with no USD value yet. To count it, set an override below for the order's TOTAL received USD — all payments combined (the override replaces, not adds to, the verified sum).</div>
+                          <div className="text-xs text-amber-300">This payment includes native {p.native_symbol} with no USD value yet. To count it, swap it to a stablecoin and record the swap here. Or set an override below for the order's TOTAL received USD: all payments combined (it replaces the sum of payments, it does not add to it).</div>
                         )}
                         {p.tx_hash && <div><TxHash method={p.method} hash={p.tx_hash} /></div>}
                         {(() => {
-                          // our swap of this payment's native coin (1790109400): evidence the money is in our wallet
+                          // our swap of this payment's native coin (1790109400), and what it counts as here (1790110300)
                           const sw = swaps.get(String(p.id));
-                          const canRecord = !!p.native_symbol && p.status !== 'rejected' && ['eth', 'base', 'sol'].includes(p.method);
+                          const canRecord = !!p.native_symbol && (p.status === 'verified' || p.status === 'mismatch') && ['eth', 'base', 'sol'].includes(p.method);
+                          const check = canRecord && swapCheck && swapCheck.id === p.id ? swapCheck : null;
                           const msg = swapMsg && swapMsg.id === p.id ? swapMsg.text : '';
                           if (!sw && !canRecord && !msg) return null;
                           const walletHref = sw ? addressExplorerUrl(sw.network, sw.wallet) : null;
@@ -2396,12 +2422,24 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                                   {sw.standingPayment && (
                                     <div className="text-amber-300">This swap's hash also stands as a payment on {sw.standingPayment}. It is our swap, not a customer's money: reject that payment (reason required).</div>
                                   )}
-                                  <div className="text-muted-foreground">Shown only: the override below still says what the order received.</div>
-                                  {swapForId !== p.id && (
+                                  {sw.countedUsd != null ? (
+                                    <div className="text-emerald-300">
+                                      Counts {fmtUSD(sw.countedUsd)} as this payment's value.
+                                      {o.override_usd != null && <span className="text-amber-300"> The override of {fmtUSD(o.override_usd)} below still decides what the order received.</span>}
+                                    </div>
+                                  ) : (
+                                    <div className="text-muted-foreground">Shown only: it does not count toward the order.</div>
+                                  )}
+                                  {swapForId !== p.id && !check && (
                                     <div className="flex gap-2">
+                                      {canRecord && sw.countedUsd == null && (
+                                        <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={saving} onClick={() => checkSwap(p, sw.txHash)}>
+                                          Count this swap
+                                        </Button>
+                                      )}
                                       {canRecord && (
                                         <Button size="sm" variant="ghost" className="h-6 px-2 text-xs" disabled={saving}
-                                          onClick={() => { setSwapForId(p.id); setSwapHash(''); setSwapMsg(null); }}>
+                                          onClick={() => { setSwapForId(p.id); setSwapHash(''); setSwapMsg(null); setSwapCheck(null); }}>
                                           Replace
                                         </Button>
                                       )}
@@ -2414,16 +2452,34 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                               )}
                               {!sw && canRecord && swapForId !== p.id && (
                                 <Button size="sm" variant="outline" className="h-6 px-2 text-xs" disabled={saving}
-                                  onClick={() => { setSwapForId(p.id); setSwapHash(''); setSwapMsg(null); }}>
+                                  onClick={() => { setSwapForId(p.id); setSwapHash(''); setSwapMsg(null); setSwapCheck(null); }}>
                                   Record our swap of this {p.native_symbol}
                                 </Button>
                               )}
                               {canRecord && swapForId === p.id && (
                                 <div className="flex gap-2">
                                   <Input placeholder={`Swap transaction (${p.method.toUpperCase()}) that turned this ${p.native_symbol} into USDC / USDT`} value={swapHash}
-                                    onChange={e => setSwapHash(e.target.value)} className="h-7 flex-1 font-mono text-xs" />
-                                  <Button size="sm" className="h-7 text-xs" disabled={saving} onClick={() => recordSwap(p)}>Check and record</Button>
-                                  <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => setSwapForId(null)}>Cancel</Button>
+                                    onChange={e => { setSwapHash(e.target.value); setSwapCheck(null); }} className="h-7 flex-1 font-mono text-xs" />
+                                  <Button size="sm" variant={check ? 'outline' : 'default'} className="h-7 text-xs" disabled={saving} onClick={() => checkSwap(p, swapHash)}>Check</Button>
+                                  <Button size="sm" variant="ghost" className="h-7 text-xs" onClick={() => { setSwapForId(null); setSwapCheck(null); }}>Cancel</Button>
+                                </div>
+                              )}
+                              {check && (
+                                <div className="rounded border border-cyan-400/40 bg-cyan-400/5 px-2 py-1.5 space-y-1">
+                                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <span className="font-medium">{swapSentence(check.swap)}</span>
+                                    <TxHash method={check.swap.network} hash={check.swap.txHash} />
+                                  </div>
+                                  <div className={check.preview.countUsd == null ? 'text-amber-300' : 'text-foreground'}>{swapPreviewSentence(check.preview)}</div>
+                                  <div className="flex gap-2">
+                                    {/* a swap that counts nothing never replaces one that counts: remove that one first */}
+                                    {(check.preview.countUsd != null || sw?.countedUsd == null) && (
+                                      <Button size="sm" className="h-7 text-xs" disabled={saving} onClick={() => recordSwap(p)}>
+                                        {check.preview.countUsd != null ? `Count ${fmtUSD(check.preview.countUsd)}` : 'Record without counting'}
+                                      </Button>
+                                    )}
+                                    <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={saving} onClick={() => setSwapCheck(null)}>Not now</Button>
+                                  </div>
                                 </div>
                               )}
                               {msg && <div className="text-muted-foreground">{msg}</div>}
@@ -2495,6 +2551,9 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                         <Button size="sm" variant="destructive" className="h-8 text-xs" disabled={saving} onClick={() => rejectPayment(p)}>Confirm</Button>
                         <Button size="sm" variant="ghost" className="h-8 text-xs" onClick={() => setRejectingId(null)}>Cancel</Button>
                       </div>
+                    )}
+                    {rejectingId === p.id && swaps.get(String(p.id))?.countedUsd != null && (
+                      <div className="text-xs text-amber-300 mt-1">Rejecting it also removes the swap recorded here and the {fmtUSD(swaps.get(String(p.id))?.countedUsd)} it counts.</div>
                     )}
                   </div>
                 ))}

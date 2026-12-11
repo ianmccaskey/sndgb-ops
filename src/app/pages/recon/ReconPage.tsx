@@ -148,7 +148,7 @@ export function ReconPage() {
       setVerifying(v => ({
         ...v,
         [p.payment_id]: !wrote ? 'skipped — no longer pending, or the order\'s wallet changed; reload and verify again'
-          : nativeOnly ? `native ${res.nativeAmount} ${res.nativeSymbol} — needs USD pricing`
+          : nativeOnly ? `native ${res.nativeAmount} ${res.nativeSymbol} — needs a USD value: record our swap of it on the order`
           : 'done',
       }));
     } catch (e: unknown) {
@@ -387,7 +387,7 @@ export function ReconPage() {
                       <span className="inline-flex items-center gap-1">
                         <StatusPill value={r.recon_status} />
                         {r.native_unpriced && (
-                          <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase" title={`Customer paid in native ${r.native_unpriced} — coin amount recorded, needs pricing. Open the order and set an override for the TOTAL received USD (override replaces the verified sum).`}>
+                          <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase" title={`Customer paid in native ${r.native_unpriced} — coin amount recorded, no USD value yet. Open the order and record our swap of it to a stablecoin, or set an override for the TOTAL received USD (an override replaces the sum of payments).`}>
                             native {r.native_unpriced}
                           </span>
                         )}

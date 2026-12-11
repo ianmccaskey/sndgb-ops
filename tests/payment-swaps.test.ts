@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { lookupSwap, lookupTxPayment, swapFromTransfers } from '../src/lib/verifyPayment';
 import { fusionEthTaken, fusionFills, fusionOrdersPlaced } from '../src/lib/relayedSwap';
 import type { EvmLog } from '../src/lib/relayedSwap';
-import { parsePaymentSwaps, swapSentence, swapShortfall } from '../src/lib/paymentSwaps';
+import { parsePaymentSwaps, parseSwapPreview, swapPreviewSentence, swapSentence, swapShortfall } from '../src/lib/paymentSwaps';
 import type { ReceivingWallet } from '../src/lib/receivingWallet';
 import type { NetTransfer } from '../src/lib/txNet';
 
@@ -107,7 +107,7 @@ describe('parsePaymentSwaps', () => {
     }]);
     expect(m.get('2196')).toEqual({
       network: 'sol', txHash: '5bsBX5', sentTxHash: null, wallet: SOL_W, nativeSymbol: 'SOL', nativeSpent: 3.291051994,
-      received: [{ token: 'USDC', amount: 200.134196 }], receivedUsd: 200.134196, recordedBy: 'Ian McCaskey',
+      received: [{ token: 'USDC', amount: 200.134196 }], receivedUsd: 200.134196, countedUsd: null, recordedBy: 'Ian McCaskey',
       recordedAt: '2026-12-07T00:10:00Z', alsoOrders: [], sharedNative: 3.289041994, standingPayment: null,
     });
   });
@@ -177,6 +177,8 @@ const T_TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df5
 const T_FILLED = '0xfec331350fce78ba658e082a71da20ac9f8d798a99b3c79681c8440cbfe77e07';
 const T_CREATED = '0x283d7294adf3707552a0898f20486ec8259aa76a7911d7e12229462afe5d3268';
 const AT = '2026-12-11T17:01:59.000Z';
+/** the customer's own 0.30600606 ETH, an hour before the swap */
+const PAID = '0x778bfa85d6d9e22d3bf3ff9ecf220af52c5ca763474fd0ffd861a229022ec939';
 
 const pad = (a: string) => a.toLowerCase().replace(/^0x/, '').padStart(64, '0');
 const num = (n: bigint) => n.toString(16).padStart(64, '0');
@@ -209,7 +211,8 @@ const KEYS = { moralis_api_key: 'KEY' };
 const realFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = realFetch; });
 /** Moralis over these transactions: by hash, a wallet's own history, and its token transfers. */
-function chain(txs: ReturnType<typeof sendTx>[], opts: { cursor?: string | null } = {}): string[] {
+function chain(sent: ReturnType<typeof sendTx>[], opts: { cursor?: string | null; paidAt?: string } = {}): string[] {
+  const txs = [...sent, sendTx({ hash: PAID, from_address: CUSTOMER, to_address: OUR_W.toLowerCase(), value: '306006060000000000', logs: [], block_timestamp: opts.paidAt ?? '2026-12-11T16:06:59.000Z' })];
   const calls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = new URL(String(input));
@@ -254,11 +257,11 @@ describe('a relayed (1inch Fusion) swap', () => {
   for (const [what, pasted] of [['the fill', FILL], ['our own send', SEND]] as const) {
     test(`pasting ${what} reads the whole swap, recorded under the fill`, async () => {
       chain([sendTx(), fillTx()]);
-      const r = await lookupSwap('eth', pasted.toUpperCase().replace('0X', '0x'), KEYS, ethWallets);
+      const r = await lookupSwap('eth', pasted.toUpperCase().replace('0X', '0x'), KEYS, ethWallets, PAID);
       expect(r).toEqual({
         network: 'eth', nativeSymbol: 'ETH', nativeSpent: 0.306006, received: [{ token: 'USDC', amount: 440.045021 }], receivedUsd: 440.045021,
         wallet: { address: OUR_W, source: 'order', label: expect.stringContaining("this order's ETH wallet") },
-        txHash: FILL, sentTxHash: SEND,
+        txHash: FILL, sentTxHash: SEND, at: AT,
       });
     });
   }
@@ -267,20 +270,20 @@ describe('a relayed (1inch Fusion) swap', () => {
     const plain = { ...fillTx({ from_address: CUSTOMER, logs: [transfer(USDC, CUSTOMER, OUR_W, 440045021n)] }), hash: '0x' + 'a1'.repeat(32) };
     const theirs = { ...fillTx({ logs: [transfer(USDC, PAYOUT, OUR_W, 440045021n), filled(OTHER_ORDER)] }), hash: '0x' + 'a2'.repeat(32) };
     chain([sendTx(), plain, theirs]);
-    await expect(lookupSwap('eth', plain.hash, KEYS, ethWallets)).rejects.toThrow(/fills no 1inch order that wallet placed.*add it as a payment instead/);
-    await expect(lookupSwap('eth', theirs.hash, KEYS, ethWallets)).rejects.toThrow(/fills no 1inch order that wallet placed/);
+    await expect(lookupSwap('eth', plain.hash, KEYS, ethWallets, PAID)).rejects.toThrow(/fills no 1inch order that wallet placed.*add it as a payment instead/);
+    await expect(lookupSwap('eth', theirs.hash, KEYS, ethWallets, PAID)).rejects.toThrow(/fills no 1inch order that wallet placed/);
     // our send pasted while only customers' money arrived: never matched to it by time or amount
-    await expect(lookupSwap('eth', SEND, KEYS, ethWallets)).rejects.toThrow(/no stablecoin has arrived from that order yet/);
+    await expect(lookupSwap('eth', SEND, KEYS, ethWallets, PAID)).rejects.toThrow(/no stablecoin has arrived from that order yet/);
   });
 
   test('a send our wallet did not sign proves nothing, though it names our wallet as maker', async () => {
     chain([sendTx({ from_address: CUSTOMER }), fillTx()]);
-    await expect(lookupSwap('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/fills no 1inch order/);
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).rejects.toThrow(/fills no 1inch order/);
   });
 
   test('a search that could not finish is never read as "not ours"', async () => {
     chain([fillTx()], { cursor: 'more' });
-    await expect(lookupSwap('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/could not be checked/);
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).rejects.toThrow(/could not be checked/);
     await expect(lookupTxPayment('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/could not be checked/);
   });
 
@@ -294,8 +297,8 @@ describe('a relayed (1inch Fusion) swap', () => {
     const both = fillTx();
     both.logs = [...both.logs, transfer(USDC, RESOLVER, OUR_W, 200000000n), filled(OTHER_ORDER)];
     chain([sendTx(), both]);
-    await expect(lookupSwap('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/paid this order's ETH wallet .* more than once.*may be a customer's payment/);
-    await expect(lookupSwap('eth', SEND, KEYS, ethWallets)).rejects.toThrow(/more than once/);
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).rejects.toThrow(/paid this order's ETH wallet .* more than once.*may be a customer's payment/);
+    await expect(lookupSwap('eth', SEND, KEYS, ethWallets, PAID)).rejects.toThrow(/more than once/);
     const r = await lookupTxPayment('eth', FILL, KEYS, ethWallets);
     expect(r.needsPerson).toMatch(/some or all of the 640.045021 USDC .* may be a customer's/);
   });
@@ -306,14 +309,14 @@ describe('a relayed (1inch Fusion) swap', () => {
     chain([sendTx({ from_address: SETTINGS_W.toLowerCase(), logs: [created(SETTINGS_W)] }), both]);
     const r = await lookupTxPayment('eth', FILL, KEYS, ethWallets);
     expect(r.needsPerson).toMatch(/some or all of the 440.045021 USDC .* may be a customer's/);
-    await expect(lookupSwap('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/fills no 1inch order that wallet placed/);
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).rejects.toThrow(/fills no 1inch order that wallet placed/);
   });
 
   test("a customer's order filled beside ours, paying someone else, leaves our swap readable", async () => {
     const both = fillTx();
     both.logs = [...both.logs, transfer(USDC, RESOLVER, CUSTOMER, 200000000n), filled(OTHER_ORDER)];
     chain([sendTx(), both]);
-    expect((await lookupSwap('eth', FILL, KEYS, ethWallets)).receivedUsd).toBe(440.045021);
+    expect((await lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).receivedUsd).toBe(440.045021);
   });
 
   test('so is one another wallet of ours placed', async () => {
@@ -338,9 +341,55 @@ describe('a relayed (1inch Fusion) swap', () => {
 
   test('a swap made in one transaction still reads as before, with no send beside it', async () => {
     chain([fillTx({ from_address: OUR_W.toLowerCase(), value: '306006000000000000', logs: [transfer(USDC, RESOLVER, OUR_W, 440045021n)] })]);
-    const r = await lookupSwap('eth', FILL, KEYS, ethWallets);
+    const r = await lookupSwap('eth', FILL, KEYS, ethWallets, PAID);
     expect(r.nativeSpent).toBe(0.306006);
     expect(r.txHash).toBe(FILL);
     expect(r.sentTxHash).toBeNull();
+  });
+});
+
+describe('a swap counts as the payment it converted (1790110300)', () => {
+  test('one made before the payment arrived did not convert it', async () => {
+    chain([sendTx(), fillTx()], { paidAt: '2026-12-11T17:02:11.000Z' });
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).rejects.toThrow(/made before this payment arrived/);
+  });
+
+  test("a relayed swap is as old as our send, not its fill", async () => {
+    chain([sendTx({ block_timestamp: '2026-12-11T16:00:00.000Z' }), fillTx()]);
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).rejects.toThrow(/made before this payment arrived/);
+    await expect(lookupSwap('eth', SEND, KEYS, ethWallets, PAID)).rejects.toThrow(/made before this payment arrived/);
+  });
+
+  test('one in the very block the payment landed in is taken', async () => {
+    chain([sendTx(), fillTx()], { paidAt: AT });
+    expect((await lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).receivedUsd).toBe(440.045021);
+  });
+
+  test('a time the chain does not give is a retry, never a pass', async () => {
+    chain([fillTx({ from_address: OUR_W.toLowerCase(), value: '306006000000000000', logs: [transfer(USDC, RESOLVER, OUR_W, 440045021n)] })], { paidAt: '' });
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets, PAID)).rejects.toThrow(/Could not read when/);
+  });
+
+  const row = { count_usd: '440.05', native_counted: '0.306006', refusal: null, override_usd: null, due_usd: '440.00', received_after_usd: '440.05', status_after: 'matched' };
+  test('the operator reads the figure and what it makes of the order before confirming', () => {
+    const say = (over: Record<string, unknown> = {}) => swapPreviewSentence(parseSwapPreview({ ...row, ...over })!);
+    expect(say()).toBe('This counts $440.05 as what the customer paid here. The order is due $440.00 and will have received $440.05: matched.');
+    expect(say({ count_usd: '430', received_after_usd: '430', status_after: 'short' })).toContain(': $10.00 short.');
+    expect(say({ count_usd: '452.5', received_after_usd: '452.5', status_after: 'over' })).toContain(': $12.50 over.');
+    expect(say({ override_usd: '440' })).toContain('an override of $440.00, which still decides');
+    expect(say({ due_usd: null, received_after_usd: null, status_after: null })).toBe('This counts $440.05 as what the customer paid here.');
+    expect(say({ count_usd: null, refusal: 'All the ETH this swap spent is already recorded on 2026-E2-036.', status_after: null })).toBe('All the ETH this swap spent is already recorded on 2026-E2-036.');
+  });
+
+  test('an answer that is neither a figure nor a reason is not one', () => {
+    expect(parseSwapPreview(null)).toBeNull();
+    expect(parseSwapPreview({})).toBeNull();
+    expect(parseSwapPreview({ ...row, refusal: 'both' })).toBeNull();
+  });
+
+  test('the sheet knows a counted swap from one shown only', () => {
+    const base = { payment_id: 1, network: 'eth', tx_hash: '#0xe0', wallet: '#0xb7', received: [{ token: 'USDC', amount: 440.045021 }], received_usd: '440.045021' };
+    expect(parsePaymentSwaps([{ ...base, counted_usd: '440.05' }]).get('1')?.countedUsd).toBe(440.05);
+    expect(parsePaymentSwaps([{ ...base, counted_usd: null }]).get('1')?.countedUsd).toBeNull();
   });
 });

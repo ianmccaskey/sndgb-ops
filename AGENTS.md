@@ -601,8 +601,8 @@ where the code fails to honour one; do not propose replacing the decision.
   `needsPerson`: no caller records it (the pass lists it under "needs
   you", Verify leaves it pending). Flag a reader that sums inbound
   transfers or records a `needsPerson` result.
-  **Our swap of a member's native-coin payment is shown, never counted**
-  (`1790109400`, Ian 2026-12-06: a member paid in native SOL, he swapped
+  **Our swap of a member's native-coin payment counts as that payment, once
+  the operator confirms it** (`1790109400`, Ian 2026-12-06: a member paid in native SOL, he swapped
   it to USDC, "I want to be able to easily see the swap to confirm that
   money is in our wallet"). The order sheet's "Record our swap" on a
   payment that brought in native ETH or SOL reads the swap on-chain
@@ -612,9 +612,25 @@ where the code fails to honour one; do not propose replacing the decision.
   in `public.payment_swaps` only through `record_payment_swap` /
   `remove_payment_swap` (42001, the wallet re-proved, audited). A hash
   that stands as a payment on any order is refused: a swap pasted as a
-  payment is rejected there first. The override still says what the
-  order received; no recon, P&L, rail card, pass or assistant reads a
-  swap. A RELAYED swap counts as ours too (`1790110100`, Ian 2026-12-11,
+  payment is rejected there first. Since `1790110300` (Ian 2026-12-11: "is
+  it possible to have swaps get the place of payments rather than having to
+  override?", then "Yes, build it") it COUNTS: the order sheet's Check shows
+  the figure and what it makes of the order (`payment_swap_preview`), and the
+  operator's confirm passes it back as `p_count_usd`, refused if it moved.
+  The figure is the customer's share only (`payment_swap_share`, the one
+  rule): the stablecoins the swap kept x the coin this payment sent / the
+  coin the swap spent, never more coin than the swap has left after the other
+  payments it converted, so a swap never counts more than it produced. A
+  swap made before the payment arrived is refused. It is written on the
+  payment itself (`verified`, `amount_usd` = its own stablecoins + the share,
+  `value_at_pay_usd` = the share), so every reader of payments is unchanged
+  and none reads a swap; a standing override still wins, removing the swap
+  takes it back, and rejecting the payment drops it (trigger
+  `payments_swap_guard`, which also refuses any other change of a counted
+  payment's money and any verifying of a payment whose hash is a recorded
+  swap). Nothing counts without the click: no pass finds, records or counts a
+  swap. One with no figure passed (recorded before, or whose spend the chain
+  does not show) is shown only. A RELAYED swap counts as ours too (`1790110100`, Ian 2026-12-11,
   after 2026-E2-215's 1inch swap was refused as "not signed by" the
   wallet: "Yes, change it"): 1inch Fusion takes our ETH in one transaction
   the wallet signs and a resolver sends the stablecoin in another. Either
@@ -628,8 +644,10 @@ where the code fails to honour one; do not propose replacing the decision.
   paid the wallet more than once is put to a person by both (one resolver
   transaction can fill our order and a customer's); a search that
   could not finish is an error, never "not ours". Other relayed services
-  are refused. Flag a reader that counts one, a writer other than the two
-  functions, or a pair matched without the order hash.
+  are refused. Flag a reader that sums swaps beside payments, a writer of a
+  swap or of `value_at_pay_usd` other than these functions, a count without
+  the operator's confirm or beyond the customer's share, or a pair matched
+  without the order hash.
   **Money in a buy's wallet with no hash pasted is listed, never matched**
   (`1790110000`, Ian 2026-12-09, after 860 PYUSD for 2026-E2-134 sat in the
   Solana wallet unseen because nobody pasted its hash: "Yes, build it").
