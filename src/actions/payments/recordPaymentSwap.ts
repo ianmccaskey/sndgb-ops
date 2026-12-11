@@ -12,7 +12,10 @@ import { action } from '@uibakery/data';
  * payment's network, refuses a hash that stands as a payment on any order or
  * is the payment's own, and audits `payment_swap_recorded`. `received` is the
  * lookup's stablecoins as JSON text ([{token, amount}]); `native_spent` is
- * blank when the chain showed none. Every refusal RAISEs a plain sentence.
+ * blank when the chain showed none. `sent_tx_hash` is a relayed (1inch
+ * Fusion) swap's other half, our own transaction that sent the ETH
+ * (1790110100); blank for a swap made in one, and held to the same refusals.
+ * Every refusal RAISEs a plain sentence.
  */
 function recordPaymentSwap() {
   return action('recordPaymentSwap', 'SQL', {
@@ -25,7 +28,8 @@ function recordPaymentSwap() {
         {{params.expected_wallet}}::text,
         NULLIF({{params.native_spent}}::text, '')::numeric,
         {{params.received}}::text::jsonb,
-        {{params.actor}}::text
+        {{params.actor}}::text,
+        NULLIF({{params.sent_tx_hash}}::text, '')
       ) r
     `,
   });

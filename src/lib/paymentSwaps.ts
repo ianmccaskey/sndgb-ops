@@ -13,7 +13,10 @@ import { NATIVE_DUST } from '@/lib/txNet';
 
 export type PaymentSwap = {
   network: 'eth' | 'base' | 'sol';
+  /** the transaction the stablecoin arrived in */
   txHash: string;
+  /** a relayed swap's other half (1790110100): our own transaction that sent the ETH; null for a swap made in one */
+  sentTxHash: string | null;
   /** the receiving wallet the swap was read against */
   wallet: string;
   nativeSymbol: 'ETH' | 'SOL' | null;
@@ -37,7 +40,7 @@ export type PaymentSwap = {
 };
 
 type Row = {
-  payment_id?: unknown; network?: unknown; tx_hash?: unknown; wallet?: unknown; native_symbol?: unknown;
+  payment_id?: unknown; network?: unknown; tx_hash?: unknown; sent_tx_hash?: unknown; wallet?: unknown; native_symbol?: unknown;
   native_spent?: unknown; received?: unknown; received_usd?: unknown; recorded_by?: unknown; recorded_at?: unknown;
   also_orders?: unknown; shared_native?: unknown; standing_payment?: unknown;
 };
@@ -72,7 +75,7 @@ export function parsePaymentSwaps(rows: Row[]): Map<string, PaymentSwap> {
     if (received.length === 0) continue;
     const also = json(r.also_orders);
     out.set(id, {
-      network, txHash, wallet,
+      network, txHash, sentTxHash: dbText(r.sent_tx_hash).trim() || null, wallet,
       nativeSymbol: r.native_symbol === 'ETH' || r.native_symbol === 'SOL' ? r.native_symbol : null,
       nativeSpent: num(r.native_spent),
       received, receivedUsd,

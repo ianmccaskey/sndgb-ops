@@ -644,6 +644,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   // evidence that the money sits in our wallet. It counts nothing: the override still says what the order
   // received. The function re-proves the wallet under the order's lock and refuses a hash that stands as a
   // payment anywhere (a swap pasted as one is rejected there first).
+  // Either transaction of a relayed (1inch) swap may be pasted: the lookup finds the other and hands back both
+  // (1790110100), and the one the stablecoin arrived in is recorded as the swap.
   const recordSwap = async (p: PaymentRow) => {
     if (!o) return;
     const hash = swapHash.trim();
@@ -657,7 +659,8 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
       const res = await lookupSwap(p.method, hash, settings, parseReceivingWallets(w.wallets));
       const out = firstRow<{ payment_id: unknown }>(await doRecordSwap({
         payment_id: p.id,
-        tx_hash: hash,
+        tx_hash: res.txHash,
+        sent_tx_hash: res.sentTxHash ?? '',
         expected_wallet: res.wallet.address,
         native_spent: res.nativeSpent != null ? String(res.nativeSpent) : '',
         received: JSON.stringify(res.received),
@@ -2374,6 +2377,12 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                                     <span className="font-medium text-emerald-300">{swapSentence(sw)}</span>
                                     <TxHash method={sw.network} hash={sw.txHash} />
                                   </div>
+                                  {sw.sentTxHash && (
+                                    <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
+                                      <span>made through 1inch: our {p.native_symbol ?? 'ETH'} left in</span>
+                                      <TxHash method={sw.network} hash={sw.sentTxHash} />
+                                    </div>
+                                  )}
                                   <div className="flex flex-wrap items-center gap-x-2 text-muted-foreground">
                                     <span>into our wallet</span>
                                     <span className="font-mono text-foreground" title={sw.wallet}>{shortHash(sw.wallet, 6, 4)}</span>

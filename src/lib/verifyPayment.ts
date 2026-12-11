@@ -23,18 +23,24 @@
  * ours signed, or in which money came into the receiving wallet FROM
  * another wallet of ours whoever signed (a relayer, an approved spender) —
  * money moved between our own wallets, which with a buy's own wallet beside
- * the Settings one a member could otherwise claim; and one in which the
- * wallet's own stablecoins left (a conversion of our money — it counts $0).
+ * the Settings one a member could otherwise claim; one in which the
+ * wallet's own stablecoins left (a conversion of our money — it counts $0);
+ * and the fill of a 1inch Fusion order the receiving wallet placed
+ * (src/lib/relayedSwap.ts, 1790110100) — our own swap, though a resolver
+ * signed it and the stablecoin came from a stranger.
  *
  * Throws with an operator-readable message on every failure mode (missing
  * key or wallet, tx not found, failed on-chain, nothing kept by the
  * wallet) — callers surface it verbatim.
  */
 
-import { getEvmTx } from '@/lib/moralis';
+import { getEvmTx, listEvmInbound, listEvmSentTo } from '@/lib/moralis';
+import type { EvmTx } from '@/lib/moralis';
 import { getSolTx } from '@/lib/helius';
+import { FUSION_FACTORY, fusionEthTaken, fusionFills, fusionOrdersPlaced } from '@/lib/relayedSwap';
+import type { FusionOrder } from '@/lib/relayedSwap';
 import { NATIVE_DUST, netForWallet, STABLES } from '@/lib/txNet';
-import type { NetTransfer, TxGain } from '@/lib/txNet';
+import type { NetTransfer, TxGain, WalletNet } from '@/lib/txNet';
 import { isWalletNetwork, missingWalletMessage, shortAddress, walletLabel, WALLETS_UNREAD } from '@/lib/receivingWallet';
 import type { ReceivingWallet, ReceivingWallets, WalletNetwork } from '@/lib/receivingWallet';
 
@@ -214,11 +220,72 @@ async function readTx(method: string, txHash: string, settings: Record<string, s
     const tx = await getSolTx(key, txHash);
     return { network: method, wallet, transfers: tx.transfers as NetTransfer[], signers: tx.signers };
   }
+  const key = moralisKey(settings);
+  const wallet = walletToCheck(method, wallets);
+  const evm = await getEvmTx(key, method, txHash);
+  return { network: method, wallet, transfers: evm.transfers as NetTransfer[], signers: evm.signers, evm };
+}
+
+function moralisKey(settings: Record<string, string>): string {
   const key = settings.moralis_api_key;
   if (!key) throw new Error('Set the Moralis API key in Settings first.');
-  const wallet = walletToCheck(method, wallets);
-  const tx = await getEvmTx(key, method, txHash);
-  return { network: method, wallet, transfers: tx.transfers as NetTransfer[], signers: tx.signers };
+  return key;
+}
+
+/** How far apart our send and its fill may be: a Fusion order is filled within minutes or expires. */
+const RELAY_WINDOW_MS = 24 * 3600_000;
+/** How many of the wallet's own transactions one search reads in full before it gives up. */
+const RELAY_MAX_READS = 25;
+const shiftIso = (iso: string, ms: number) => new Date(Date.parse(iso) + ms).toISOString();
+
+type OurSend = { hash: string; maker: string; order: FusionOrder };
+
+/**
+ * The send of OURS that placed an order `fill` filled, or null when none of
+ * `makers` (wallets of ours) placed one. Looked for among what each wallet
+ * itself sent to 1inch's factory in the day before the fill, and proved by
+ * the order hash in each one's own logs. A search that could not finish
+ * throws: "we did not place it" is only ever said after looking at all of them.
+ */
+async function findOurSend(key: string, network: 'eth' | 'base', makers: string[], fill: EvmTx): Promise<OurSend | null> {
+  const filled = new Set(fusionFills(fill.logs));
+  if (filled.size === 0) return null;
+  const unfinished = () => new Error('This is a 1inch swap, and whether one of our wallets placed it could not be checked. Try again in a minute.');
+  if (!fill.at || !Number.isFinite(Date.parse(fill.at))) throw unfinished();
+  // a minute past the fill: the send may share its block, so its very second
+  const since = shiftIso(fill.at, -RELAY_WINDOW_MS);
+  const until = shiftIso(fill.at, 60_000);
+  let finished = true;
+  for (const maker of new Set(makers.map(a => a.trim().toLowerCase()).filter(Boolean))) {
+    const sent = await listEvmSentTo(key, network, maker, FUSION_FACTORY, since, until);
+    for (const hash of sent.hashes.slice(0, RELAY_MAX_READS)) {
+      const tx = await getEvmTx(key, network, hash);
+      if (!tx.signers.includes(maker)) continue;
+      const order = fusionOrdersPlaced(tx.logs, maker).find(o => filled.has(o.orderHash));
+      if (order) return { hash, maker, order };
+    }
+    if (!sent.complete || sent.hashes.length > RELAY_MAX_READS) finished = false;
+  }
+  if (!finished) throw unfinished();
+  return null;
+}
+
+/** The transaction that filled one of `orders`, among the stablecoins that reached the wallet in the day after our send; null when none has yet. */
+async function findFill(key: string, network: 'eth' | 'base', wallet: string, send: EvmTx, orders: FusionOrder[]): Promise<{ hash: string; tx: EvmTx; order: FusionOrder } | null> {
+  if (!send.at || !Number.isFinite(Date.parse(send.at))) return null;
+  const until = shiftIso(send.at, RELAY_WINDOW_MS);
+  const inbound = await listEvmInbound(key, network, wallet, send.at);
+  const hashes = [...new Set(inbound.hints
+    .filter(h => STABLES.has(h.token) && h.at != null && Date.parse(h.at) <= Date.parse(until))
+    .sort((a, b) => Date.parse(a.at ?? '') - Date.parse(b.at ?? ''))
+    .map(h => h.hash))];
+  for (const hash of hashes.slice(0, RELAY_MAX_READS)) {
+    const tx = await getEvmTx(key, network, hash);
+    const filled = fusionFills(tx.logs);
+    const order = orders.find(o => filled.includes(o.orderHash));
+    if (order) return { hash, tx, order };
+  }
+  return null;
 }
 
 export async function lookupTxPayment(
@@ -228,7 +295,19 @@ export async function lookupTxPayment(
   wallets: ReceivingWallets | null,
 ): Promise<TxLookupResult> {
   const tx = await readTx(method, txHash, settings, wallets, 'chain-verify');
-  return fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
+  const res = fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
+  // a 1inch fill that paid us may be our own swap (a resolver signs it): one the receiving wallet
+  // ordered is never a buyer's payment. A customer's own 1inch swap into our wallet still counts.
+  if (tx.evm && !res.needsPerson) {
+    const ours = await findOurSend(moralisKey(settings), tx.network, [tx.wallet.address, ...tx.wallet.ours], tx.evm);
+    if (ours) {
+      return {
+        ...res,
+        needsPerson: `A 1inch swap our own wallet ${shortAddress(ours.maker)} placed (in ${shortAddress(ours.hash)}; ${res.wallet.label} kept ${listGains(res.gains)}) — a swap we made, not a buyer's payment. ${NEXT_STEP}`,
+      };
+    }
+  }
+  return res;
 }
 
 /**
@@ -239,7 +318,7 @@ export async function lookupTxPayment(
  * same rule as every payment (txNet.ts). Nothing counts it; the order's
  * override still says what it received.
  */
-export type SwapLookupResult = {
+export type SwapRead = {
   network: WalletNetwork;
   /** the native coin the wallet netted OUT; null when the chain shows none (a wrapped-coin swap) */
   nativeSpent: number | null;
@@ -251,6 +330,12 @@ export type SwapLookupResult = {
   /** the wallet it was read against; pass `address` as the write's expected_wallet */
   wallet: { address: string; source: ReceivingWallet['source']; label: string };
 };
+export type SwapLookupResult = SwapRead & {
+  /** the transaction the stablecoin arrived in: the one to record, whichever of the two was pasted */
+  txHash: string;
+  /** a relayed (1inch Fusion) swap's other half: our own transaction that sent the ETH; null for a swap made in one */
+  sentTxHash: string | null;
+};
 
 /**
  * Pure: one transaction → the swap it shows, or why it is not our swap into a
@@ -260,13 +345,32 @@ export type SwapLookupResult = {
  * having been made elsewhere). Anything else is refused with a sentence
  * saying what the chain shows.
  */
-export function swapFromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): SwapLookupResult {
+export function swapFromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): SwapRead {
   const native = network === 'sol' ? 'SOL' : 'ETH';
   const n = netForWallet(transfers, wallet.address, native, signers, wallet.ours);
   const label = walletLabel(network, wallet);
   if (!n.selfSigned) {
-    throw new Error(`Not signed by ${label}: a swap we made from it is. If someone else sent this money, add it as a payment instead.`);
+    throw new Error(network === 'sol'
+      ? `Not signed by ${label}: a swap we made from it is. If a customer sent this money, add it as a payment instead.`
+      : `Not signed by ${label}, and it fills no 1inch order that wallet placed: a swap we made does one or the other. If a customer sent this money, add it as a payment instead. If it is our swap through another service that sends it for us, it can't be recorded here: name it in the override's reason.`);
   }
+  return keptBySwap(n, network, wallet, label);
+}
+
+/**
+ * Pure: the fill of a 1inch order OUR wallet placed → the swap it shows
+ * (findOurSend / findFill proved the order hash in both transactions). The
+ * same rules as a swap made in one transaction except who signed it; the ETH
+ * spent is what this fill took from the order.
+ */
+export function relayedSwapFromFill(fill: EvmTx, network: 'eth' | 'base', wallet: ReceivingWallet & { address: string }, order: FusionOrder): SwapRead {
+  const n = netForWallet(fill.transfers, wallet.address, 'ETH', fill.signers, wallet.ours);
+  return { ...keptBySwap(n, network, wallet, walletLabel(network, wallet)), nativeSpent: fusionEthTaken(fill.logs, network, order) };
+}
+
+/** What a swap of ours kept in the wallet, or why it is not a swap into a stablecoin. */
+function keptBySwap(n: WalletNet, network: WalletNetwork, wallet: ReceivingWallet & { address: string }, label: string): SwapRead {
+  const native = network === 'sol' ? 'SOL' : 'ETH';
   if (n.spent.length) {
     throw new Error(`${label}'s own stablecoins left in this transaction (${listGains(n.spent)}): not a swap of a native coin into a stablecoin.`);
   }
@@ -295,5 +399,22 @@ export async function lookupSwap(
   wallets: ReceivingWallets | null,
 ): Promise<SwapLookupResult> {
   const tx = await readTx(method, txHash, settings, wallets, 'read a swap for');
-  return swapFromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
+  const pasted = tx.evm ? txHash.trim().toLowerCase() : txHash.trim();
+  if (tx.evm) {
+    const key = moralisKey(settings);
+    const address = tx.wallet.address;
+    if (tx.signers.includes(address.toLowerCase())) {
+      // our own send into a 1inch order was pasted: the swap is the fill that paid us
+      const placed = fusionOrdersPlaced(tx.evm.logs, address);
+      if (placed.length) {
+        const fill = await findFill(key, tx.network, address, tx.evm, placed);
+        if (!fill) throw new Error('This is our own ETH going into a 1inch swap, and no stablecoin has arrived from that order yet. Wait a minute and try again; if 1inch says it expired, the ETH comes back and there is no swap to record.');
+        return { ...relayedSwapFromFill(fill.tx, tx.network, tx.wallet, fill.order), txHash: fill.hash, sentTxHash: pasted };
+      }
+    } else {
+      const ours = await findOurSend(key, tx.network, [address], tx.evm);
+      if (ours) return { ...relayedSwapFromFill(tx.evm, tx.network, tx.wallet, ours.order), txHash: pasted, sentTxHash: ours.hash };
+    }
+  }
+  return { ...swapFromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers), txHash: pasted, sentTxHash: null };
 }

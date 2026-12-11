@@ -11,6 +11,7 @@
 
 import { fetchWithBackoff } from './http';
 import { NATIVE_DUST } from './txNet';
+import type { EvmLog } from './relayedSwap';
 import type { InboundHint, InboundScan } from './walletArrivals';
 
 const EVM_BASE = 'https://deep-index.moralis.io/api/v2.2';
@@ -60,8 +61,12 @@ export type ChainTransfer = {
   at: string | null;   // ISO timestamp of the block
 };
 
-/** One hash, parsed: listed transfers in BOTH directions, and the account that signed it. */
-export type EvmTx = { transfers: ChainTransfer[]; signers: string[] };
+/**
+ * One hash, parsed: listed transfers in BOTH directions, the account that
+ * signed it, its block's time, and its raw event logs (src/lib/relayedSwap.ts
+ * reads 1inch's orders from them).
+ */
+export type EvmTx = { transfers: ChainTransfer[]; signers: string[]; at: string | null; logs: EvmLog[] };
 
 /**
  * All stablecoin (and native ETH) transfers inside one transaction, in
@@ -73,7 +78,7 @@ export async function getEvmTx(apiKey: string, chain: EvmChain, txHash: string):
   let d: {
     to_address?: string; from_address?: string; value?: string; block_timestamp?: string;
     receipt_status?: string;
-    logs?: { address?: string; topic0?: string; topic1?: string; topic2?: string; data?: string }[];
+    logs?: { address?: string; topic0?: string | null; topic1?: string | null; topic2?: string | null; topic3?: string | null; data?: string }[];
   };
   try {
     d = await get(apiKey, `${EVM_BASE}/transaction/${txHash}?chain=${chain}`) as typeof d;
@@ -113,7 +118,65 @@ export async function getEvmTx(apiKey: string, chain: EvmChain, txHash: string):
   // not sign" (Codex, 2026-11-10)
   const signer = String(d.from_address || '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(signer)) throw new Error('Could not read the transaction\'s sender from Moralis — click Verify again.');
-  return { transfers, signers: [signer] };
+  const logs: EvmLog[] = (d.logs || []).map(l => ({
+    address: String(l.address || '').toLowerCase(),
+    topics: [l.topic0, l.topic1, l.topic2, l.topic3].filter((t): t is string => typeof t === 'string' && t !== ''),
+    data: String(l.data || '0x'),
+  }));
+  return { transfers, signers: [signer], at, logs };
+}
+
+const unreadableHistory = () => new Error('Moralis answered the wallet history in a shape this app does not know, so it was not read.');
+const isHash = (v: unknown): v is string => typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v);
+const isAddress = (v: unknown): v is string => typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v);
+const isUnits = (v: unknown) => (typeof v === 'string' && /^\d+$/.test(v)) || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
+const isDate = (v: unknown): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v));
+
+/**
+ * One wallet-history list of Moralis, newest first, page by page, at most
+ * `maxPages` pages of 100: `take` checks and keeps each row. `capped` when
+ * pages were left unread, with `oldest` the oldest date read (null when the
+ * rows gave none).
+ */
+async function pageHistory(apiKey: string, path: string, params: Record<string, string>, maxPages: number, take: (row: Record<string, unknown>) => void): Promise<{ capped: boolean; oldest: string | null }> {
+  let cursor: string | null = null;
+  let pages = 0;
+  let oldest: string | null = null;
+  do {
+    const q = new URLSearchParams({ ...params, order: 'DESC', limit: '100' });
+    if (cursor) q.set('cursor', cursor);
+    const d = await get(apiKey, `${EVM_BASE}/${path}?${q}`) as { result?: unknown; cursor?: unknown } | null;
+    if (!d || typeof d !== 'object' || !Array.isArray(d.result) || !(d.cursor == null || typeof d.cursor === 'string')) throw unreadableHistory();
+    for (const row of d.result as unknown[]) {
+      if (!row || typeof row !== 'object') throw unreadableHistory();
+      const r = row as Record<string, unknown>;
+      if (!isDate(r.block_timestamp)) throw unreadableHistory();
+      if (oldest == null || r.block_timestamp < oldest) oldest = r.block_timestamp;
+      take(r);
+    }
+    cursor = (d.cursor as string | null | undefined) || null;
+    pages++;
+  } while (cursor && pages < maxPages);
+  return { capped: cursor != null, oldest };
+}
+
+/**
+ * The transactions `address` itself sent to the contract `to` between two
+ * dates, newest first: how our send into a relayed swap is found from its
+ * fill (verifyPayment.ts). Failed ones are left out. `complete` is false
+ * when the page cap stopped the read.
+ */
+export async function listEvmSentTo(apiKey: string, chain: EvmChain, address: string, to: string, sinceIso: string, untilIso: string, maxPages = 20): Promise<{ hashes: string[]; complete: boolean }> {
+  const from = address.trim().toLowerCase();
+  const target = to.toLowerCase();
+  const hashes: string[] = [];
+  const { capped } = await pageHistory(apiKey, from, { chain, from_date: sinceIso, to_date: untilIso }, maxPages, t => {
+    if (!isHash(t.hash) || !(t.to_address == null || isAddress(t.to_address)) || !isAddress(t.from_address)) throw unreadableHistory();
+    if (t.from_address.toLowerCase() !== from || !isAddress(t.to_address) || t.to_address.toLowerCase() !== target) return;
+    if (t.receipt_status !== undefined && t.receipt_status !== null && String(t.receipt_status) !== '1') return;
+    hashes.push(t.hash.toLowerCase());
+  });
+  return { hashes, complete: !capped };
 }
 
 /**
@@ -134,33 +197,10 @@ export async function listEvmInbound(apiKey: string, chain: EvmChain, address: s
   let capped = false;
   // the newest date below which a capped list may be missing transfers
   let missingBefore: string | null = null;
-  const unreadable = () => new Error('Moralis answered the wallet history in a shape this app does not know, so it was not read.');
-  const isHash = (v: unknown): v is string => typeof v === 'string' && /^0x[0-9a-fA-F]{64}$/.test(v);
-  const isAddress = (v: unknown): v is string => typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v);
-  const isUnits = (v: unknown) => (typeof v === 'string' && /^\d+$/.test(v)) || (typeof v === 'number' && Number.isFinite(v) && v >= 0);
-  const isDate = (v: unknown): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v));
 
-  // one list, newest first, page by page: `take` checks and keeps each row
   const pageThrough = async (path: string, extra: Record<string, string>, take: (row: Record<string, unknown>) => void) => {
-    let cursor: string | null = null;
-    let pages = 0;
-    let oldest: string | null = null;
-    do {
-      const q = new URLSearchParams({ chain, from_date: sinceIso, order: 'DESC', limit: '100', ...extra });
-      if (cursor) q.set('cursor', cursor);
-      const d = await get(apiKey, `${EVM_BASE}/${path}?${q}`) as { result?: unknown; cursor?: unknown } | null;
-      if (!d || typeof d !== 'object' || !Array.isArray(d.result) || !(d.cursor == null || typeof d.cursor === 'string')) throw unreadable();
-      for (const row of d.result as unknown[]) {
-        if (!row || typeof row !== 'object') throw unreadable();
-        const r = row as Record<string, unknown>;
-        if (!isDate(r.block_timestamp)) throw unreadable();
-        if (oldest == null || r.block_timestamp < oldest) oldest = r.block_timestamp;
-        take(r);
-      }
-      cursor = (d.cursor as string | null | undefined) || null;
-      pages++;
-    } while (cursor && pages < maxPages);
-    if (cursor) {
+    const { capped: cut, oldest } = await pageHistory(apiKey, path, { chain, from_date: sinceIso, ...extra }, maxPages, take);
+    if (cut) {
       capped = true;
       if (oldest && (missingBefore == null || oldest > missingBefore)) missingBefore = oldest;
     }
@@ -171,7 +211,7 @@ export async function listEvmInbound(apiKey: string, chain: EvmChain, address: s
   await pageThrough(`${target}/erc20/transfers`, contracts, t => {
     const token = t.address ?? t.token_address;
     if (!isHash(t.transaction_hash) || !isAddress(token) || !isAddress(t.to_address) || !isUnits(t.value)
-        || !(t.from_address == null || isAddress(t.from_address))) throw unreadable();
+        || !(t.from_address == null || isAddress(t.from_address))) throw unreadableHistory();
     const meta = STABLES[chain][token.toLowerCase()];
     if (!meta || t.to_address.toLowerCase() !== target) return;
     const amount = Number(t.value) / Math.pow(10, meta.decimals);
@@ -181,7 +221,7 @@ export async function listEvmInbound(apiKey: string, chain: EvmChain, address: s
   await pageThrough(target, {}, t => {
     // a contract creation has no to_address; anything else must name one
     if (!isHash(t.hash) || !isUnits(t.value) || !(t.to_address == null || isAddress(t.to_address))
-        || !(t.from_address == null || isAddress(t.from_address))) throw unreadable();
+        || !(t.from_address == null || isAddress(t.from_address))) throw unreadableHistory();
     if (!isAddress(t.to_address) || t.to_address.toLowerCase() !== target) return;
     if (t.receipt_status !== undefined && t.receipt_status !== null && String(t.receipt_status) !== '1') return;
     const amount = Number(t.value) / 1e18;

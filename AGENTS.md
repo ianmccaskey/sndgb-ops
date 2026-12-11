@@ -614,8 +614,20 @@ where the code fails to honour one; do not propose replacing the decision.
   that stands as a payment on any order is refused: a swap pasted as a
   payment is rejected there first. The override still says what the
   order received; no recon, P&L, rail card, pass or assistant reads a
-  swap. Flag a reader that counts one or a writer other than the two
-  functions.
+  swap. A RELAYED swap counts as ours too (`1790110100`, Ian 2026-12-11,
+  after 2026-E2-215's 1inch swap was refused as "not signed by" the
+  wallet: "Yes, change it"): 1inch Fusion takes our ETH in one transaction
+  the wallet signs and a resolver sends the stablecoin in another. Either
+  may be pasted; `src/lib/relayedSwap.ts` proves the pair by the order hash
+  1inch logs in both (placed by our wallet in a transaction it signed,
+  filled by 1inch's router), never by amount or time, and both are
+  recorded (`tx_hash` the one the stablecoin arrived in, `sent_tx_hash` our
+  send). `lookupTxPayment` uses the same proof: the fill of an order any
+  wallet of ours placed comes back `needsPerson`, while a customer's own
+  1inch swap into our wallet still counts as their payment; a search that
+  could not finish is an error, never "not ours". Other relayed services
+  are refused. Flag a reader that counts one, a writer other than the two
+  functions, or a pair matched without the order hash.
   **Money in a buy's wallet with no hash pasted is listed, never matched**
   (`1790110000`, Ian 2026-12-09, after 860 PYUSD for 2026-E2-134 sat in the
   Solana wallet unseen because nobody pasted its hash: "Yes, build it").
