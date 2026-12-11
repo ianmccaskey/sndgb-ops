@@ -297,7 +297,16 @@ describe('a relayed (1inch Fusion) swap', () => {
     await expect(lookupSwap('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/paid this order's ETH wallet .* more than once.*may be a customer's payment/);
     await expect(lookupSwap('eth', SEND, KEYS, ethWallets)).rejects.toThrow(/more than once/);
     const r = await lookupTxPayment('eth', FILL, KEYS, ethWallets);
-    expect(r.needsPerson).toMatch(/more than once \(640.045021 USDC in all\).*the rest may be a customer's/);
+    expect(r.needsPerson).toMatch(/some or all of the 640.045021 USDC .* may be a customer's/);
+  });
+
+  test("a customer's order filled beside one of our OTHER wallet's is not called our swap: the one receipt may be theirs", async () => {
+    const both = fillTx();
+    both.logs = [...both.logs, filled(OTHER_ORDER)];
+    chain([sendTx({ from_address: SETTINGS_W.toLowerCase(), logs: [created(SETTINGS_W)] }), both]);
+    const r = await lookupTxPayment('eth', FILL, KEYS, ethWallets);
+    expect(r.needsPerson).toMatch(/some or all of the 440.045021 USDC .* may be a customer's/);
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/fills no 1inch order that wallet placed/);
   });
 
   test("a customer's order filled beside ours, paying someone else, leaves our swap readable", async () => {

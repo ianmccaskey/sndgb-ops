@@ -301,11 +301,14 @@ export async function lookupTxPayment(
   if (tx.evm && !res.needsPerson) {
     const ours = await findOurSend(moralisKey(settings), tx.network, [tx.wallet.address, ...tx.wallet.ours], tx.evm);
     if (ours) {
-      const shared = stableReceipts(tx.evm, tx.wallet.address) > 1;
+      // the hash proves our order was filled, not that this money is its: the wallet was paid twice, or the order
+      // was another wallet of ours' and the same transaction filled someone else's too (Codex rounds 1 and 2)
+      const shared = stableReceipts(tx.evm, tx.wallet.address) > 1
+        || (ours.maker !== tx.wallet.address.toLowerCase() && fusionFills(tx.evm.logs).length > 1);
       return {
         ...res,
         needsPerson: shared
-          ? `This 1inch transaction paid ${res.wallet.label} more than once (${listGains(res.gains)} in all), and one of those is a swap our own wallet ${shortAddress(ours.maker)} placed (in ${shortAddress(ours.hash)}) — the rest may be a customer's. Look at it on the explorer, and set an order override for what this customer sent.`
+          ? `This 1inch transaction filled several orders at once, one of them a swap our own wallet ${shortAddress(ours.maker)} placed (in ${shortAddress(ours.hash)}) — some or all of the ${listGains(res.gains)} ${res.wallet.label} kept may be a customer's. Look at it on the explorer, and set an order override for what this customer sent.`
           : `A 1inch swap our own wallet ${shortAddress(ours.maker)} placed (in ${shortAddress(ours.hash)}; ${res.wallet.label} kept ${listGains(res.gains)}) — a swap we made, not a buyer's payment. ${NEXT_STEP}`,
       };
     }
