@@ -31,7 +31,8 @@
 --    money, coin, network and hash change no other way while a swap counts;
 --    and a payment whose hash is a recorded swap of ours is never verified,
 --    or the same dollars would count twice.
---  * Lock: one-bigint 42090, 'payment_swap_' || hash, after the order's 42001
+--  * Lock: one-bigint 42090, 'payment_swap_' || hash (both hashes of a relayed
+--    swap, in hash order), after the order's 42001
 --    and the wallet locks: a share is worked out, and a payment under a
 --    swap's hash verified, one after the other across orders.
 
@@ -310,8 +311,10 @@ BEGIN
   END IF;
 
   -- one swap may convert several orders' payments: whoever counts a share of it, or records a payment
-  -- under its hash (payments_swap_guard), takes this key last and reads after it
-  PERFORM pg_advisory_xact_lock(hashtextextended('payment_swap_' || v_hash, 42090));
+  -- under its hash (payments_swap_guard), takes this key last and reads after it. A relayed swap has two
+  -- hashes, taken in one order (Codex round 1)
+  PERFORM pg_advisory_xact_lock(hashtextextended('payment_swap_' || k.h, 42090))
+  FROM (SELECT x.h FROM unnest(ARRAY[v_hash, v_sent]) AS x(h) WHERE x.h IS NOT NULL ORDER BY x.h) k;
 
   -- a hash that stands as a payment is a customer's money, never our swap
   SELECT o.order_number, p.status::text AS status,
@@ -349,6 +352,13 @@ BEGIN
   END IF;
 
   SELECT * INTO v_old FROM public.payment_swaps s WHERE s.payment_id = p_payment_id;
+
+  -- a call that counts nothing (an Ops tab from before this file, above all) never takes back what an
+  -- operator confirmed: removing the swap is its own step (Codex round 1)
+  IF v_count IS NULL AND v_old.counted_usd IS NOT NULL THEN
+    RAISE EXCEPTION 'This payment already counts a swap ($%): remove it first. If this tab has been open a while, reload it.', v_old.counted_usd
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
 
   IF v_count IS NOT NULL THEN
     SELECT sh.native_counted, sh.count_usd, sh.refusal INTO v_native_counted, v_count_now, v_refusal
