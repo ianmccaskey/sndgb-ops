@@ -355,32 +355,47 @@ where the code fails to honour one; do not propose replacing the decision.
   correction below), a member taken from anything but the
   ticket, or an Ops-only order in a storefront campaign; do not propose
   relaxing the one-platform rule for these orders.
-- **Ops corrects a p2collective.app order's ship-to only before any box
-  exists for it, and never re-prices it** (`1790109300`, 2026-12-06: a member
-  could not change an unpaid order's address; the storefront now lets a
-  member change it while no payment is in, and once one is in nobody could).
-  The order sheet's "Correct ship-to" (`StorefrontShipToEditor`) writes the
-  recipient, phone and address through `public.correct_storefront_ship_to`
-  only: on the storefront order AND Ops' copy in one transaction (the same
-  values the import's mapper writes, so Fulfillment and a direct-ship quote's
-  address check see the new address at once; the import writes them again).
-  Locks 42001 (the order) → 42010 (the campaign, as the storefront's own
-  edits) → the storefront order → Ops' copy → the buy's import lease row
-  (FOR SHARE: refused while any import holds the lease, since a run reads
-  the storefront rows after claiming it and would write the old ship-to back;
-  the Import button's own older pull is the one residual); compare-and-set on
-  `storefront_ship_to_version` of what the form loaded; a reason, audited
-  `storefront_ship_to_corrected` with which fields changed, never an address.
-  Refused (`storefront_ship_to_blocked`, the sentence the form shows first)
-  while a box here carries the order (draft or finalized, not cancelled), a
-  direct-ship transfer was made for a line, a line shipped direct, the order
-  is cancelled, or it is one part of an order paid in parts (`1790109200`;
-  checked once that file is applied); and when the new state takes another
-  outside-the-lower-48 surcharge (that re-prices it: the member does it while
-  no payment is in, else cancel and place again). Inputs as the storefront's
-  own ship-to form takes them. Flag another Ops writer of a storefront
-  order's ship-to, a correction that writes money, speed or status, or one
-  that lands with a box.
+- **A p2collective.app order's ship-to changes only before any box exists
+  for it, never re-priced, and the member changes it themselves until then**
+  (`1790109300`, 2026-12-06: Ops' correction; `1790110500`, Ian 2026-12-11:
+  "Self-serve until boxed", after order 2026-E2-118's member changed only his
+  account name once he had paid and the order kept the old one). A member's
+  unpaid order on its own still changes on p2collective.app through the
+  storefront's own `updateOrderShipTo`, which may re-price it. Every other
+  change of a placed order's recipient, phone or address goes through ONE
+  writer, `storefront.order_ship_to_set`: the member from the order page
+  (the storefront's session, `lib/orders/placed-ship-to.ts`) and the order
+  sheet's "Correct ship-to" (`StorefrontShipToEditor` →
+  `public.correct_storefront_ship_to`, a reason required). It writes the
+  order and every live part of an order paid in parts (`1790109200`: they
+  share one name, address and box) together, on the storefront orders AND
+  Ops' copies in one transaction (the values the import's mapper writes, so
+  Fulfillment and a direct-ship quote's address check see them at once; the
+  import writes them again). Locks 42001 on each part's Ops order ascending →
+  42010 (the campaign) → the storefront orders → Ops' copies → the buy's
+  import lease row (FOR SHARE: refused while any import holds the lease,
+  since a run reads the storefront rows after claiming it and would write the
+  old ship-to back; the Import button's own older pull is the one residual);
+  compare-and-set on `storefront_ship_to_version` of what the form loaded;
+  audited per part (`ship_to_changed` on the storefront order,
+  `storefront_ship_to_corrected` or, for the member,
+  `storefront_ship_to_changed` on Ops' copy) with which fields changed,
+  never an address. Refused (`storefront.order_ship_to_blocked`, the
+  sentence both forms show first) while a box here carries any part (draft
+  or finalized, not cancelled), a direct-ship transfer was made for a line,
+  a line shipped direct, or the order is cancelled; and when the new state
+  takes another outside-the-lower-48 surcharge (that re-prices it). A part
+  that can still be paid changes its name and address only inside that one
+  statement (`orders_addition_guard` accepts it under the mark
+  `storefront.ship_to_group` = `'together-1'`). The member's order email
+  gets a note of the change (recipient, city, state, ZIP; never the street).
+  The Ship dialog's draft also compares the recipient's NAME with the one
+  its rate was quoted for when it sends one (`create_shipment_draft`
+  `p_expected_to.name`), since a name can now change between the quote and
+  the draft. Inputs as the storefront's own ship-to form takes them. Flag
+  another writer of a placed storefront order's ship-to, a member taken from
+  the request, a change that moves one part apart from the others, that
+  writes money, speed or status, or that lands with a box.
 - **Direct ship is routing only** (no customer surcharge); **split-kit fees are
   per-line snapshots**; **cash processor fee is a true gross-up** defined by
   the storefront and imported as stated. **On p2collective.app the admin fee
@@ -1049,7 +1064,8 @@ where the code fails to honour one; do not propose replacing the decision.
   reads no link: Fulfillment already offers the parts (one name and
   address) in one box. The member sees one order with several payments
   (order page, Orders list, Home). Flag a part priced without its others, a
-  second writer of the link, a part that can change its ship-to, or an Ops
+  second writer of the link, a part whose ship-to changes apart from its
+  other parts (`1790110500` moves them together), or an Ops
   reader that recomputes a part's shipping; do not propose merging paid
   orders or charging each payment its own shipping.
 

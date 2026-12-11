@@ -784,6 +784,10 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     street1: s(order.address_line1), street2: s(order.address_line2),
     city: s(order.city), state: s(order.state_code), zip: s(order.postal_code),
   };
+  // the draft compares the recipient's name too (1790110500): the label carries the name the rate was quoted
+  // with, and a member can now change a paid order's name on p2collective.app until a box exists. A manual
+  // record prints no label, so it keeps the address-only form.
+  const expectedDraftTo = { ...expectedTo, name: s(order.contact_name) };
   // what every ship path (draft, label purchase, manual record) refuses,
   // said BEFORE the operator types a label in — the refusal after the
   // fact can only list possible causes. A manual order's address is set
@@ -805,7 +809,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
     city: sn(fromRow.city), state: sn(fromRow.state), zip: sn(fromRow.zip),
     country: sn(fromRow.country), phone: sn(fromRow.phone), email: sn(fromRow.email),
   } : null;
-  const quoteSig = JSON.stringify({ shipFrom, from: fromSig, returnTo, ret: returnSig, to: expectedTo, dims, packaging, weight, ins: insureBox ? insuredValue.trim() : '', chosen: chosen.map(c => [c.line.order_item_id, c.qty]) });
+  const quoteSig = JSON.stringify({ shipFrom, from: fromSig, returnTo, ret: returnSig, to: expectedDraftTo, dims, packaging, weight, ins: insureBox ? insuredValue.trim() : '', chosen: chosen.map(c => [c.line.order_item_id, c.qty]) });
   useEffect(() => {
     if (ratesResult && ratesResult.sig !== quoteSig) { setRatesResult(null); setPickedRate(''); setPurchaseMsg(''); }
   }, [quoteSig, ratesResult]);
@@ -985,7 +989,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
         const res = await doCreateDraft({
           order_id: order.id, group_buy_id: groupBuyId ?? '',
           ship_from_address_id: Number(shipFrom),
-          expected_from: JSON.stringify(expectedFrom), expected_to: JSON.stringify(expectedTo),
+          expected_from: JSON.stringify(expectedFrom), expected_to: JSON.stringify(expectedDraftTo),
           parcel: JSON.stringify({
             length: dims.length.trim(), width: dims.width.trim(), height: heightVal.trim(),
             distance_unit: 'in', weight: weight.trim(), mass_unit: 'lb', packaging,
@@ -1012,7 +1016,7 @@ export function ShippingModal({ order, addresses, shippoKey, shippoHttp, testMod
         return;
       }
       if (!draftId) {
-        setPurchaseMsg(`Draft not saved — nothing was purchased. Possible causes: a quantity exceeds what remains to pack (another box may have just taken it), the order went on hold / its payment state changed, its ship-to address was corrected since the quote, or the ship-from or return address was edited or archived${boxIds.length > 0 ? ', or one of the other orders in this box changed (hold, payment, name or address)' : ''} — reload and re-quote.`);
+        setPurchaseMsg(`Draft not saved — nothing was purchased. Possible causes: a quantity exceeds what remains to pack (another box may have just taken it), the order went on hold / its payment state changed, its ship-to name or address changed since the quote (the member can change a paid order's until it is boxed), or the ship-from or return address was edited or archived${boxIds.length > 0 ? ', or one of the other orders in this box changed (hold, payment, name or address)' : ''} — reload and re-quote.`);
         reloadPackable(); reloadShipments(); reloadPeers();
         return;
       }

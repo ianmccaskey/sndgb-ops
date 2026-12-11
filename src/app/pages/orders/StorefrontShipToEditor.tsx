@@ -12,15 +12,18 @@ type ShipToRow = {
   contact_name: string | null; contact_phone: string | null;
   address_line1: string | null; address_line2: string | null; city: string | null; state_code: string | null; postal_code: string | null;
   version: string; blocked: string | null; has_direct_lines: boolean | null;
+  /** every payment of the order the correction moves together, oldest first: "2026-E2-031, 2026-E2-057" */
+  orders: string | null;
 };
 
 type Form = { name: string; phone: string; street1: string; street2: string; city: string; state: string; zip: string; reason: string };
 
 /**
  * The order sheet's "Correct ship-to" for a p2collective.app order
- * (1790109300). A member changes the ship-to of an order with no payment in
- * themselves on p2collective.app; once a payment is in, only this does, and
- * only before any box exists for the order. The form loads the ship-to the
+ * (1790109300). A member changes the ship-to of their order themselves on
+ * p2collective.app until a box exists for it (1790110500); this is the
+ * organizers' way in, by the same rule (storefront.order_ship_to_set), and
+ * every payment of an order paid in parts changes together. The form loads the ship-to the
  * STOREFRONT holds now (getStorefrontShipTo: Ops' copy may lag it by one
  * import) with its version and, when it can't be corrected, the database's
  * sentence why; saving writes the storefront order and Ops' copy together
@@ -73,7 +76,8 @@ export function StorefrontShipToEditor({ orderId, onSaved }: { orderId: number; 
       if (!row) { setMsg({ ok: false, text: 'No answer came back. Reload the order to see whether the ship-to changed.' }); return; }
       close();
       if (!row.changed) { setMsg({ ok: true, text: 'Nothing differed from the ship-to it has, so nothing was changed.' }); return; }
-      setMsg({ ok: true, text: `Ship-to corrected on p2collective.app and here. The member sees it on their order page now.` });
+      const together = (loaded.orders ?? '').split(', ').filter(Boolean);
+      setMsg({ ok: true, text: `Ship-to corrected on p2collective.app and here${together.length > 1 ? ` for every payment of the order (${together.join(', ')})` : ''}. The member sees it on their order page now.` });
       onSaved();
       if (groupBuyId != null) autoImport.runNow(groupBuyId, 'Ship-to corrected from Ops');
     } catch (e: unknown) {
@@ -128,7 +132,10 @@ export function StorefrontShipToEditor({ orderId, onSaved }: { orderId: number; 
         <Button size="sm" variant="ghost" className="h-7 text-xs" disabled={busy} onClick={close}>Cancel</Button>
       </div>
       <p className="text-[11px] text-muted-foreground">
-        This order only; the member's other orders keep their ship-to. US only, and within the same shipping region: a move into or out of Alaska, Hawaii or a US territory changes what the order pays, so it is refused.
+        {(loaded.orders ?? '').includes(', ')
+          ? `Every payment of this order changes together (${loaded.orders}); the member's other orders keep their ship-to.`
+          : "This order only; the member's other orders keep their ship-to."}
+        {' '}US only, and within the same shipping region: a move into or out of Alaska, Hawaii or a US territory changes what the order pays, so it is refused.
         {loaded.has_direct_lines ? ' A vendor ships part of this order direct: send them the new address too.' : ''}
       </p>
       {msg && <p className={`text-xs ${msg.ok ? 'text-emerald-300' : 'text-rose-400'}`}>{msg.text}</p>}
