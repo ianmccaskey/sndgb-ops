@@ -392,7 +392,11 @@ where the code fails to honour one; do not propose replacing the decision.
   The Ship dialog's draft also compares the recipient's NAME with the one
   its rate was quoted for when it sends one (`create_shipment_draft`
   `p_expected_to.name`), since a name can now change between the quote and
-  the draft. Inputs as the storefront's own ship-to form takes them. Flag
+  the draft; an Ops release older than that sends none and is still
+  accepted on the address alone, so until it is replaced a name changed
+  between its quote and its draft can still print the quoted name (the one
+  residual: the box still goes to the address on the order). Inputs as the
+  storefront's own ship-to form takes them. Flag
   another writer of a placed storefront order's ship-to, a member taken from
   the request, a change that moves one part apart from the others, that
   writes money, speed or status, or that lands with a box.
