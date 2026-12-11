@@ -12,6 +12,8 @@ type Due = {
   lead_order_number: string; member_name: string; member_handle: string | null; orders: string | null;
   product: string; kits: string; bulk_min_kits: number | string; bulk_price_usd: string;
   owed_usd: string; credited_usd: string; due_usd: string;
+  /** the whole list as one value: crediting is refused if the list is any other now */
+  list_digest: string;
 };
 
 /**
@@ -40,7 +42,7 @@ export function BulkPriceCredits({ groupBuyId }: { groupBuyId: number }) {
     setBusy(true); setError('');
     try {
       const res = rows<{ orders_credited: number | string; credited_usd: string }>(
-        await doCredit({ group_buy_id: groupBuyId, expected_usd: total, actor: userName }),
+        await doCredit({ group_buy_id: groupBuyId, expected_usd: total, expected_list: due[0]?.list_digest ?? '', actor: userName }),
       )[0];
       setDone(res ? `Credited ${fmtUSD(res.credited_usd)} to ${fmtNum(res.orders_credited)} order${Number(res.orders_credited) === 1 ? '' : 's'}. Each member is emailed.` : 'Credited.');
       setConfirming(false);

@@ -114,7 +114,8 @@ BEGIN
     -- a placement in flight read the old pair under the campaign lock: it finishes first, and its lines count below
     PERFORM pg_advisory_xact_lock(42010, OLD.group_buy_id::int);
     IF EXISTS (SELECT 1 FROM storefront.order_items i WHERE i.group_buy_product_id = OLD.id AND i.bulk_price)
-       OR EXISTS (SELECT 1 FROM storefront.bulk_price_credits c WHERE c.group_buy_product_id = OLD.id AND c.credited_usd > 0) THEN
+       -- any credit ever moved for it, even one taken back since (Codex round 1): its row stays
+       OR EXISTS (SELECT 1 FROM storefront.bulk_price_credits c WHERE c.group_buy_product_id = OLD.id) THEN
       RAISE EXCEPTION 'The bulk price of % can''t change now: orders were priced or credited with it. Close the line instead if it should stop selling.', COALESCE(v_name, 'this line')
         USING ERRCODE = 'object_not_in_prerequisite_state', HINT = 'field:bulk_price_usd';
     END IF;
@@ -461,7 +462,7 @@ CREATE CONSTRAINT TRIGGER orders_bulk_prices
 CREATE OR REPLACE FUNCTION public.bulk_price_credits_due(p_group_buy_id bigint)
 RETURNS TABLE (lead_order_id bigint, lead_order_number text, member_name text, member_handle text, orders text,
                product text, kits numeric, bulk_min_kits integer, bulk_price_usd numeric,
-               owed_usd numeric, credited_usd numeric, due_usd numeric)
+               owed_usd numeric, credited_usd numeric, due_usd numeric, group_buy_product_id bigint)
 LANGUAGE sql STABLE AS $$
   WITH leads AS (
     SELECT DISTINCT COALESCE(o.adds_to_order_id, o.id) AS lead_id
@@ -486,17 +487,25 @@ LANGUAGE sql STABLE AS $$
          x.product,
          (SELECT COALESCE(sum(i.qty), 0) FROM storefront.orders o JOIN storefront.order_items i ON i.order_id = o.id
            WHERE (o.id = x.lead_id OR o.adds_to_order_id = x.lead_id) AND o.status::text <> 'cancelled' AND i.group_buy_product_id = x.gbp),
-         x.bulk_min_kits, x.bulk_price_usd, x.owed, x.credited, x.owed - x.credited
+         x.bulk_min_kits, x.bulk_price_usd, x.owed, x.credited, x.owed - x.credited, x.gbp
   FROM pairs x
   JOIN storefront.orders lo ON lo.id = x.lead_id
   WHERE x.owed <> x.credited
   ORDER BY lo.order_number, x.product
 $$;
 
--- Give every order on that list what it is owed now, as the list showed it (p_expected_usd: the total the
--- operator saw; any other total refuses, so a stale screen or a second click moves nothing). Emailed like any
--- credit the team gives. Returns how many orders moved and the total.
-CREATE OR REPLACE FUNCTION public.credit_bulk_prices(p_group_buy_id bigint, p_expected_usd text, p_actor text)
+-- The list as one value: every order, line and amount on it. What the operator saw is checked against it, so a
+-- list whose total stays the same while its orders change is not credited unseen (Codex round 1).
+CREATE OR REPLACE FUNCTION public.bulk_price_credits_digest(p_group_buy_id bigint) RETURNS text
+LANGUAGE sql STABLE AS $$
+  SELECT md5(COALESCE(string_agg(d.lead_order_id || '/' || d.group_buy_product_id || '/' || d.due_usd::text, ',' ORDER BY d.lead_order_id, d.group_buy_product_id), ''))
+  FROM public.bulk_price_credits_due(p_group_buy_id) d
+$$;
+
+-- Give every order on that list what it is owed now, exactly as the list showed it (p_expected_list: its digest
+-- when the operator saw it; p_expected_usd: its total, for the message): any other list refuses, so a stale screen
+-- or a second click moves nothing. Emailed like any credit the team gives. Returns how many orders moved and the total.
+CREATE OR REPLACE FUNCTION public.credit_bulk_prices(p_group_buy_id bigint, p_expected_usd text, p_expected_list text, p_actor text)
 RETURNS TABLE (orders_credited integer, credited_usd numeric)
 LANGUAGE plpgsql AS $fn$
 DECLARE
@@ -517,10 +526,11 @@ BEGIN
   IF v_expected IS NULL THEN
     RAISE EXCEPTION 'Reload the list, then credit it again.' USING ERRCODE = 'invalid_parameter_value';
   END IF;
-  -- the campaign first, as placements take it: no payment lands between the list and the credit
+  -- the campaign first, as placements take it: no payment lands between the check and the credit
   PERFORM pg_advisory_xact_lock(42010, p_group_buy_id::int);
   SELECT COALESCE(sum(d.due_usd), 0) INTO v_due FROM public.bulk_price_credits_due(p_group_buy_id) d;
-  IF round(v_due, 2) <> round(v_expected, 2) THEN
+  IF round(v_due, 2) <> round(v_expected, 2)
+     OR public.bulk_price_credits_digest(p_group_buy_id) IS DISTINCT FROM NULLIF(btrim(coalesce(p_expected_list, '')), '') THEN
     RAISE EXCEPTION 'The bulk price credit due changed since this list loaded ($% now). Reload it, then credit again.', round(v_due, 2)
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
@@ -536,7 +546,8 @@ END
 $fn$;
 
 REVOKE EXECUTE ON FUNCTION storefront.bulk_credit_settle(bigint, text, boolean) FROM PUBLIC;
-REVOKE EXECUTE ON FUNCTION public.credit_bulk_prices(bigint, text, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.credit_bulk_prices(bigint, text, text, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.bulk_price_credits_digest(bigint) FROM PUBLIC;
 REVOKE EXECUTE ON FUNCTION public.bulk_price_credits_due(bigint) FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
