@@ -301,9 +301,12 @@ export async function lookupTxPayment(
   if (tx.evm && !res.needsPerson) {
     const ours = await findOurSend(moralisKey(settings), tx.network, [tx.wallet.address, ...tx.wallet.ours], tx.evm);
     if (ours) {
+      const shared = stableReceipts(tx.evm, tx.wallet.address) > 1;
       return {
         ...res,
-        needsPerson: `A 1inch swap our own wallet ${shortAddress(ours.maker)} placed (in ${shortAddress(ours.hash)}; ${res.wallet.label} kept ${listGains(res.gains)}) — a swap we made, not a buyer's payment. ${NEXT_STEP}`,
+        needsPerson: shared
+          ? `This 1inch transaction paid ${res.wallet.label} more than once (${listGains(res.gains)} in all), and one of those is a swap our own wallet ${shortAddress(ours.maker)} placed (in ${shortAddress(ours.hash)}) — the rest may be a customer's. Look at it on the explorer, and set an order override for what this customer sent.`
+          : `A 1inch swap our own wallet ${shortAddress(ours.maker)} placed (in ${shortAddress(ours.hash)}; ${res.wallet.label} kept ${listGains(res.gains)}) — a swap we made, not a buyer's payment. ${NEXT_STEP}`,
       };
     }
   }
@@ -361,11 +364,24 @@ export function swapFromTransfers(transfers: NetTransfer[], network: WalletNetwo
  * Pure: the fill of a 1inch order OUR wallet placed → the swap it shows
  * (findOurSend / findFill proved the order hash in both transactions). The
  * same rules as a swap made in one transaction except who signed it; the ETH
- * spent is what this fill took from the order.
+ * spent is what this fill took from the order. The hash proves our order was
+ * filled, not which money is its: a resolver can fill several orders at once,
+ * a customer's payment to this wallet among them, so a fill that paid the
+ * wallet more than once is refused (Codex round 1).
  */
 export function relayedSwapFromFill(fill: EvmTx, network: 'eth' | 'base', wallet: ReceivingWallet & { address: string }, order: FusionOrder): SwapRead {
   const n = netForWallet(fill.transfers, wallet.address, 'ETH', fill.signers, wallet.ours);
-  return { ...keptBySwap(n, network, wallet, walletLabel(network, wallet)), nativeSpent: fusionEthTaken(fill.logs, network, order) };
+  const label = walletLabel(network, wallet);
+  if (stableReceipts(fill, wallet.address) > 1) {
+    throw new Error(`This 1inch transaction paid ${label} more than once (${listGains(n.gains)} in all): our swap is one of them and the rest may be a customer's payment, so it can't be recorded as our swap. Name it in the override's reason.`);
+  }
+  return { ...keptBySwap(n, network, wallet, label), nativeSpent: fusionEthTaken(fill.logs, network, order) };
+}
+
+/** How many times a transaction sent the wallet a stablecoin. One filled order pays its receiver once. */
+function stableReceipts(tx: EvmTx, wallet: string): number {
+  const target = wallet.toLowerCase();
+  return tx.transfers.filter(t => STABLES.has(t.token) && t.amount > 0 && t.to === target && t.from !== target).length;
 }
 
 /** What a swap of ours kept in the wallet, or why it is not a swap into a stablecoin. */

@@ -290,6 +290,23 @@ describe('a relayed (1inch Fusion) swap', () => {
     expect(r.needsPerson).toMatch(/1inch swap our own wallet .* placed .*not a buyer's payment/);
   });
 
+  test("a transaction that filled our order and paid the wallet again beside it is neither our swap nor a payment", async () => {
+    const both = fillTx();
+    both.logs = [...both.logs, transfer(USDC, RESOLVER, OUR_W, 200000000n), filled(OTHER_ORDER)];
+    chain([sendTx(), both]);
+    await expect(lookupSwap('eth', FILL, KEYS, ethWallets)).rejects.toThrow(/paid this order's ETH wallet .* more than once.*may be a customer's payment/);
+    await expect(lookupSwap('eth', SEND, KEYS, ethWallets)).rejects.toThrow(/more than once/);
+    const r = await lookupTxPayment('eth', FILL, KEYS, ethWallets);
+    expect(r.needsPerson).toMatch(/more than once \(640.045021 USDC in all\).*the rest may be a customer's/);
+  });
+
+  test("a customer's order filled beside ours, paying someone else, leaves our swap readable", async () => {
+    const both = fillTx();
+    both.logs = [...both.logs, transfer(USDC, RESOLVER, CUSTOMER, 200000000n), filled(OTHER_ORDER)];
+    chain([sendTx(), both]);
+    expect((await lookupSwap('eth', FILL, KEYS, ethWallets)).receivedUsd).toBe(440.045021);
+  });
+
   test('so is one another wallet of ours placed', async () => {
     chain([sendTx({ from_address: SETTINGS_W.toLowerCase(), logs: [created(SETTINGS_W)] }), fillTx()]);
     const r = await lookupTxPayment('eth', FILL, KEYS, ethWallets);

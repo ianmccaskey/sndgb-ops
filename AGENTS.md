@@ -624,7 +624,9 @@ where the code fails to honour one; do not propose replacing the decision.
   recorded (`tx_hash` the one the stablecoin arrived in, `sent_tx_hash` our
   send). `lookupTxPayment` uses the same proof: the fill of an order any
   wallet of ours placed comes back `needsPerson`, while a customer's own
-  1inch swap into our wallet still counts as their payment; a search that
+  1inch swap into our wallet still counts as their payment; a fill that
+  paid the wallet more than once is put to a person by both (one resolver
+  transaction can fill our order and a customer's); a search that
   could not finish is an error, never "not ours". Other relayed services
   are refused. Flag a reader that counts one, a writer other than the two
   functions, or a pair matched without the order hash.
