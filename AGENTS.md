@@ -1136,7 +1136,13 @@ where the code fails to honour one; do not propose replacing the decision.
   or claim, a coin swap that may deliver); and for no kit left, a new half
   kit, account credit above the new total, a change of the bulk price credit
   owed, a bulk-priced line left under its minimum, or a direct ship or faster
-  label that no longer holds. `storefront.order_kit_removals` records each
+  label that no longer holds. The bulk price's commit check stands aside for
+  it only under the mark `storefront.bulk_lines` =
+  `'kits-off-1:<order>:<storefront.bulk_lines_digest of its group>'`,
+  recomputed at commit, so any other write of those rows gets every check;
+  like the project's other transaction marks it is a rollback floor, not an
+  authentication, and a transaction that forges it on purpose is not stopped
+  (accepted, Codex round 2). `storefront.order_kit_removals` records each
   removal (never changes): the member's order page shows what came off and
   how the money came back, never the reason or who, and their credit history
   reads "Kits taken off <order>". Flag another Ops writer of a placed
