@@ -58,15 +58,18 @@ export function StorefrontKitRemoval({ orderId, lines, request, onChanged, onRec
   const [doRemove] = useMutateAction(removeStorefrontOrderKits);
   const [open, setOpen] = useState(false);
   const [take, setTake] = useState<Record<number, string>>({});
-  const [plan, setPlan] = useState<Plan | null>(null);
+  // the plan and the exact request that produced it: the confirm sends that request, never the fields as they are now
+  const [plan, setPlan] = useState<(Plan & { request: string }) | null>(null);
   const [returnAs, setReturnAs] = useState<'' | 'credit' | 'refund'>('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   // one request at a time, taken synchronously: a double click never sends a second confirm
   const inFlight = useRef(false);
+  // bumped by every edit of the fields: a preview that answers after one is dropped (Codex round 1)
+  const editSeq = useRef(0);
 
-  const reset = () => { setTake({}); setPlan(null); setReturnAs(''); setReason(''); setMsg(null); };
+  const reset = () => { editSeq.current += 1; setTake({}); setPlan(null); setReturnAs(''); setReason(''); setMsg(null); };
   useEffect(() => { reset(); setOpen(false); }, [orderId]);
   useEffect(() => {
     if (!request) return;
@@ -81,18 +84,23 @@ export function StorefrontKitRemoval({ orderId, lines, request, onChanged, onRec
   const returned = plan && plan.refusal == null ? Number(plan.returned_usd || 0) : 0;
   const planLines = parseLines(plan?.lines ?? null);
 
-  const edit = (gbp: number, v: string) => { setTake(t => ({ ...t, [gbp]: v })); setPlan(null); setMsg(null); };
+  const edit = (gbp: number, v: string) => { editSeq.current += 1; setTake(t => ({ ...t, [gbp]: v })); setPlan(null); setMsg(null); };
 
   const check = async () => {
     if (inFlight.current) return;
     if (built.error) { setMsg({ ok: false, text: built.error }); return; }
     inFlight.current = true; setBusy(true); setMsg(null); setPlan(null);
+    const seq = editSeq.current;
+    const request = JSON.stringify(built.lines);
     try {
-      const p = firstRow<Plan>(await doPreview({ order_id: orderId, lines: JSON.stringify(built.lines), actor: userName }) as unknown[]);
+      const p = firstRow<Plan>(await doPreview({ order_id: orderId, lines: request, actor: userName }) as unknown[]);
+      // the fields changed while it was out: this answer is for other kits
+      if (seq !== editSeq.current) return;
       if (!p) setMsg({ ok: false, text: 'No answer came back. Try again.' });
       else if (p.refusal) setMsg({ ok: false, text: p.refusal });
-      else { setPlan(p); setReturnAs(''); }
+      else { setPlan({ ...p, request }); setReturnAs(''); }
     } catch (e: unknown) {
+      if (seq !== editSeq.current) return;
       setMsg({ ok: false, text: e instanceof Error ? e.message : 'The check failed. Try again.' });
     } finally {
       inFlight.current = false; setBusy(false);
@@ -106,7 +114,7 @@ export function StorefrontKitRemoval({ orderId, lines, request, onChanged, onRec
     inFlight.current = true; setBusy(true); setMsg(null);
     try {
       const r = firstRow<{ order_number: string; kits_value_usd: string; returned_usd: string; returned_as: string }>(await doRemove({
-        order_id: orderId, lines: JSON.stringify(built.lines), return_as: returned > 0 ? returnAs : '',
+        order_id: orderId, lines: plan.request, return_as: returned > 0 ? returnAs : '',
         expected_version: plan.version ?? '', expected_return_usd: String(plan.returned_usd ?? '0'),
         reason: reason.trim(), actor: userName,
       }) as unknown[]);
@@ -152,7 +160,7 @@ export function StorefrontKitRemoval({ orderId, lines, request, onChanged, onRec
               <span className="min-w-0 truncate">{l.label} · has {l.qty} @ {fmtUSD(l.unitUsd)}</span>
               <span className="flex items-center gap-1 shrink-0">
                 <span className="text-muted-foreground">take off</span>
-                <Input inputMode="decimal" value={take[l.gbp] ?? ''} onChange={e => edit(l.gbp, e.target.value)} placeholder="0" className="h-7 w-16 text-xs" aria-label={`Kits of ${l.label} to take off`} />
+                <Input inputMode="decimal" value={take[l.gbp] ?? ''} onChange={e => edit(l.gbp, e.target.value)} disabled={busy} placeholder="0" className="h-7 w-16 text-xs" aria-label={`Kits of ${l.label} to take off`} />
               </span>
             </div>
           ))}

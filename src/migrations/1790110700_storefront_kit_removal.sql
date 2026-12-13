@@ -66,12 +66,16 @@
 --    retry after a lost answer never takes kits off or credits twice.
 --  * storefront.assert_bulk_prices (1790110600) refused every line write on
 --    an order placed before its bulk price (list-priced kits over the
---    minimum, owed the difference as credit): nine E2 orders. Under this
---    writer's transaction mark (storefront.bulk_lines = 'kits-off-1') its
---    two whole-order checks (a list line over the minimum, the credit
---    settled) stand aside; this writer refuses itself a removal that changes
---    the credit owed or leaves a bulk-priced line under its minimum. Every
---    other writer is held as before.
+--    minimum, owed the difference as credit): nine E2 orders. Its two
+--    whole-order checks (a list line over the minimum, the credit settled)
+--    now stand aside for ONE order only: the one this writer took kits off,
+--    and only while that order's group still holds exactly the lines and
+--    bulk credits the writer left (the mark storefront.bulk_lines =
+--    'kits-off-1:<order>:<storefront.bulk_lines_digest of its group>',
+--    recomputed at commit; Codex round 1). This writer refuses itself a
+--    removal that changes the credit owed or leaves a bulk-priced line under
+--    its minimum; any other write, in this transaction or not, is held as
+--    before.
 --  * public.preview_storefront_kit_removal runs the same function as a dry
 --    run and rolls it back (an inner block ending in SQLSTATE KR001), so the
 --    preview refuses exactly what the removal would.
@@ -187,9 +191,27 @@ $$;
 -- An order placed before a line had its bulk price holds list-priced kits over the minimum, owed the difference
 -- as credit (Products, "Credit them"); every write of any of its lines was refused here, so no kit could come off
 -- it. storefront.order_kits_remove only lowers quantities, never adds a kit or changes a price, and refuses a
--- removal that would change the bulk price credit owed or leave a bulk-priced line under its minimum; under its
--- transaction mark (storefront.bulk_lines = 'kits-off-1') the two checks that judge the order as a whole (a list
--- line over the minimum, the credit settled) stand aside. Every other writer is held exactly as before.
+-- removal that would change the bulk price credit owed or leave a bulk-priced line under its minimum. The two
+-- checks that judge the order as a whole (a list line over the minimum, the credit settled) stand aside only for
+-- the order its mark names, and only while the group's lines and bulk credits are exactly what the removal left
+-- (their digest is in the mark and is recomputed here): a caller-set flag alone, another order, or any later
+-- change of those rows gets every check. Every other writer is held exactly as before.
+
+-- what the bulk price rules read for an order's group: its live lines and the credit already given for them
+CREATE FUNCTION storefront.bulk_lines_digest(p_lead bigint)
+RETURNS text
+LANGUAGE sql
+STABLE
+AS $$
+  SELECT md5(
+    COALESCE((SELECT string_agg(o.id || ':' || i.group_buy_product_id || ':' || i.qty || ':' || i.unit_price_usd || ':' || i.bulk_price,
+                                ',' ORDER BY o.id, i.group_buy_product_id)
+              FROM storefront.orders o JOIN storefront.order_items i ON i.order_id = o.id
+              WHERE (o.id = p_lead OR o.adds_to_order_id = p_lead) AND o.status::text <> 'cancelled'), '')
+    || '|' ||
+    COALESCE((SELECT string_agg(c.group_buy_product_id || ':' || c.credited_usd, ',' ORDER BY c.group_buy_product_id)
+              FROM storefront.bulk_price_credits c WHERE c.lead_order_id = p_lead), ''))
+$$;
 
 CREATE OR REPLACE FUNCTION storefront.assert_bulk_prices(p_order_id bigint, p_lines boolean)
 RETURNS void
@@ -201,7 +223,8 @@ DECLARE
   v_status   text;
   v_number   text;
   v_member   uuid;
-  v_kits_off boolean := current_setting('storefront.bulk_lines', true) IS NOT DISTINCT FROM 'kits-off-1';
+  v_mark     text := current_setting('storefront.bulk_lines', true);
+  v_kits_off boolean := false;
   r          record;
 BEGIN
   SELECT COALESCE(o.adds_to_order_id, o.id), o.group_buy_id, o.status::text
@@ -216,6 +239,10 @@ BEGIN
   IF NOT EXISTS (SELECT 1 FROM public.group_buy_products g WHERE g.group_buy_id = v_gb AND g.bulk_min_kits IS NOT NULL)
      AND NOT EXISTS (SELECT 1 FROM storefront.bulk_price_credits c WHERE c.lead_order_id = v_lead) THEN
     RETURN;
+  END IF;
+  -- kits taken off by storefront.order_kits_remove (1790110700): this order, its group exactly as the removal left it
+  IF v_mark LIKE 'kits-off-1:%' THEN
+    v_kits_off := v_mark = 'kits-off-1:' || p_order_id || ':' || storefront.bulk_lines_digest(v_lead);
   END IF;
   FOR r IN
     WITH lines AS (
@@ -490,9 +517,6 @@ BEGIN
   -- a whole-order or per-product direct ship spans the group (1790109800): this writer judges the group, as the
   -- switch does, and the commit-time check below holds it to the sizes
   PERFORM set_config('storefront.direct_group', 'group-1', true);
-  -- this writer only lowers quantities (checked below against the bulk price credit owed): the bulk price's
-  -- whole-order checks stand aside at commit for it, and for nothing else in this transaction
-  PERFORM set_config('storefront.bulk_lines', 'kits-off-1', true);
 
   FOR v_req IN
     SELECT (e->>'group_buy_product_id')::bigint AS gbp, (e->>'qty')::numeric AS qty
@@ -577,6 +601,9 @@ BEGIN
   UPDATE public.orders o
      SET subtotal_usd = o.subtotal_usd - v_sub, total_usd = o.total_usd - v_sub - v_split
    WHERE o.id = p_ops_order_id;
+  -- this writer only lowered quantities (checked below against the bulk price credit owed): the bulk price's
+  -- whole-order checks stand aside for this order alone, while its group holds exactly what this left
+  PERFORM set_config('storefront.bulk_lines', 'kits-off-1:' || v_sf || ':' || storefront.bulk_lines_digest(v_lead), true);
   -- a changed total clears a standing write-off, as an import that moves the total does
   FOR v_wo IN DELETE FROM public.order_writeoffs w WHERE w.order_id = p_ops_order_id RETURNING w.id, w.amount_usd LOOP
     INSERT INTO public.audit_log (table_name, row_pk, action, actor, new_data)
