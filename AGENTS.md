@@ -351,8 +351,8 @@ where the code fails to honour one; do not propose replacing the decision.
   total (the storefront prices); the answer's total, shipping and `addedTo`
   are shown after it is placed. A no-account order is never an addition.
   Flag a
-  writer of `storefront.orders` in Ops (the one exception is the ship-to
-  correction below), a member taken from anything but the
+  writer of `storefront.orders` in Ops (the exceptions are the ship-to
+  correction and kits taken off an order, below), a member taken from anything but the
   ticket, or an Ops-only order in a storefront campaign; do not propose
   relaxing the one-platform rule for these orders.
 - **A p2collective.app order's ship-to changes only before any box exists
@@ -1099,6 +1099,52 @@ where the code fails to honour one; do not propose replacing the decision.
   another order, or a reader that groups it with the member's other orders;
   do not propose switching it on a placed order.
 
+- **Kits come off a p2collective.app order only through Ops' "Take kits
+  off", and kits are added to a paid one as an add-on payment**
+  (`1790110700`, Ian 2026-12-13, after order 2026-E2-239: Paige swapped a
+  paid member's NAD+ for a second Klowverine with the order sheet's Edit qty
+  and Remove, which change only Ops' copy, so the member still saw the order
+  as placed; then "Add-on payment" for added kits, "Prompt to ask if its a
+  refund or credit and record accordingly" for removed ones, "Only the
+  kits"). On a p2collective.app order the order sheet offers no Edit qty,
+  Remove or Add item; Ops-only edits made before are flagged and only undone
+  there. "Add kits for the member" opens Add order (`MemberOrderDialog`)
+  filled with the order's customer, its ship-to as the storefront holds it
+  and its payment option, so p2collective.app places and prices it as an
+  addition (`1790109200`). "Take kits off" runs
+  `storefront.order_kits_remove` (Ops: `public.preview_storefront_kit_removal`,
+  a dry run rolled back, and `public.remove_storefront_order_kits`), the one
+  writer of kits off a placed order: the storefront lines and Ops' copy
+  together, the total down by exactly what those kits were charged
+  (`round(price x qty, 2)` per line as the storefront rounds it, plus the
+  split fee when its half kit goes); shipping, the organizer fee, insurance,
+  a tip and the other kits are never re-priced. What comes back is
+  `LEAST(kits value, what Ops shows overpaid once they are off)`, and with
+  money back the organizer picks: account credit is a
+  `member_credit_entries` 'given' row naming the order (ledger writer
+  `kits`), emailed like any credit, and counted by Ops as billed on the order
+  and revenue of the buy (`kit_credit_usd` in `v_order_reconciliation` and
+  `v_group_buy_pnl`), which the member_credit order credit that spends it
+  offsets; a refund leaves the order overpaid and the sheet's own refund
+  form (`addOrderRefund`) records it. Locks as the ship-to change (42001 each
+  part's Ops order → 42010 → rows → import lease FOR SHARE, refused while an
+  import runs → 42080 for credit); compare-and-set on the storefront order's
+  version and the amount the preview showed. Refused while a box here
+  carries the order, a changed line has a direct-ship transfer, shipped
+  direct or comps more kits than it keeps, Ops' copy has Ops-only edits or
+  lags p2collective.app, or a payment is still being checked (a pending hash
+  or claim, a coin swap that may deliver); and for no kit left, a new half
+  kit, account credit above the new total, a change of the bulk price credit
+  owed, a bulk-priced line left under its minimum, or a direct ship or faster
+  label that no longer holds. `storefront.order_kit_removals` records each
+  removal (never changes): the member's order page shows what came off and
+  how the money came back, never the reason or who, and their credit history
+  reads "Kits taken off <order>". Flag another Ops writer of a placed
+  storefront order's lines, a removal that re-prices anything but those
+  kits, removed-kit credit Ops does not count as billed, or a paid order
+  whose total is raised in place; do not propose top-up payments on a paid
+  order (the storefront takes one payment per order).
+
 - **Group stock is funded equally by the partners, not by the profit
 
   split.** Stock-plan commits and group-stock adjustments sit inside
@@ -1605,7 +1651,9 @@ where the code fails to honour one; do not propose replacing the decision.
   received; do not propose an expiry or a second ledger in Ops. Since
   `1790110600` the bulk price's credit (next bullet) is given / taken back
   in the same ledger, as rows that name the order, only by
-  `storefront.bulk_credit_settle`.
+  `storefront.bulk_credit_settle`. Since `1790110700` kits the organizers
+  take off an order are credited there too, as 'given' rows naming it, only
+  by `storefront.order_kits_remove` (below).
 
 - **A campaign line may have a bulk price, reached by the whole order, and
   kits already paid for get the difference as account credit**
@@ -1631,7 +1679,9 @@ where the code fails to honour one; do not propose replacing the decision.
   triggers hold every writer at commit (`storefront.assert_bulk_prices`: a
   line written at the bulk price exactly at the minimum, none left at it
   under, the order's credit settled), so an older storefront build fails
-  instead of charging the list price. Orders that qualified before anything
+  instead of charging the list price (its two whole-order checks stand aside
+  for `storefront.order_kits_remove`, which only takes kits off,
+  `1790110700`). Orders that qualified before anything
   new was written are listed on Products (`BulkPriceCredits`,
   `public.bulk_price_credits_due`) and credited by the operator's click
   (`public.credit_bulk_prices`, at the total the list showed, emailed,

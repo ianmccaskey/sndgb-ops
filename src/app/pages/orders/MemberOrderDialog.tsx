@@ -96,11 +96,24 @@ const accountAddress = (m: Member) => {
   return [m.address_line1, m.address_line2, `${m.city}, ${m.state_code} ${zip}`].filter(Boolean).join(' · ');
 };
 
-export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
+/**
+ * Add kits to a p2collective.app order from its sheet (1790110700, Ian 2026-12-13: kits added to a paid order are
+ * an add-on payment): the customer, the order's own ship-to and payment option, filled in. The storefront makes the
+ * order an add-on of the one at that ship-to, as for any placement here (1790109200); nothing about it is decided here.
+ */
+export type OrderPrefill = {
+  email: string;
+  addsTo: string;
+  paymentOptionId: number | null;
+  shipTo: { name: string; phone: string; line1: string; line2: string; city: string; state: string; zip: string };
+};
+
+export function MemberOrderDialog({ open, onClose, onOpenOrder, prefill }: {
   open: boolean;
   onClose: () => void;
-  /** the order once it has imported into Ops: open its sheet */
-  onOpenOrder: (orderId: number) => void;
+  /** the order once it has imported into Ops: open its sheet (none: the dialog offers no button) */
+  onOpenOrder?: (orderId: number) => void;
+  prefill?: OrderPrefill | null;
 }) {
   const { groupBuyId, groupBuy, userName } = useApp();
   const autoImport = useAutoImport();
@@ -173,6 +186,14 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     setAckOpen(false); setStoreOpen(null); setClientToken(mintClientToken());
     setSaving(false); setMsg(''); setPlaced(null); setImportedId(null); setPending(null); setAccountAppeared(false);
     if (groupBuyId != null) { reloadProducts(); reloadOptions(); reloadCampaign(); }
+    // kits added from an order's sheet (1790110700): that order's customer, ship-to and payment option
+    if (prefill) {
+      setEmail(prefill.email); setUseAccountAddress(false);
+      setName(prefill.shipTo.name); setPhone(prefill.shipTo.phone); setLine1(prefill.shipTo.line1); setLine2(prefill.shipTo.line2);
+      setCity(prefill.shipTo.city); setState(prefill.shipTo.state); setZip(prefill.shipTo.zip);
+      setOptionId(prefill.paymentOptionId != null ? String(prefill.paymentOptionId) : '');
+      void lookupEmail(prefill.email, true);
+    }
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // once placed, every import look may have brought it in: find its Ops copy to open
@@ -205,8 +226,10 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     return null;
   })();
 
-  const find = async () => {
-    const e = email.trim().toLowerCase();
+  const find = () => lookupEmail(email, false);
+  // `keepShipTo`: the form was filled from an order's sheet, so its ship-to stays the order's, not the account's
+  const lookupEmail = async (raw: string, keepShipTo: boolean) => {
+    const e = raw.trim().toLowerCase();
     if (!EMAIL.test(e)) { setLookup({ state: 'error', text: 'Enter the email on the customer\'s p2collective.app account.' }); return; }
     const seq = ++lookupSeq.current;
     setLookup({ state: 'loading' }); setNoAccount(false); setAckOpen(false); setStoreOpen(null); setMsg('');
@@ -216,7 +239,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
       if (seq !== lookupSeq.current) return;
       if (m) {
         setLookup({ state: 'found', member: m, email: e });
-        setUseAccountAddress(true);
+        setUseAccountAddress(!keepShipTo);
       } else {
         setLookup({ state: 'none', email: e });
       }
@@ -383,8 +406,9 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
     <Dialog open={open} onOpenChange={v => { if (!v && !saving) onClose(); }}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>Add order — {groupBuy?.name}</DialogTitle>
+          <DialogTitle>{prefill ? `Add kits to ${prefill.addsTo}` : `Add order — ${groupBuy?.name}`}</DialogTitle>
           <DialogDescription>
+            {prefill && <>The kits go to {prefill.addsTo}'s ship-to, so p2collective.app adds them to that order as a separate payment the member pays (shipping and the organizer fee once). Pick the products below. </>}
             Placed on p2collective.app for the customer, as if they placed it themselves: it shows in their Orders, they get the usual order email, and it imports here. p2collective.app prices it, and adds it as a separate payment to their order to the same address when there is one not yet packed (shipping once).
           </DialogDescription>
         </DialogHeader>
@@ -427,7 +451,7 @@ export function MemberOrderDialog({ open, onClose, onOpenOrder }: {
                 </Button>
               )}
               <Button variant="outline" onClick={onClose}>Done</Button>
-              {importedId != null && <Button onClick={() => onOpenOrder(importedId)}>Open {placed.orderNumber}</Button>}
+              {importedId != null && onOpenOrder && <Button onClick={() => onOpenOrder(importedId)}>Open {placed.orderNumber}</Button>}
             </div>
           </div>
         ) : (

@@ -33,6 +33,7 @@
 | `coaDetails.ts` | members' COA details (1790107200) as Ops shows them, grouped and filtered by the product each COA is for, and the lab's sheet (one row per order and product, the quantity in its COA column; what goes on it, never the member) | COA Reports, order sheet |
 | `coaLines.ts` | a COA line drawn under the product it is for (1790109000): under the row above, or on its own when that product is not in the list; the line a COA's SKU names (the database's own fill) for the line form's start | campaign line table and form, order sheet |
 | `paymentSenders.ts` | where each storefront payment came FROM (1790107900, `getOrderPaymentSenders`), grouped under its Ops payment for the order sheet: the address, whether the member saved it, how many other members share it; evidence on screen, never a gate, never sent to the assistant | order sheet |
+| `kitRemoval.ts` | kits taken off a p2collective.app order (1790110700) as the order sheet's form builds and shows them: the request from the typed fields, what a removal took off as a sentence; the database decides what comes off and back | order sheet (`StorefrontKitRemoval`) |
 | `memberWallets.ts` | a member's saved pay-from wallets (1790107500) as the order sheet shows them, and whether a verified hash's payers include one: evidence on screen, never a gate, never sent to the assistant | order sheet |
 | `rows.ts` · `dbText.ts` · `fmt.ts` · `csv.ts` · `explorer.ts` · `trackingUrl.ts` · `useStable.ts` · `userDefaults.ts` · `utils.ts` | result normalizing, `'#'`-guard stripping, formatting, CSV parsing and writing (`toCsv` / `csvCell`, formula-guarded; `CsvText` cells a spreadsheet shows as typed), explorer and tracking links, stable values, per-admin ship-from default, `cn` | across the app |
 
@@ -49,7 +50,7 @@
 ## Verification
 
 - `cd src && bun x tsc --noEmit`
-- `bun test ./tests/` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`, `swapFromTransfers` and `relayedSwap`), `walletArrivals` (with the two wallet-history readers) and `csv`'s writer
+- `bun test ./tests/` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`, `swapFromTransfers` and `relayedSwap`), `walletArrivals` (with the two wallet-history readers), `kitRemoval` and `csv`'s writer
 - `bun server/build.ts` when a module on the server path changed
 
 ## Child DOX Index

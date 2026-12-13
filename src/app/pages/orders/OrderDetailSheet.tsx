@@ -96,6 +96,9 @@ import getOrderMemberWallets from '@/actions/orders/getOrderMemberWallets';
 import { FAMILY_LABEL, parseMemberWallets, payerSentence } from '@/lib/memberWallets';
 import getOrderPaymentSenders from '@/actions/orders/getOrderPaymentSenders';
 import { CustomerBuyCard } from './CustomerBuyCard';
+import { StorefrontKitRemoval } from './StorefrontKitRemoval';
+import { MemberOrderDialog, type OrderPrefill } from './MemberOrderDialog';
+import getStorefrontShipTo from '@/actions/storefront/getStorefrontShipTo';
 import { parsePaymentSenders } from '@/lib/paymentSenders';
 import { coaWebsiteHref } from '@/lib/coaDetails';
 import { campaignMediaUrl } from '@/app/pages/storefront/steps/types';
@@ -127,6 +130,10 @@ type OrderRow = {
   split_fee_usd: string | null;
   credits_usd: string | null; refunds_usd: string | null;
   pending_payment_count: string | null;
+  /** kits taken off a p2collective.app order whose money stayed as the member's account credit (1790110700): billed */
+  kit_credit_usd?: string | null;
+  /** the payment option the member's order pays on, live from the storefront (prefills Add kits) */
+  storefront_payment_option_id?: number | string | null;
 };
 
 type ItemRow = {
@@ -351,6 +358,17 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   const itemDeltaUsd = Math.round(items.filter(i => i.item_source === 'import')
     .reduce((s, i) => s + (effQty(i) - Number(i.qty)) * Number(i.unit_price_usd)
       - (i.removed_at ? Number(i.split_fee_usd || 0) : 0), 0) * 100) / 100;
+  // a p2collective.app order (1790110700): its lines live on the storefront, so kits come off through "Take kits
+  // off" and are added as an add-on payment ("Add kits"), never edited here alone. Ops-only edits made before
+  // this (Edit qty, Remove, Add item) never reached the member: they are flagged and only undone here
+  const isStorefrontOrder = !!o && o.raw_import?.source === 'storefront' && o.storefront_order_id != null;
+  const storefrontLive = isStorefrontOrder && o?.storefront_status !== 'cancelled' && !['cancelled', 'refunded'].includes(o?.status ?? '');
+  const opsOnlyEdits = isStorefrontOrder && items.some(i => i.qty_override != null || !!i.removed_at || i.item_source === 'local');
+  // kits taken off whose money stayed as the member's account credit: still billed on this order
+  const kitCreditUsd = Number(o?.kit_credit_usd || 0);
+  const removableLines = items
+    .filter(i => !i.removed_at && i.item_source === 'import')
+    .map(i => ({ gbp: Number(i.group_buy_product_id), label: i.sku_code, qty: Number(i.qty), unitUsd: Number(i.unit_price_usd) }));
   const payments = rows<PaymentRow>(rawPayments);
   type ShipRow = {
     id: number; status: string; carrier: string | null; tracking_number: string | null;
@@ -501,6 +519,13 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
   const [refundTxRef, setRefundTxRef] = useState('');
   const [refundReason, setRefundReason] = useState('');
   const [crMsg, setCrMsg] = useState('');
+  // a p2collective.app order's lines change on the storefront too (1790110700): a line's menu asks the
+  // "Take kits off" panel for its kits; "Add kits" places an add-on for the member through Add order
+  const [kitRequest, setKitRequest] = useState<{ gbp: number; seq: number } | null>(null);
+  const [addKitsPrefill, setAddKitsPrefill] = useState<OrderPrefill | null>(null);
+  const [addKitsBusy, setAddKitsBusy] = useState(false);
+  const [addKitsMsg, setAddKitsMsg] = useState('');
+  const [doGetShipTo] = useMutateAction(getStorefrontShipTo);
   const [editingFees, setEditingFees] = useState(false);
   const [feeAdmin, setFeeAdmin] = useState('');
   const [feeShipping, setFeeShipping] = useState('');
@@ -1012,6 +1037,44 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
       setCompMsg(e instanceof Error ? e.message : 'Failed to edit qty');
     } finally {
       setSaving(false);
+    }
+  };
+  // a p2collective.app order's Ops-only qty edit is undone here (back to the member's quantity); kits come off
+  // through "Take kits off" instead (1790110700)
+  const clearItemQty = async (it: ItemRow) => {
+    if (!o) return;
+    setSaving(true); setCompMsg('');
+    try {
+      const res = await doSetItemQty({ item_id: it.id, order_id: o.id, qty: '', actor: userName }) as unknown[] | null;
+      if (!(Array.isArray(res) ? res.length > 0 : !!res)) setCompMsg('Refused — a shipment already packed/reserved more of this line than the member ordered (void/refund it first), or the line is removed.');
+      reloadItems(); reloadOrder();
+    } catch (e: unknown) {
+      setCompMsg(e instanceof Error ? e.message : 'Failed to undo the qty edit');
+    } finally {
+      setSaving(false);
+    }
+  };
+  // "Add kits for the member": Add order filled with this order's customer, its ship-to as the storefront holds it
+  // ('#'-guarded, so a ZIP keeps its leading zero) and its payment option; p2collective.app makes it an add-on
+  const openAddKits = async () => {
+    if (!o || addKitsBusy) return;
+    setAddKitsBusy(true); setAddKitsMsg('');
+    try {
+      const st = firstRow<{ contact_name: string; contact_phone: string; address_line1: string; address_line2: string; city: string; state_code: string; postal_code: string }>(await doGetShipTo({ order_id: o.id }) as unknown[]);
+      if (!st || !o.contact_email) { setAddKitsMsg('The order\'s ship-to or email could not be read from p2collective.app. Try again.'); return; }
+      setAddKitsPrefill({
+        email: o.contact_email,
+        addsTo: o.order_number,
+        paymentOptionId: o.storefront_payment_option_id == null ? null : Number(o.storefront_payment_option_id),
+        shipTo: {
+          name: st.contact_name ?? '', phone: dbText(st.contact_phone), line1: dbText(st.address_line1), line2: dbText(st.address_line2),
+          city: st.city ?? '', state: st.state_code ?? '', zip: dbText(st.postal_code),
+        },
+      });
+    } catch (e: unknown) {
+      setAddKitsMsg(e instanceof Error ? e.message : 'The order\'s ship-to could not be read.');
+    } finally {
+      setAddKitsBusy(false);
     }
   };
   const toggleRemoved = async (it: ItemRow) => {
@@ -1867,6 +1930,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
 
               <div>
                 <h3 id="ods-items" className="font-semibold mb-1 scroll-mt-14">Items</h3>
+                {opsOnlyEdits && (
+                  <p className="mb-1 rounded border border-amber-400/40 bg-amber-400/5 px-2 py-1 text-xs text-amber-200">
+                    Lines marked edited, removed or added here were changed in Ops only. The member's order on p2collective.app still shows what they placed, and they never saw these changes. Undo them (Undo Ops-only qty, Restore, Remove the added line), then use Take kits off or Add kits, which change the member's order too.
+                  </p>
+                )}
                 {items.map((it, itemIdx) => {
                   // finalized-shipped progress for packable lines: green =
                   // whole line shipped, amber = part of it, plain = none.
@@ -1958,9 +2026,21 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                                 {Number(it.comp_qty) > 0 ? 'Edit comp' : 'Comp'}
                               </DropdownMenuItem>
                             )}
-                            {!it.removed_at && (
+                            {!it.removed_at && !isStorefrontOrder && (
                               <DropdownMenuItem onClick={() => { setQtyEditId(it.id); setQtyEditVal(it.qty_override ?? ''); setCompMsg(''); }}>
                                 Edit qty
+                              </DropdownMenuItem>
+                            )}
+                            {/* a p2collective.app order (1790110700): an Ops-only qty edit is only undone here; kits come
+                                off on the storefront too through "Take kits off" */}
+                            {!it.removed_at && isStorefrontOrder && it.qty_override != null && (
+                              <DropdownMenuItem onClick={() => clearItemQty(it)} title="Changed in Ops only, so the member never saw it: back to the quantity they ordered">
+                                Undo Ops-only qty
+                              </DropdownMenuItem>
+                            )}
+                            {!it.removed_at && storefrontLive && it.item_source === 'import' && (
+                              <DropdownMenuItem onClick={() => setKitRequest({ gbp: Number(it.group_buy_product_id), seq: Date.now() })}>
+                                Take kits off…
                               </DropdownMenuItem>
                             )}
                             {/* a p2collective.app order switches as a whole with "Direct ship" above (1790109800):
@@ -1983,11 +2063,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                               <DropdownMenuItem onClick={() => toggleRemoved(it)}>
                                 Restore
                               </DropdownMenuItem>
-                            ) : (
+                            ) : !isStorefrontOrder ? (
                               <DropdownMenuItem className="text-rose-400" onClick={() => toggleRemoved(it)}>
                                 Remove
                               </DropdownMenuItem>
-                            )}
+                            ) : null}
                           </DropdownMenuContent>
                         </DropdownMenu>
                       </span>
@@ -2020,6 +2100,31 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                   );
                 })}
                 {compMsg && <p className="text-xs text-rose-400 mt-1">{compMsg}</p>}
+                {isStorefrontOrder ? (
+                  storefrontLive && (
+                    <>
+                      <div className="flex flex-wrap gap-1.5 mt-2 items-center">
+                        <Button size="sm" variant="outline" className="h-7 text-xs" disabled={saving || addKitsBusy} onClick={openAddKits}>
+                          {addKitsBusy ? 'Opening…' : 'Add kits for the member…'}
+                        </Button>
+                        <span className="text-[11px] text-muted-foreground">An add-on payment to this order on p2collective.app, to the same ship-to: shipping and the organizer fee are charged once.</span>
+                      </div>
+                      {addKitsMsg && <p className="text-xs text-rose-400 mt-1">{addKitsMsg}</p>}
+                      <StorefrontKitRemoval
+                        orderId={o.id}
+                        lines={removableLines}
+                        request={kitRequest}
+                        onChanged={() => { reloadItems(); reloadOrder(); reloadPayments(); }}
+                        onRecordRefund={(amount, why) => {
+                          setAddingRefund(true); setAddingCredit(false);
+                          setRefundAmt(amount.toFixed(2));
+                          setRefundMethod(['eth', 'sol', 'base'].includes(o.payment_rail || '') ? (o.payment_rail as string) : 'zelle');
+                          setRefundWallet(''); setRefundTxRef(''); setRefundReason(why); setCrMsg('');
+                        }}
+                      />
+                    </>
+                  )
+                ) : (<>
                 <div className="flex flex-wrap gap-1.5 mt-2 items-center">
                   <Select value={addSku} onValueChange={v => { setAddSku(v); setAddMsg(''); }}>
                     <SelectTrigger className="h-7 flex-1 min-w-36 text-xs"><SelectValue placeholder="Add item…" /></SelectTrigger>
@@ -2042,6 +2147,7 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                   Added items bill on top of the order total and survive pulls; they're marked until the ordering app learns about them.
                 </p>
                 {addMsg && <p className="text-xs text-rose-400 mt-1">{addMsg}</p>}
+                </>)}
                 <Separator className="my-2" />
                 <div className="space-y-0.5 text-muted-foreground">
                   <div className="flex justify-between"><span>Subtotal</span><span>{fmtUSD(o.subtotal_usd)}</span></div>
@@ -2061,12 +2167,18 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
                   )}
                   {Number(o.processor_fee_usd) > 0 && <div className="flex justify-between"><span>Processor fee</span><span>{fmtUSD(o.processor_fee_usd)}</span></div>}
                   <div className="flex justify-between font-semibold text-foreground"><span>Total</span><span>{fmtUSD(o.total_usd)}</span></div>
-                  {(localItemsUsd > 0 || feeDeltaUsd !== 0 || itemDeltaUsd !== 0) && (
+                  {(localItemsUsd > 0 || feeDeltaUsd !== 0 || itemDeltaUsd !== 0 || kitCreditUsd > 0) && (
                     <>
                       {localItemsUsd > 0 && <div className="flex justify-between text-amber-300"><span>Added in this app</span><span>+{fmtUSD(localItemsUsd)}</span></div>}
                       {itemDeltaUsd !== 0 && <div className="flex justify-between text-amber-300"><span>Item edits</span><span>{itemDeltaUsd > 0 ? '+' : '−'}{fmtUSD(Math.abs(itemDeltaUsd))}</span></div>}
                       {feeDeltaUsd !== 0 && <div className="flex justify-between text-amber-300"><span>Fee edits</span><span>{feeDeltaUsd > 0 ? '+' : '−'}{fmtUSD(Math.abs(feeDeltaUsd))}</span></div>}
-                      <div className="flex justify-between font-semibold text-foreground"><span>Expected total</span><span>{fmtUSD(Number(o.total_usd) + localItemsUsd + feeDeltaUsd + itemDeltaUsd)}</span></div>
+                      {kitCreditUsd > 0 && (
+                        <div className="flex justify-between text-sky-300">
+                          <span title="Kits taken off this order whose money stayed with us as the member's account credit (1790110700)">Kits taken off, kept as account credit</span>
+                          <span>+{fmtUSD(kitCreditUsd)}</span>
+                        </div>
+                      )}
+                      <div className="flex justify-between font-semibold text-foreground"><span>Expected total</span><span>{fmtUSD(Number(o.total_usd) + localItemsUsd + feeDeltaUsd + itemDeltaUsd + kitCreditUsd)}</span></div>
                     </>
                   )}
                   <div className="pt-1">
@@ -2677,6 +2789,11 @@ export function OrderDetailSheet({ orderId, onClose }: { orderId: number | null;
             </div>
           </>
         )}
+        <MemberOrderDialog
+          open={addKitsPrefill != null}
+          prefill={addKitsPrefill}
+          onClose={() => { setAddKitsPrefill(null); reloadItems(); reloadOrder(); }}
+        />
       </SheetContent>
       {viewShipPhoto && (
         <Dialog open onOpenChange={v => { if (!v) setViewShipPhoto(null); }}>
