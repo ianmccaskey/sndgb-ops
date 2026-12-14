@@ -5,7 +5,8 @@
  *
  * Used for:
  *  - verifying a customer payment by transaction hash (stablecoin transfers
- *    in both directions decoded from the tx logs, plus the sender)
+ *    in both directions decoded from the tx logs, the transaction's own ETH
+ *    and the ETH its calls moved, plus the sender)
  *  - wallet balance snapshots
  */
 
@@ -64,14 +65,74 @@ export type ChainTransfer = {
 /**
  * One hash, parsed: listed transfers in BOTH directions, the account that
  * signed it, its block's time, and its raw event logs (src/lib/relayedSwap.ts
- * reads 1inch's orders from them).
+ * reads 1inch's orders from them). `internalUnread` is set when ETH moved
+ * inside the transaction in calls this reader could not trust (see
+ * internalEthTransfers): none of that ETH is in `transfers`.
  */
-export type EvmTx = { transfers: ChainTransfer[]; signers: string[]; at: string | null; logs: EvmLog[] };
+export type EvmTx = { transfers: ChainTransfer[]; signers: string[]; at: string | null; logs: EvmLog[]; internalUnread?: boolean };
+
+const WEI = /^\d+$/;
+const asWei = (v: unknown): bigint | null =>
+  typeof v === 'string' && WEI.test(v) ? BigInt(v)
+    : typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? BigInt(v)
+      : null;
+const asAddress = (v: unknown): string | null => (typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v) ? v.toLowerCase() : null);
 
 /**
- * All stablecoin (and native ETH) transfers inside one transaction, in
- * both directions — the caller nets what its wallet kept
- * (src/lib/txNet.ts) — and its signer, so a swap the receiving wallet made
+ * The ETH that moved INSIDE one transaction, from Moralis's
+ * `internal_transactions` (Ian 2026-12-13, order 2026-E2-376: a
+ * Coinbase withdrawal reaches the wallet through Coinbase's batch contract,
+ * so the transaction's own value is 0 and its ETH arrives in a call the
+ * contract makes; exchanges and smart wallets pay this way).
+ *
+ * Only a plain CALL that carried value and did not fail moves ETH here; a
+ * DELEGATECALL, STATICCALL or CALLCODE moves none of its own, and a CREATE
+ * pays a contract it makes, never a wallet. The transaction's own call, when
+ * Moralis lists it again among the internal ones, is dropped once, so its
+ * value (already counted from the transaction) is never counted twice.
+ *
+ * Moralis lists the calls flat, without which one contains which, and a call
+ * that succeeded inside one that failed afterwards moved nothing though it
+ * carries no error of its own. So when any call failed, or an entry is not
+ * of the shape read here, no internal ETH counts and `unread` says so (only
+ * when some internal call carried value): the transaction reads as it did
+ * before this reader, and the operator is told why.
+ */
+export function internalEthTransfers(
+  raw: unknown,
+  root: { from: string; to: string; value: bigint },
+  at: string | null,
+): { transfers: ChainTransfer[]; unread: boolean } {
+  if (raw == null) return { transfers: [], unread: false };
+  if (!Array.isArray(raw)) return { transfers: [], unread: true };
+  const calls: { from: string; to: string; wei: bigint }[] = [];
+  let failed = false;
+  let malformed = false;
+  for (const entry of raw as unknown[]) {
+    if (!entry || typeof entry !== 'object') { malformed = true; continue; }
+    const e = entry as Record<string, unknown>;
+    const wei = asWei(e.value);
+    const from = asAddress(e.from);
+    const to = e.to == null || e.to === '' ? null : asAddress(e.to);
+    if (typeof e.type !== 'string' || wei == null || from == null || (e.to != null && e.to !== '' && to == null)
+        || !(e.error == null || typeof e.error === 'string')) { malformed = true; continue; }
+    if (typeof e.error === 'string' && e.error.trim() !== '') failed = true;
+    if (e.type.trim().toUpperCase() !== 'CALL' || wei <= 0n || to == null) continue;
+    calls.push({ from, to, wei });
+  }
+  // the transaction's own call, listed again: dropped once
+  const rootAt = calls.findIndex(c => c.from === root.from && c.to === root.to && c.wei === root.value);
+  if (rootAt >= 0) calls.splice(rootAt, 1);
+  if (malformed) return { transfers: [], unread: true };
+  if (failed) return { transfers: [], unread: calls.length > 0 };
+  return { transfers: calls.map(c => ({ token: 'ETH', amount: Number(c.wei) / 1e18, to: c.to, from: c.from, at })), unread: false };
+}
+
+/**
+ * All stablecoin and native ETH transfers inside one transaction, in both
+ * directions — the transaction's own value, and the ETH its calls moved
+ * (internalEthTransfers) — for the caller to net what its wallet kept
+ * (src/lib/txNet.ts), and its signer, so a swap the receiving wallet made
  * itself is recognisable.
  */
 export async function getEvmTx(apiKey: string, chain: EvmChain, txHash: string): Promise<EvmTx> {
@@ -79,9 +140,10 @@ export async function getEvmTx(apiKey: string, chain: EvmChain, txHash: string):
     to_address?: string; from_address?: string; value?: string; block_timestamp?: string;
     receipt_status?: string;
     logs?: { address?: string; topic0?: string | null; topic1?: string | null; topic2?: string | null; topic3?: string | null; data?: string }[];
+    internal_transactions?: unknown;
   };
   try {
-    d = await get(apiKey, `${EVM_BASE}/transaction/${txHash}?chain=${chain}`) as typeof d;
+    d = await get(apiKey, `${EVM_BASE}/transaction/${txHash}?chain=${chain}&include=internal_transactions`) as typeof d;
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     // Moralis indexes a few minutes behind the chain head, so a tx that is
@@ -118,12 +180,18 @@ export async function getEvmTx(apiKey: string, chain: EvmChain, txHash: string):
   // not sign" (Codex, 2026-11-10)
   const signer = String(d.from_address || '').toLowerCase();
   if (!/^0x[0-9a-f]{40}$/.test(signer)) throw new Error('Could not read the transaction\'s sender from Moralis — click Verify again.');
+  // the transaction's own value, as the internal list may repeat it: unreadable = nothing internal counts
+  const rootWei = d.value == null || d.value === '' ? 0n : asWei(d.value);
+  const internal = rootWei == null
+    ? { transfers: [], unread: d.internal_transactions != null }
+    : internalEthTransfers(d.internal_transactions, { from: signer, to: String(d.to_address || '').toLowerCase(), value: rootWei }, at);
+  transfers.push(...internal.transfers);
   const logs: EvmLog[] = (d.logs || []).map(l => ({
     address: String(l.address || '').toLowerCase(),
     topics: [l.topic0, l.topic1, l.topic2, l.topic3].filter((t): t is string => typeof t === 'string' && t !== ''),
     data: String(l.data || '0x'),
   }));
-  return { transfers, signers: [signer], at, logs };
+  return { transfers, signers: [signer], at, logs, internalUnread: internal.unread };
 }
 
 const unreadableHistory = () => new Error('Moralis answered the wallet history in a shape this app does not know, so it was not read.');

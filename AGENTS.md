@@ -638,6 +638,17 @@ where the code fails to honour one; do not propose replacing the decision.
   `needsPerson`: no caller records it (the pass lists it under "needs
   you", Verify leaves it pending). Flag a reader that sums inbound
   transfers or records a `needsPerson` result.
+  Since 2026-12-13 (Ian: "Yes, build it", after order 2026-E2-376's
+  Coinbase withdrawal reached the wallet through Coinbase's batch contract
+  and Verify found "no transfer") the netting also takes the ETH a
+  transaction's calls moved (Moralis `internal_transactions`,
+  `moralis.ts` `internalEthTransfers`): only plain CALLs that carried value
+  and did not fail, the transaction's own call never counted twice, and
+  none at all when any call in it failed (a call inside a failed one moved
+  nothing, and Moralis lists calls flat) or the list is not of a known
+  shape; Verify then says why. Native ETH still counts $0 until a person
+  prices it. Flag a reader that counts internal ETH from a transaction with
+  a failed call, or counts the transaction's own value twice.
   **Our swap of a member's native-coin payment counts as that payment, once
   the operator confirms it** (`1790109400`, Ian 2026-12-06: a member paid in native SOL, he swapped
   it to USDC, "I want to be able to easily see the swap to confirm that

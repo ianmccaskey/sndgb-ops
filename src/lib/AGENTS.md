@@ -27,7 +27,7 @@
 | `parseOrderImport.ts` · `mapB44Order.ts` · `mapStorefrontOrder.ts` | paste / base44 / storefront rows → one `ParsedOrder` shape | Import page, the import, the passes |
 | `assistant.ts` · `useAssistantTools.ts` · `useAssistantHttp.ts` | the read-only assistant, its read tools, its transport | `AskAssistant`, order sheet, Import, Ship dialog, Settings |
 | `base44.ts` | the ordering app's REST client | import, pushes, passes |
-| `moralis.ts` · `helius.ts` · `http.ts` | EVM and Solana providers (one hash, balances, a wallet's incoming transfers `listEvmInbound` / `listSolInbound`, and what an EVM wallet itself sent to one contract `listEvmSentTo`), fetch with backoff | `verifyPayment`, `walletArrivals`, Financials, Planner |
+| `moralis.ts` · `helius.ts` · `http.ts` | EVM and Solana providers (one hash, with the ETH its calls moved when none of them failed (`internalEthTransfers`); balances, a wallet's incoming transfers `listEvmInbound` / `listSolInbound`, and what an EVM wallet itself sent to one contract `listEvmSentTo`), fetch with backoff | `verifyPayment`, `walletArrivals`, Financials, Planner |
 | `shippo.ts` · `useShippoHttp.ts` | the Shippo client and its backend transport | Fulfillment, Receiving, Settings |
 | `labelScan.ts` · `imageCapture.ts` · `photoStash.ts` · `photoCoord.ts` · `niimbotPrint.ts` | label scanning, shipment photos, the Niimbot printer helper page | Receiving, Ship dialog, order sheet |
 | `coaDetails.ts` | members' COA details (1790107200) as Ops shows them, grouped and filtered by the product each COA is for, and the lab's sheet (one row per order and product, the quantity in its COA column; what goes on it, never the member) | COA Reports, order sheet |
@@ -50,7 +50,7 @@
 ## Verification
 
 - `cd src && bun x tsc --noEmit`
-- `bun test ./tests/` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`, `swapFromTransfers` and `relayedSwap`), `walletArrivals` (with the two wallet-history readers), `kitRemoval` and `csv`'s writer
+- `bun test ./tests/` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`, `swapFromTransfers` and `relayedSwap`), `walletArrivals` (with the two wallet-history readers), `kitRemoval`, `csv`'s writer and `moralis`'s internal ETH reader
 - `bun server/build.ts` when a module on the server path changed
 
 ## Child DOX Index

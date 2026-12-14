@@ -91,6 +91,9 @@ export type TxLookupResult = {
 const fmt = (n: number) => String(Math.round(n * 1e9) / 1e9);
 const listGains = (gs: TxGain[]) => gs.map(g => `${fmt(g.amount)} ${g.token}`).join(' + ');
 const NEXT_STEP = 'Reject it here (reason required). If it converts a customer\'s ETH or SOL payment, record it under that payment as our swap.';
+/** ETH that moved inside a transaction is read only when none of its calls failed (moralis.ts internalEthTransfers). */
+const INTERNAL_UNREAD = 'ETH also moved inside this transaction through a contract (as exchanges and smart wallets send it), but those calls could not be read safely (one of them failed, or Moralis listed them in a shape this app does not know), so which of it arrived can\'t be told here: check the transaction on the explorer and set an override for what the customer sent.';
+const INTERNAL_UNREAD_NOTE = 'ETH that moved inside this transaction through a contract was not counted: its calls could not be read safely.';
 
 /** Pure: the netted transfers of one transaction → the lookup's result, or its refusal. */
 export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): TxLookupResult {
@@ -295,7 +298,14 @@ export async function lookupTxPayment(
   wallets: ReceivingWallets | null,
 ): Promise<TxLookupResult> {
   const tx = await readTx(method, txHash, settings, wallets, 'chain-verify');
-  const res = fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
+  let res: TxLookupResult;
+  try {
+    res = fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
+  } catch (e) {
+    if (!tx.evm?.internalUnread) throw e;
+    throw new Error(`${e instanceof Error ? e.message : String(e)} ${INTERNAL_UNREAD}`);
+  }
+  if (tx.evm?.internalUnread) res = { ...res, note: [res.note, INTERNAL_UNREAD_NOTE].filter(Boolean).join(' ') };
   // a 1inch fill that paid us may be our own swap (a resolver signs it): one the receiving wallet
   // ordered is never a buyer's payment. A customer's own 1inch swap into our wallet still counts.
   if (tx.evm && !res.needsPerson) {
