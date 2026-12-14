@@ -811,10 +811,12 @@ export function FulfillmentPage() {
   // campaign, one recipient name and address; never a ships-alone order,
   // whose key is NULL), listed once under the earliest order number with the
   // kits summed, and "Vendor shipped" records each vendor's package across
-  // all of them. Grouped BEFORE the search, so a search for any of the
-  // orders shows the whole package. ----
-  const directGroups: DirectGroup[] = stage === 'direct' ? groupDirectPackages(flaggedQueue) : [];
-  const visibleDirectGroups = directGroups.filter(g => g.members.some(matchesSearch));
+  // all of them. Grouped BEFORE the flagged-only and search filters, which
+  // then keep or drop a whole package, so a filter never splits one. ----
+  const directGroups: DirectGroup[] = stage === 'direct' ? groupDirectPackages(displayQueue) : [];
+  const visibleDirectGroups = directGroups.filter(g =>
+    (!(upstreamLive && showFlaggedOnly) || g.members.some(r => upstreamMismatch(r) || partialMismatch(r)))
+    && g.members.some(matchesSearch));
   const directGroupByLead = new Map(visibleDirectGroups.map(g => [g.lead.id, g] as const));
   // the rows each layout lists: on Direct ship one per package (its lead)
   const listedQueue = stage === 'direct' ? visibleDirectGroups.map(g => g.lead) : visibleQueue;
@@ -865,7 +867,8 @@ export function FulfillmentPage() {
     direct_ship: boolean; direct_fulfilled_at: string | null; digital: boolean; vendor_code: string | null;
     // where the line's order goes as this dialog read it; the write refuses
     // when it moved since (a ship-to change while the dialog was open)
-    ship_to_digest: string; ship_to_name: string | null; ship_to_city: string | null; ship_to_state: string | null;
+    ship_to_digest: string; ship_to_name: string | null; ship_to_line1: string | null; ship_to_line2: string | null;
+    ship_to_city: string | null; ship_to_state: string | null; ship_to_zip: string | null;
   };
   // NOT digital mirrors the queue's direct-side projection — a misflagged
   // digital+direct line is not vendor shipping work and must never be
@@ -877,8 +880,29 @@ export function FulfillmentPage() {
         || a.sku_code.localeCompare(b.sku_code) || a.order_number.localeCompare(b.order_number)),
     [rawDirectLines]);
   const directVendors = useMemo(() => Array.from(new Set(directLines.map(l => l.vendor_code || ''))), [directLines]);
-  // the destination as this dialog read it (every order of a package shares it)
+  // the destination as this dialog read it — the read the write is anchored
+  // to, shown in full (every order of a package shares it)
   const directDest = directLines.find(l => Number(l.order_id) === Number(directing?.lead.id)) ?? directLines[0];
+  const directDestText = directDest
+    ? [directDest.ship_to_name, directDest.ship_to_line1, directDest.ship_to_line2,
+       `${directDest.ship_to_city || ''}, ${directDest.ship_to_state || ''} ${dbText(directDest.ship_to_zip)}`.trim()]
+        .filter(Boolean).join(', ')
+    : '';
+  // ...against the row the operator clicked: a ship-to changed in between is
+  // said, never passed off as the one on the list
+  const sameText = (a: unknown, b: unknown) =>
+    String(a ?? '').trim().toLowerCase().replace(/\s+/g, ' ') === String(b ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const sameZip = (a: unknown, b: unknown) =>
+    String(a ?? '').replace(/\D/g, '').replace(/^0+/, '') === String(b ?? '').replace(/\D/g, '').replace(/^0+/, '');
+  const directDestMoved = !!directDest && !!directing && !(
+    sameText(directDest.ship_to_name, directing.lead.contact_name)
+    && sameText(directDest.ship_to_line1, directing.lead.address_line1)
+    && sameText(directDest.ship_to_line2, directing.lead.address_line2)
+    && sameText(directDest.ship_to_city, directing.lead.city)
+    && sameText(directDest.ship_to_state, directing.lead.state_code)
+    && sameZip(dbText(directDest.ship_to_zip), directing.lead.postal_code));
+  // a package's orders must still go to one name and address
+  const directDestSplit = new Set(directLines.map(l => l.ship_to_digest)).size > 1;
   const [directChecked, setDirectChecked] = useState<Set<number>>(new Set());
   // a label per line, or one per vendor package
   const [directPerLine, setDirectPerLine] = useState(true);
@@ -1591,11 +1615,21 @@ export function FulfillmentPage() {
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3 text-sm">
-            {directMulti && directing && (
+            {directDest && directing && (
               <p className="text-xs">
-                One shipment
-                {directDest && <> to {directDest.ship_to_name || directing.lead.customer_name}, {directDest.ship_to_city}, {directDest.ship_to_state}</>}:{' '}
-                <span className="font-medium">{directing.members.map(m => m.order_number).join(', ')}</span>.
+                {directMulti ? 'One shipment to ' : 'Ships to '}
+                <span className="font-medium">{directDestText}</span>
+                {directMulti && <>: {directing.members.map(m => m.order_number).join(', ')}</>}.
+              </p>
+            )}
+            {directDestMoved && !directDestSplit && (
+              <p className="text-xs text-amber-300">
+                The ship-to changed since the list loaded: the address above is where the order goes now. Check it against the vendor's label.
+              </p>
+            )}
+            {directDestSplit && (
+              <p className="text-xs text-rose-400">
+                These orders no longer go to one name and address. Close this and open the Direct ship tab again.
               </p>
             )}
             <p className="text-xs text-muted-foreground">
@@ -1676,7 +1710,7 @@ export function FulfillmentPage() {
             {directMsg && <p className="text-xs text-rose-400">{directMsg}</p>}
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="ghost" onClick={() => setDirecting(null)}>Cancel</Button>
-              <Button size="sm" disabled={directBusy || directLinesLoading || directChecked.size === 0} onClick={runVendorShipped}>
+              <Button size="sm" disabled={directBusy || directLinesLoading || directChecked.size === 0 || directDestSplit} onClick={runVendorShipped}>
                 {directBusy ? 'Marking…' : `Mark ${directChecked.size} line${directChecked.size === 1 ? '' : 's'} vendor shipped`}
               </Button>
             </div>

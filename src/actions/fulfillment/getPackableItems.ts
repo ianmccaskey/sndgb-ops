@@ -32,7 +32,8 @@ function getPackableItems() {
              -- the package write refuses when the digest moved since
              COALESCE(v.code, '') AS vendor_code,
              'st' || md5(public.order_ship_to_key(o)) AS ship_to_digest,
-             o.contact_name AS ship_to_name, o.city AS ship_to_city, o.state_code AS ship_to_state
+             o.contact_name AS ship_to_name, o.address_line1 AS ship_to_line1, o.address_line2 AS ship_to_line2,
+             o.city AS ship_to_city, o.state_code AS ship_to_state, '#' || COALESCE(o.postal_code, '') AS ship_to_zip
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id
