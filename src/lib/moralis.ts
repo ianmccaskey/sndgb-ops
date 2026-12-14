@@ -80,8 +80,13 @@ export type EvmTx = {
   internalUnread?: boolean; internalSkipped?: InternalCall[];
 };
 
-/** An internal call that carried ETH, by its two ends (lowercase; `to` null for a CREATE). */
+/**
+ * An internal call that carried ETH, by its two ends (lowercase; `to` null
+ * for a CREATE). An end Moralis gave in a shape not read here is
+ * UNREADABLE_END: it may be any wallet, ours included.
+ */
 export type InternalCall = { from: string; to: string | null };
+export const UNREADABLE_END = '?';
 
 const WEI = /^\d+$/;
 const asWei = (v: unknown): bigint | null =>
@@ -109,41 +114,51 @@ const asAddress = (v: unknown): string | null => (typeof v === 'string' && /^0x[
  * without an id per call, and a call that succeeded inside one that failed
  * afterwards moved nothing though it carries no error of its own. So when
  * any call failed, or two value calls are identical (a call listed twice
- * can't be told from two calls), no internal ETH counts: every value call
- * goes to `skipped` and `unread` says so. An entry not of the shape read
- * here counts nothing internal and sets `unread` too: the transaction reads
- * as it did before this reader, and the operator is told why.
+ * can't be told from two calls; the transaction's own call matched more
+ * than once included), no internal ETH counts: every value call goes to
+ * `skipped` and `unread` says so. An entry not of the shape read here counts
+ * nothing internal either and sets `unread`; unless it plainly moved no ETH
+ * it is named in `skipped` by the ends that read, UNREADABLE_END for the
+ * others, so the caller treats it as possibly touching its wallet.
  */
 export function internalEthTransfers(
   raw: unknown,
   root: { from: string; to: string; value: bigint },
   at: string | null,
 ): { transfers: ChainTransfer[]; unread: boolean; skipped: InternalCall[] } {
+  const unknownCall: InternalCall = { from: UNREADABLE_END, to: UNREADABLE_END };
   if (raw == null) return { transfers: [], unread: false, skipped: [] };
-  if (!Array.isArray(raw)) return { transfers: [], unread: true, skipped: [] };
+  if (!Array.isArray(raw)) return { transfers: [], unread: true, skipped: [unknownCall] };
   const calls: { from: string; to: string; wei: bigint }[] = [];
   const skipped: InternalCall[] = [];
   let failed = false;
   let malformed = false;
   for (const entry of raw as unknown[]) {
-    if (!entry || typeof entry !== 'object') { malformed = true; continue; }
+    if (!entry || typeof entry !== 'object') { malformed = true; skipped.push(unknownCall); continue; }
     const e = entry as Record<string, unknown>;
     const wei = asWei(e.value);
     const from = asAddress(e.from);
-    const to = e.to == null || e.to === '' ? null : asAddress(e.to);
-    if (typeof e.type !== 'string' || wei == null || from == null || (e.to != null && e.to !== '' && to == null)
-        || !(e.error == null || typeof e.error === 'string')) { malformed = true; continue; }
+    const noTo = e.to == null || e.to === '';
+    const to = noTo ? null : asAddress(e.to);
+    if (typeof e.type !== 'string' || wei == null || from == null || (!noTo && to == null)
+        || !(e.error == null || typeof e.error === 'string')) {
+      malformed = true;
+      // what it moved can't be read: named by the ends that read, unless it plainly moved nothing
+      if (wei !== 0n) skipped.push({ from: from ?? UNREADABLE_END, to: noTo ? null : to ?? UNREADABLE_END });
+      continue;
+    }
     if (typeof e.error === 'string' && e.error.trim() !== '') failed = true;
     if (wei <= 0n) continue;
     const type = e.type.trim().toUpperCase();
     if (type === 'CALL' && to != null) calls.push({ from, to, wei });
     else if (type !== 'DELEGATECALL' && type !== 'STATICCALL') skipped.push({ from, to });
   }
-  // the transaction's own call, listed again: dropped once
-  const rootAt = calls.findIndex(c => c.from === root.from && c.to === root.to && c.wei === root.value);
-  if (rootAt >= 0) calls.splice(rootAt, 1);
+  // the transaction's own call, listed again: dropped when it is there once; more than once can't be told apart
+  const isRoot = (c: { from: string; to: string; wei: bigint }) => c.from === root.from && c.to === root.to && c.wei === root.value;
+  const rootCopies = calls.filter(isRoot).length;
+  if (rootCopies === 1) calls.splice(calls.findIndex(isRoot), 1);
   const keys = calls.map(c => `${c.from}>${c.to}:${c.wei}`);
-  const twice = new Set(keys).size !== keys.length;
+  const twice = rootCopies > 1 || new Set(keys).size !== keys.length;
   if (malformed || failed || twice) {
     return { transfers: [], unread: malformed || calls.length > 0, skipped: [...skipped, ...calls.map(c => ({ from: c.from, to: c.to }))] };
   }
@@ -213,7 +228,7 @@ export async function getEvmTx(apiKey: string, chain: EvmChain, txHash: string):
   // the transaction's own value, as the internal list may repeat it: unreadable = nothing internal counts
   const rootWei = d.value == null || d.value === '' ? 0n : asWei(d.value);
   const internal = rootWei == null
-    ? { transfers: [], unread: d.internal_transactions != null, skipped: [] }
+    ? { transfers: [], unread: d.internal_transactions != null, skipped: d.internal_transactions != null ? [{ from: UNREADABLE_END, to: UNREADABLE_END }] : [] }
     : internalEthTransfers(d.internal_transactions, { from: signer, to: String(d.to_address || '').toLowerCase(), value: rootWei }, at);
   transfers.push(...internal.transfers);
   const logs: EvmLog[] = (d.logs || []).map(l => ({

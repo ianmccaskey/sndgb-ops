@@ -42,8 +42,9 @@ describe('internalEthTransfers', () => {
     expect(internalEthTransfers([own], root(SOMEONE, OUR_W, 500000000000000000n), AT)).toEqual({ transfers: [], unread: false, skipped: [] });
     // the same addresses with another value are another call
     expect(internalEthTransfers([own], root(SOMEONE, OUR_W, 1n), AT).transfers.length).toBe(1);
-    // the root listed again beside one more identical call is the root plus one call
-    expect(internalEthTransfers([own, { ...own }], root(SOMEONE, OUR_W, 500000000000000000n), AT).transfers.length).toBe(1);
+    // matched twice, the root can't be told from a second call: nothing counts, both are named
+    expect(internalEthTransfers([own, { ...own }], root(SOMEONE, OUR_W, 500000000000000000n), AT))
+      .toEqual({ transfers: [], unread: true, skipped: [{ from: SOMEONE, to: W }, { from: SOMEONE, to: W }] });
   });
 
   test("two identical value calls can't be told from one listed twice: neither counts, both are named", () => {
@@ -80,14 +81,21 @@ describe('internalEthTransfers', () => {
       .toEqual({ transfers: [], unread: false, skipped: [] });
   });
 
-  test('an answer not of the shape read here counts nothing and says so', () => {
+  test('an answer not of the shape read here counts nothing, says so, and names what it can of each unread call', () => {
     const r0 = root(SOMEONE, ROUTER, 0n);
+    const U = '?';
     expect(internalEthTransfers(undefined, r0, AT)).toEqual({ transfers: [], unread: false, skipped: [] });
-    expect(internalEthTransfers('x', r0, AT)).toMatchObject({ transfers: [], unread: true });
-    expect(internalEthTransfers([call(ROUTER, OUR_W, '1'), call(ROUTER, OUR_W, '-1')], r0, AT)).toMatchObject({ transfers: [], unread: true });
-    expect(internalEthTransfers([call(ROUTER, OUR_W, '1'), call('nope', OUR_W, '1')], r0, AT)).toMatchObject({ transfers: [], unread: true });
-    expect(internalEthTransfers([call(ROUTER, OUR_W, '1'), { ...call(ROUTER, OUR_W, '1'), error: 5 }], r0, AT)).toMatchObject({ transfers: [], unread: true });
-    expect(internalEthTransfers([null], r0, AT)).toMatchObject({ transfers: [], unread: true });
+    expect(internalEthTransfers('x', r0, AT)).toEqual({ transfers: [], unread: true, skipped: [{ from: U, to: U }] });
+    expect(internalEthTransfers([null], r0, AT)).toEqual({ transfers: [], unread: true, skipped: [{ from: U, to: U }] });
+    // an unreadable amount: named by its ends; the readable call beside it is named too, not counted
+    expect(internalEthTransfers([call(ROUTER, OUR_W, '1'), call(ROUTER, SOMEONE, '0x10')], r0, AT))
+      .toEqual({ transfers: [], unread: true, skipped: [{ from: ROUTER, to: SOMEONE.toLowerCase() }, { from: ROUTER, to: W }] });
+    // an unreadable end may be any wallet
+    expect(internalEthTransfers([call('nope', SOMEONE, '1')], r0, AT)).toEqual({ transfers: [], unread: true, skipped: [{ from: U, to: SOMEONE.toLowerCase() }] });
+    expect(internalEthTransfers([call(ROUTER, 'nope', '1')], r0, AT)).toEqual({ transfers: [], unread: true, skipped: [{ from: ROUTER, to: U }] });
+    expect(internalEthTransfers([{ ...call(ROUTER, OUR_W, '1'), error: 5 }], r0, AT)).toEqual({ transfers: [], unread: true, skipped: [{ from: ROUTER, to: W }] });
+    // an entry that plainly moved nothing names nothing
+    expect(internalEthTransfers([{ ...call(ROUTER, OUR_W, '0'), type: 7 }], r0, AT)).toEqual({ transfers: [], unread: true, skipped: [] });
   });
 });
 
@@ -147,15 +155,17 @@ describe('Verify reads ETH a contract sent the wallet', () => {
   });
 
   test('a stablecoin payment beside unread internal ETH that never touched the wallet still counts, with a note', async () => {
-    moralis([{
-      ...coinbaseWithdrawal([call(ROUTER, ROUTER, '0', { error: 'Reverted' }), call(ROUTER, SOMEONE, '1000000000000000')]),
-      from_address: SOMEONE, to_address: ROUTER, logs: [usdcIn(ROUTER, 250000000n)],
-    }]);
-    const r = await lookupTxPayment('eth', PAID, KEYS, ethWallets);
-    expect(r.amountUsd).toBe(250);
-    expect(r.nativeAmount).toBeNull();
-    expect(r.needsPerson).toBeNull();
-    expect(r.note).toMatch(/not counted: its calls could not be read safely/);
+    for (const internal of [
+      [call(ROUTER, ROUTER, '0', { error: 'Reverted' }), call(ROUTER, SOMEONE, '1000000000000000')],
+      [call(ROUTER, SOMEONE, '0x10')],
+    ]) {
+      moralis([{ ...coinbaseWithdrawal(internal), from_address: SOMEONE, to_address: ROUTER, logs: [usdcIn(ROUTER, 250000000n)] }]);
+      const r = await lookupTxPayment('eth', PAID, KEYS, ethWallets);
+      expect(r.amountUsd).toBe(250);
+      expect(r.nativeAmount).toBeNull();
+      expect(r.needsPerson).toBeNull();
+      expect(r.note).toMatch(/not counted: its calls could not be read safely/);
+    }
   });
 
   test('ETH into the wallet, or from another wallet of ours, that was not counted puts the payment to a person', async () => {
@@ -165,6 +175,10 @@ describe('Verify reads ETH a contract sent the wallet', () => {
       [call(ROUTER, OUR_W, '7'), call(ROUTER, OUR_W, '7')],
       [call(ROUTER, OUR_W, '7', { type: 'SELFDESTRUCT' })],
       [call(OURS_OTHER, ROUTER, '7', { type: 'CALLCODE' })],
+      // unreadable: an amount between the wallet and a contract, an end that may be the wallet, a list not a list
+      [call(OUR_W, ROUTER, '0x10')],
+      [call('nope', ROUTER, '5')],
+      { calls: [] } as unknown as unknown[],
     ]) {
       moralis([usdcPlus(internal)]);
       const r = await lookupTxPayment('eth', PAID, KEYS, ethWallets);

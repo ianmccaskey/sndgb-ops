@@ -646,10 +646,12 @@ where the code fails to honour one; do not propose replacing the decision.
   and did not fail, the transaction's own call never counted twice, and
   none at all when any call in it failed (a call inside a failed one moved
   nothing, and Moralis lists calls flat), two value calls are identical (a
-  call listed twice can't be told from two) or the list is not of a known
-  shape; Verify then says why. ETH that moved to the wallet, or from
-  another wallet of ours, in a call that was not counted puts the payment
-  to a person (`needsPerson`), and if Moralis refuses the parameter the
+  call listed twice can't be told from two, the transaction's own call
+  included) or the list is not of a known shape; Verify then says why. ETH
+  that moved to the wallet, or from another wallet of ours, in a call that
+  was not counted puts the payment to a person (`needsPerson`), an end
+  Moralis gave in an unknown shape counting as possibly ours; and if
+  Moralis refuses the parameter the
   transaction is read as before. Native ETH still counts $0 until a person
   prices it. Flag a reader that counts internal ETH from a transaction with
   a failed or doubled call, or counts the transaction's own value twice.

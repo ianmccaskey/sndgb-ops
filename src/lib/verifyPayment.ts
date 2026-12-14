@@ -34,7 +34,7 @@
  * wallet) — callers surface it verbatim.
  */
 
-import { getEvmTx, listEvmInbound, listEvmSentTo } from '@/lib/moralis';
+import { getEvmTx, listEvmInbound, listEvmSentTo, UNREADABLE_END } from '@/lib/moralis';
 import type { EvmTx } from '@/lib/moralis';
 import { getSolTx } from '@/lib/helius';
 import { FUSION_FACTORY, fusionEthTaken, fusionFills, fusionOrdersPlaced } from '@/lib/relayedSwap';
@@ -303,7 +303,8 @@ export async function lookupTxPayment(
   // from this wallet or from another wallet of ours: what the wallet kept can't be told without a person
   const ours = new Set([tx.wallet.address, ...tx.wallet.ours].map(a => a.trim().toLowerCase()));
   const target = tx.wallet.address.toLowerCase();
-  const skippedHere = (tx.evm?.internalSkipped ?? []).some(c => c.to === target || ours.has(c.from));
+  const skippedHere = (tx.evm?.internalSkipped ?? []).some(c =>
+    c.to === target || ours.has(c.from) || c.from === UNREADABLE_END || c.to === UNREADABLE_END);
   let res: TxLookupResult;
   try {
     res = fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
