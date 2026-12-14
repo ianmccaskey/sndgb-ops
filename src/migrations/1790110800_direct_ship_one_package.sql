@@ -13,12 +13,19 @@
 --    campaign, one recipient name and address; never a ships-alone order,
 --    1790109900) as ONE row, their kits summed per product, and its
 --    "Vendor shipped" records each vendor's package across all of them.
---  * public.mark_direct_lines_shipped(item ids, carrier, tracking, actor) is
+--  * public.mark_direct_lines_shipped(lines, carrier, tracking, actor) is
 --    that write: one vendor label (carrier + tracking, both optional,
 --    tracking only with a carrier) on every line it names, across several
 --    orders, all or nothing, written exactly as markOrderDirectFulfilled
 --    writes one line (direct_fulfilled_at, no transfer, the vendor's carrier
 --    and tracking, normalised the same way).
+--      - `lines` is what the operator confirmed: [{id, qty, ship_to}], the
+--        line's effective quantity and 'st' || md5(order_ship_to_key) of its order
+--        as the dialog read them (getPackableItems). A line whose quantity
+--        or whose order's recipient name or address changed since (an
+--        import, a ship-to change by the member or Ops) refuses the whole
+--        call, naming it, so the tracking is never recorded against another
+--        destination or quantity than the one confirmed (Codex round 1).
 --      - Every line must be an outstanding vendor-direct physical line
 --        (direct_ship, not fulfilled, not removed, not digital) of a live
 --        order; one that is not refuses the whole call, naming it, so one
@@ -38,7 +45,7 @@
 --    action's (an order's "Undo direct").
 
 CREATE OR REPLACE FUNCTION public.mark_direct_lines_shipped(
-  p_item_ids bigint[],
+  p_lines jsonb,
   p_carrier text,
   p_tracking text,
   p_actor text)
@@ -49,6 +56,7 @@ DECLARE
   v_orders bigint[];
   v_oid bigint;
   v_found int;
+  v_rows int;
   v_carrier text := NULLIF(lower(btrim(COALESCE(p_carrier, ''))), '');
   v_tracking text := NULLIF(regexp_replace(upper(btrim(COALESCE(p_tracking, ''))), '\s', '', 'g'), '');
   v_actor text := NULLIF(btrim(COALESCE(p_actor, '')), '');
@@ -57,11 +65,23 @@ DECLARE
   v_null_key boolean;
   v_n int;
 BEGIN
-  SELECT array_agg(DISTINCT x ORDER BY x) INTO v_ids
-    FROM unnest(COALESCE(p_item_ids, ARRAY[]::bigint[])) x
-   WHERE x IS NOT NULL;
-  IF v_ids IS NULL THEN
+  IF p_lines IS NULL OR jsonb_typeof(p_lines) <> 'array' OR jsonb_array_length(p_lines) = 0 THEN
     RAISE EXCEPTION 'Tick at least one line the vendor shipped.'
+      USING ERRCODE = 'invalid_parameter_value', HINT = 'field:lines';
+  END IF;
+  -- every element must be an object with a line id, the quantity and the
+  -- ship-to digest the operator confirmed, each line once
+  BEGIN
+    SELECT array_agg(DISTINCT x.id ORDER BY x.id), count(*),
+           bool_or(x.id IS NULL OR x.qty IS NULL OR NULLIF(btrim(x.ship_to), '') IS NULL)
+      INTO v_ids, v_rows, v_null_key
+      FROM jsonb_to_recordset(p_lines) AS x(id bigint, qty numeric, ship_to text);
+  EXCEPTION WHEN invalid_text_representation OR numeric_value_out_of_range
+                 OR invalid_parameter_value OR datatype_mismatch THEN
+    v_ids := NULL;
+  END;
+  IF v_ids IS NULL OR v_null_key OR v_rows <> cardinality(v_ids) THEN
+    RAISE EXCEPTION 'This list of lines could not be read. Close and open it again.'
       USING ERRCODE = 'invalid_parameter_value', HINT = 'field:lines';
   END IF;
   IF v_actor IS NULL THEN
@@ -103,6 +123,34 @@ BEGIN
               AND o.status NOT IN ('cancelled', 'refunded'));
   IF v_bad IS NOT NULL THEN
     RAISE EXCEPTION '% changed since this list loaded (already marked, no longer direct ship, removed, or its order cancelled). Nothing was marked: close and open it again.', v_bad
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+
+  -- what the operator confirmed: each line's quantity ...
+  SELECT string_agg(o.order_number || ' ' || p.sku_code
+                    || ' (now ' || trim_scale(COALESCE(oi.qty_override, oi.qty))::text
+                    || ', was ' || trim_scale(x.qty)::text || ')',
+                    ', ' ORDER BY o.order_number, p.sku_code)
+    INTO v_bad
+    FROM jsonb_to_recordset(p_lines) AS x(id bigint, qty numeric, ship_to text)
+    JOIN public.order_items oi ON oi.id = x.id
+    JOIN public.orders o ON o.id = oi.order_id
+    JOIN public.group_buy_products g ON g.id = oi.group_buy_product_id
+    JOIN public.products p ON p.id = g.product_id
+   WHERE COALESCE(oi.qty_override, oi.qty) <> x.qty;
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'The quantity changed since this list loaded: %. Nothing was marked: close and open it again.', v_bad
+      USING ERRCODE = 'object_not_in_prerequisite_state';
+  END IF;
+  -- ... and the recipient name and address it ships to
+  SELECT string_agg(DISTINCT o.order_number, ', ' ORDER BY o.order_number)
+    INTO v_bad
+    FROM jsonb_to_recordset(p_lines) AS x(id bigint, qty numeric, ship_to text)
+    JOIN public.order_items oi ON oi.id = x.id
+    JOIN public.orders o ON o.id = oi.order_id
+   WHERE 'st' || md5(public.order_ship_to_key(o)) <> btrim(x.ship_to);
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION 'The ship-to of % changed since this list loaded. Nothing was marked: close and open it again to see where it goes now.', v_bad
       USING ERRCODE = 'object_not_in_prerequisite_state';
   END IF;
 
@@ -155,10 +203,10 @@ BEGIN
 END
 $fn$;
 
-COMMENT ON FUNCTION public.mark_direct_lines_shipped(bigint[], text, text, text) IS
-  'One vendor direct-ship package (1790110800): stamps every named outstanding vendor-direct line as vendor shipped with one carrier + tracking, across a member''s orders to one name and address (one order_box_key), all or nothing; 42001 per order ascending; audited per order.';
+COMMENT ON FUNCTION public.mark_direct_lines_shipped(jsonb, text, text, text) IS
+  'One vendor direct-ship package (1790110800): stamps every named outstanding vendor-direct line as vendor shipped with one carrier + tracking, across a member''s orders to one name and address (one order_box_key), all or nothing, refused when a line''s quantity or its order''s ship-to differs from what the operator confirmed; 42001 per order ascending; audited per order.';
 
-REVOKE EXECUTE ON FUNCTION public.mark_direct_lines_shipped(bigint[], text, text, text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION public.mark_direct_lines_shipped(jsonb, text, text, text) FROM PUBLIC;
 
 INSERT INTO public.claude_migrations_applied (filename)
 SELECT '1790110800_direct_ship_one_package.sql'

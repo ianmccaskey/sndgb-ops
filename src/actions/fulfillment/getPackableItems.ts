@@ -27,8 +27,12 @@ function getPackableItems() {
              GREATEST(CASE WHEN oi.removed_at IS NULL THEN COALESCE(oi.qty_override, oi.qty) ELSE 0 END
                       - COALESCE(att.attributed, 0), 0) AS remaining_qty,
              oi.direct_ship, oi.direct_fulfilled_at, oi.removed_at,
-             -- who ships a direct line: one vendor package each (1790110800)
-             COALESCE(v.code, '') AS vendor_code
+             -- who ships a direct line: one vendor package each (1790110800),
+             -- and where its order goes as the Vendor shipped dialog shows it;
+             -- the package write refuses when the digest moved since
+             COALESCE(v.code, '') AS vendor_code,
+             'st' || md5(public.order_ship_to_key(o)) AS ship_to_digest,
+             o.contact_name AS ship_to_name, o.city AS ship_to_city, o.state_code AS ship_to_state
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id

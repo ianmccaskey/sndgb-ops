@@ -863,6 +863,9 @@ export function FulfillmentPage() {
   type DirectLine = {
     order_item_id: number; order_id: number; order_number: string; sku_code: string; effective_qty: string;
     direct_ship: boolean; direct_fulfilled_at: string | null; digital: boolean; vendor_code: string | null;
+    // where the line's order goes as this dialog read it; the write refuses
+    // when it moved since (a ship-to change while the dialog was open)
+    ship_to_digest: string; ship_to_name: string | null; ship_to_city: string | null; ship_to_state: string | null;
   };
   // NOT digital mirrors the queue's direct-side projection — a misflagged
   // digital+direct line is not vendor shipping work and must never be
@@ -874,6 +877,8 @@ export function FulfillmentPage() {
         || a.sku_code.localeCompare(b.sku_code) || a.order_number.localeCompare(b.order_number)),
     [rawDirectLines]);
   const directVendors = useMemo(() => Array.from(new Set(directLines.map(l => l.vendor_code || ''))), [directLines]);
+  // the destination as this dialog read it (every order of a package shares it)
+  const directDest = directLines.find(l => Number(l.order_id) === Number(directing?.lead.id)) ?? directLines[0];
   const [directChecked, setDirectChecked] = useState<Set<number>>(new Set());
   // a label per line, or one per vendor package
   const [directPerLine, setDirectPerLine] = useState(true);
@@ -924,8 +929,12 @@ export function FulfillmentPage() {
       for (const p of packages) {
         let res: unknown[] | null;
         try {
+          // each line as the operator confirmed it: the write refuses when
+          // its quantity or its order's ship-to moved since this dialog read it
           res = await doMarkDirectLines({
-            item_ids: p.lines.map(l => String(l.order_item_id)).join(','),
+            lines: JSON.stringify(p.lines.map(l => ({
+              id: Number(l.order_item_id), qty: String(l.effective_qty), ship_to: l.ship_to_digest,
+            }))),
             vendor_carrier: p.dv.carrier, vendor_tracking: p.dv.tracking, actor: userName,
           }) as unknown[] | null;
         } catch (e: unknown) {
@@ -1584,7 +1593,8 @@ export function FulfillmentPage() {
           <div className="space-y-3 text-sm">
             {directMulti && directing && (
               <p className="text-xs">
-                One shipment to {directing.lead.contact_name || directing.lead.customer_name}, {directing.lead.city}, {directing.lead.state_code}:{' '}
+                One shipment
+                {directDest && <> to {directDest.ship_to_name || directing.lead.customer_name}, {directDest.ship_to_city}, {directDest.ship_to_state}</>}:{' '}
                 <span className="font-medium">{directing.members.map(m => m.order_number).join(', ')}</span>.
               </p>
             )}

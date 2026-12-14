@@ -1063,9 +1063,11 @@ where the code fails to honour one; do not propose replacing the decision.
   and is the default for an order alone), written by
   `public.mark_direct_lines_shipped` (42001 on every order ascending, all
   or nothing, lines of several orders only under one `order_box_key`,
-  audited per order with the package's orders). "Undo direct" stays per
-  order. Flag a package write that stamps part of its lines, or one across
-  orders with different box keys.
+  refused when a line's quantity or its order's ship-to moved since the
+  dialog read them, audited per order with the package's orders). "Undo
+  direct" stays per order. Flag a package write that stamps part of its
+  lines, one across orders with different box keys, or one that is not
+  anchored to the quantities and ship-to the operator confirmed.
 
 - **A member adds to a paid order as a separate payment, and the whole
   order pays shipping once** (`1790109200`, Ian 2026-12-06: "The customer
