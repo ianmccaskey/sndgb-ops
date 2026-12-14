@@ -1052,12 +1052,21 @@ where the code fails to honour one; do not propose replacing the decision.
   carries a base44 or another member's order, or a label cost counted on
   every order of a shared box; do not propose merging the orders
   themselves (each stays its own order, paid and reconciled apart).
+  **Every Fulfillment tab lists those orders as ONE row** under the
+  earliest number (Ian 2026-12-14: "I only see one fulfillment order per
+  customer address and all the additional orders are listed in that. Use
+  the first order as the one shown in the list"; `src/lib/orderPackages.ts`,
+  layout only): the row sums each product across them, lists the others
+  with their own flags (each opens its own Ship dialog), and its Ship opens
+  the earliest order's dialog, which ticks the rest into its box. Filters
+  and the shipment session keep or drop a whole row (the session fits all
+  of a row's orders or none). Flag a reader that splits a row's orders
+  apart or a write the layout decides.
   **The vendor ships those orders' direct lines as ONE package**
   (`1790110800`, Ian 2026-12-13, after 2026-E2-001 and its five add-on
   payments sat as six rows: "That should all be one fulfillment order").
-  Fulfillment's Direct ship tab lists orders with one box key as one row
-  under the earliest number, the kits summed per product and vendor
-  (`src/lib/directPackages.ts`, layout only), and its "Vendor shipped"
+  Fulfillment's Direct ship tab lists them as one row with the kits summed
+  per product and vendor, and its "Vendor shipped"
   lists every outstanding direct line of them all: each vendor's package
   takes one carrier + tracking (a tracking per line stays one tick away,
   and is the default for an order alone), written by

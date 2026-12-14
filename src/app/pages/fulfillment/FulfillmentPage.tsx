@@ -44,8 +44,8 @@ import { Truck, PauseCircle, Filter, Check, X, ChevronDown, Zap } from 'lucide-r
 import { Field } from '@/components/Field';
 import { TrackingLink } from '@/components/TrackingLink';
 import { isExpedited, shipSpeedLabel } from '@/lib/shipSpeed';
-import { groupDirectPackages, packageItemsText } from '@/lib/directPackages';
-import type { DirectPackage } from '@/lib/directPackages';
+import { groupOrderPackages, packageItemsText, packageLinesText } from '@/lib/orderPackages';
+import type { OrderPackage } from '@/lib/orderPackages';
 
 type QueueRow = QueueOrder & {
   hold_shipping: boolean; admin_note: string | null;
@@ -54,6 +54,8 @@ type QueueRow = QueueOrder & {
   remaining_summary: string; remaining_packable_qty: string; shipped_packable_qty: string;
   packable_json: { product_id: number; sku: string; remaining: number | string }[] | null;
   shipped_json: { product_id: number; sku: string; shipped: number | string }[] | null;
+  // the lines we pack, as ordered: a row of several orders sums them
+  items_json: { sku: string; qty: number | string }[] | null;
   upstream_check_json: { ext: string; effective: number | string; shipped: number | string }[] | null;
   direct_items_summary: string; direct_outstanding_summary: string;
   direct_outstanding_ids: string; all_direct: boolean; direct_outstanding: boolean;
@@ -69,9 +71,10 @@ type QueueRow = QueueOrder & {
   out_for_delivery_count: string; moving_count: string; next_eta: string | null;
 };
 type CatalogProduct = { id: number; sku_code: string; digital: boolean; active: boolean };
-// one row of the Direct ship tab: a member's orders to one name and address
-// (equal box_key, 1790110800), or one order alone (src/lib/directPackages.ts)
-type DirectGroup = DirectPackage<QueueRow>;
+// one row of every tab: a member's orders to one name and address (equal
+// box_key; Direct ship 1790110800, the other tabs Ian 2026-12-14), led by the
+// earliest order, or one order alone (src/lib/orderPackages.ts)
+type OrderGroup = OrderPackage<QueueRow>;
 const NO_LABEL = { carrier: '', tracking: '' };
 
 export function FulfillmentPage() {
@@ -442,35 +445,48 @@ export function FulfillmentPage() {
     try { localStorage.setItem('sndgb.sessionSort', v); } catch { /* per-device nicety */ }
   };
   const rowNeed = (r: QueueRow) => (r.packable_json || []).reduce((s, l) => s + Math.max(0, Number(l.remaining) || 0), 0);
+  // every tab lists a member's orders to one name and address as ONE row
+  // under the earliest order (Ian 2026-12-14: "I only see one fulfillment
+  // order per customer address and all the additional orders are listed in
+  // that. Use the first order as the one shown in the list"); on Ready the
+  // Ship dialog already packs them in one box (1790109100)
+  const queueGroups = useMemo(() => groupOrderPackages(queue), [queue]);
+  const groupNeed = (g: OrderGroup) => g.members.reduce((s, m) => s + rowNeed(m), 0);
   // GREEDY PACKING PLAN (Ian: "only show orders I can fit into the session
   // until all on-hand stock is depleted"): walk the ready queue in the
-  // chosen order and RESERVE each order's full remaining need from the
-  // pool; an order lists only if everything still fits AFTER the orders
+  // chosen order and RESERVE each row's full remaining need from the
+  // pool; a row lists only if everything still fits AFTER the rows
   // above it took their share — every listed order is packable TOGETHER,
-  // not just individually. An order too big for what's left doesn't block
-  // smaller ones behind it. Integer hundredths (split kits ship in 0.5s).
+  // not just individually. A row is a member's orders to one address, which
+  // Ship packs in one box, so all of them fit or none do. A row too big for
+  // what's left doesn't block smaller ones behind it. Integer hundredths
+  // (split kits ship in 0.5s).
   const allocation = useMemo(() => {
     const allocated = new Set<number>();
     const left = new Map<number, number>();
     for (const [pid, v] of Object.entries(pool)) left.set(Number(pid), Math.round(Math.max(0, Number(v) || 0) * 100));
     if (!sessionActive || stage !== 'ready') return { allocated, left };
-    const rows = queue.filter(r => rowNeed(r) > 0);
-    rows.sort((a, b) => sessionSort === 'largest'
-      ? rowNeed(b) - rowNeed(a) || a.order_number.localeCompare(b.order_number)
-      : a.order_number.localeCompare(b.order_number));
-    for (const r of rows) {
-      const lines = (r.packable_json || [])
-        .map(l => ({ pid: Number(l.product_id), cents: Math.round(Math.max(0, Number(l.remaining) || 0) * 100) }))
-        .filter(l => l.cents > 0);
-      if (lines.length === 0) continue;
-      if (lines.every(l => (left.get(l.pid) || 0) >= l.cents)) {
-        for (const l of lines) left.set(l.pid, (left.get(l.pid) || 0) - l.cents);
-        allocated.add(Number(r.id));
+    const groups = queueGroups.filter(g => groupNeed(g) > 0);
+    groups.sort((a, b) => sessionSort === 'largest'
+      ? groupNeed(b) - groupNeed(a) || a.lead.order_number.localeCompare(b.lead.order_number)
+      : a.lead.order_number.localeCompare(b.lead.order_number));
+    for (const g of groups) {
+      const need = new Map<number, number>();
+      for (const m of g.members) {
+        for (const l of m.packable_json || []) {
+          const cents = Math.round(Math.max(0, Number(l.remaining) || 0) * 100);
+          if (cents > 0) need.set(Number(l.product_id), (need.get(Number(l.product_id)) || 0) + cents);
+        }
+      }
+      if (need.size === 0) continue;
+      if ([...need].every(([pid, cents]) => (left.get(pid) || 0) >= cents)) {
+        for (const [pid, cents] of need) left.set(pid, (left.get(pid) || 0) - cents);
+        for (const m of g.members) allocated.add(Number(m.id));
       }
     }
     return { allocated, left };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, sessionActive, stage, sessionSort, JSON.stringify(pool)]);
+  }, [queueGroups, sessionActive, stage, sessionSort, JSON.stringify(pool)]);
   const sessionLeftoverUnits = [...allocation.left.values()].reduce((s, c) => s + c, 0) / 100;
   // ---- per-product totals strip (Ian): on 'ready', how much of each
   // product it takes to fill everything on the tab (sum of remaining —
@@ -778,57 +794,62 @@ export function FulfillmentPage() {
     }
   };
 
-  const displayQueue = useMemo(() => {
-    if (!sessionActive || stage !== 'ready') return queue;
+  // a row's place in the session plan: all its orders fit together or none do
+  const groupPackability = (g: OrderGroup): 'full' | 'partial' | 'none' => {
+    const each = g.members.map(packability);
+    return each.every(p => p === 'full') ? 'full' : each.some(p => p !== 'none') ? 'partial' : 'none';
+  };
+  const displayGroups = useMemo(() => {
+    if (!sessionActive || stage !== 'ready') return queueGroups;
     const rank = { full: 0, partial: 1, none: 2 } as const;
-    // the session FILTERS, not just sorts: only orders the PLAN fits show
+    // the session FILTERS, not just sorts: only rows the PLAN fits show
     // by default (partials only when toggled, never 'none'), listed in
     // the same order the allocator walked them
-    const byMode = (a: QueueRow, b: QueueRow) => sessionSort === 'largest'
-      ? rowNeed(b) - rowNeed(a) || a.order_number.localeCompare(b.order_number)
-      : a.order_number.localeCompare(b.order_number);
-    // orders paid for a faster label stay first within each packability rank
-    const fast = (r: QueueRow) => (isExpedited(r.ship_speed) ? 0 : 1);
-    return queue
-      .filter(r => { const p = packability(r); return p === 'full' || (showPartials && p === 'partial'); })
-      .sort((a, b) => rank[packability(a)] - rank[packability(b)] || fast(a) - fast(b) || byMode(a, b));
+    const byMode = (a: OrderGroup, b: OrderGroup) => sessionSort === 'largest'
+      ? groupNeed(b) - groupNeed(a) || a.lead.order_number.localeCompare(b.lead.order_number)
+      : a.lead.order_number.localeCompare(b.lead.order_number);
+    // rows paid for a faster label stay first within each packability rank
+    const fast = (g: OrderGroup) => (g.members.some(m => isExpedited(m.ship_speed)) ? 0 : 1);
+    return queueGroups
+      .filter(g => { const p = groupPackability(g); return p === 'full' || (showPartials && p === 'partial'); })
+      .sort((a, b) => rank[groupPackability(a)] - rank[groupPackability(b)] || fast(a) - fast(b) || byMode(a, b));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, sessionActive, stage, showPartials, sessionSort, allocation]);
-  const sessionHiddenCount = sessionActive && stage === 'ready' ? queue.length - displayQueue.length : 0;
+  }, [queueGroups, sessionActive, stage, showPartials, sessionSort, allocation]);
+  const ordersIn = (gs: OrderGroup[]) => gs.reduce((s, g) => s + g.members.length, 0);
+  const sessionHiddenCount = sessionActive && stage === 'ready' ? queue.length - ordersIn(displayGroups) : 0;
   // flagged-only narrows AFTER the session filter; inert without a live
   // snapshot (the toggle resets when the snapshot drops). The text
-  // search narrows last: order #, customer, contact, or tracking.
+  // search narrows last: order #, customer, contact, or tracking. Both keep
+  // or drop a whole row, so a filter never splits a member's orders.
   const searchQ = search.trim().toLowerCase();
   const matchesSearch = (r: QueueRow) => !searchQ || [r.order_number, r.customer_name, r.contact_name, r.tracking_numbers]
     .some(v => String(v || '').toLowerCase().includes(searchQ));
-  const flaggedQueue = upstreamLive && showFlaggedOnly
-    ? displayQueue.filter(r => upstreamMismatch(r) || partialMismatch(r))
-    : displayQueue;
-  const visibleQueue = flaggedQueue.filter(matchesSearch);
-  // ---- Direct ship tab: a member's orders to one name and address are ONE
-  // fulfillment (1790110800, Ian: "That should all be one fulfillment
-  // order"). Grouped by box_key (storefront orders of one member, one
-  // campaign, one recipient name and address; never a ships-alone order,
-  // whose key is NULL), listed once under the earliest order number with the
-  // kits summed, and "Vendor shipped" records each vendor's package across
-  // all of them. Grouped BEFORE the flagged-only and search filters, which
-  // then keep or drop a whole package, so a filter never splits one. ----
-  const directGroups: DirectGroup[] = stage === 'direct' ? groupDirectPackages(displayQueue) : [];
-  const visibleDirectGroups = directGroups.filter(g =>
+  const visibleGroups = displayGroups.filter(g =>
     (!(upstreamLive && showFlaggedOnly) || g.members.some(r => upstreamMismatch(r) || partialMismatch(r)))
     && g.members.some(matchesSearch));
-  const directGroupByLead = new Map(visibleDirectGroups.map(g => [g.lead.id, g] as const));
-  // the rows each layout lists: on Direct ship one per package (its lead)
-  const listedQueue = stage === 'direct' ? visibleDirectGroups.map(g => g.lead) : visibleQueue;
-  const groupOf = (r: QueueRow): DirectGroup => directGroupByLead.get(r.id) ?? { key: `order:${r.id}`, lead: r, members: [r] };
-  const isPackage = (r: QueueRow) => stage === 'direct' && groupOf(r).members.length > 1;
-  const itemsText = (r: QueueRow) => isPackage(r)
-    ? packageItemsText(groupOf(r).members)
-    : stage === 'direct' ? r.direct_outstanding_summary
+  const visibleOrderCount = ordersIn(visibleGroups);
+  const groupByLead = new Map(visibleGroups.map(g => [g.lead.id, g] as const));
+  // the rows each layout lists: one per member's address (its lead)
+  const listedQueue = visibleGroups.map(g => g.lead);
+  const groupOf = (r: QueueRow): OrderGroup => groupByLead.get(r.id) ?? { key: `order:${r.id}`, lead: r, members: [r] };
+  const isPackage = (r: QueueRow) => groupOf(r).members.length > 1;
+  const orderItemsText = (r: QueueRow) => stage === 'direct' ? r.direct_outstanding_summary
     : r.all_direct ? r.direct_items_summary
     : (stage === 'ready' ? (r.remaining_summary || r.items_summary) : r.items_summary);
+  // a row of several orders: each product summed across them, as one order
+  // shows it (what is left to pack on Ready, what was ordered elsewhere)
+  const packageText = (r: QueueRow) => {
+    const ms = groupOf(r).members;
+    if (stage === 'direct') return packageItemsText(ms);
+    const ours = (stage === 'ready'
+      ? packageLinesText(ms, m => (m.packable_json || []).map(l => ({ sku: l.sku, qty: l.remaining })))
+      : '') || packageLinesText(ms, m => m.items_json);
+    // orders whose every line the vendor ships carry none of ours
+    return ours || Array.from(new Set(ms.map(m => m.direct_items_summary).filter(Boolean))).join('; ');
+  };
+  const itemsText = (r: QueueRow) => (isPackage(r) ? packageText(r) : orderItemsText(r));
   const itemsTitle = (r: QueueRow) => isPackage(r)
-    ? groupOf(r).members.map(m => `${m.order_number}: ${m.direct_outstanding_summary}`).join('\n')
+    ? groupOf(r).members.map(m => `${m.order_number}: ${orderItemsText(m) || '—'}`).join('\n')
     : itemsText(r);
   // counted over the whole loaded stage, not the session-filtered view — a
   // session must not hide the existence of unrecorded-shipped orders.
@@ -856,7 +877,7 @@ export function FulfillmentPage() {
   // one tracking never lands on part of its package. "A tracking number per
   // line" keeps the older way (Ian: each selected direct package gets its
   // own carrier + tracking), and stays the default for one order alone. ----
-  const [directing, setDirecting] = useState<DirectGroup | null>(null);
+  const [directing, setDirecting] = useState<OrderGroup | null>(null);
   const directMulti = !!directing && directing.members.length > 1;
   const [rawDirectLines, directLinesLoading] = useLoadAction(getPackableItems, [], {
     order_id: directing?.lead.id ?? 0,
@@ -1006,16 +1027,10 @@ export function FulfillmentPage() {
     && !['shipped', 'delivered', 'reshipped'].includes(r.shipment_state || '');
   // counted over the whole loaded stage: a search or session must not hide one
   const fastCount = queue.filter(fastToShip).length;
-  // paid storefront orders of one member to one name and address may share a
-  // box (1790109100): on Ready, each such order names the others, and its Ship
-  // dialog offers to pack them all under one label
-  const boxMates = useMemo(() => {
-    const by = new Map<string, QueueRow[]>();
-    if (stage !== 'ready') return by;
-    for (const r of queue) if (r.box_key) by.set(r.box_key, [...(by.get(r.box_key) ?? []), r]);
-    return by;
-  }, [queue, stage]);
-  const matesOf = (r: QueueRow) => (r.box_key ? (boxMates.get(r.box_key) ?? []).filter(m => m.id !== r.id) : []);
+  // a row of several orders is red, or held, when any of them is: the box
+  // ships at the fastest speed any of them paid for (1790109100)
+  const rowFast = (r: QueueRow) => groupOf(r).members.some(fastToShip);
+  const rowHeld = (r: QueueRow) => groupOf(r).members.some(m => m.hold_shipping);
   const rowBadges = (r: QueueRow) => (
     <span className="inline-flex flex-wrap gap-1 align-middle">
       {isExpedited(r.ship_speed) && stage !== 'direct' && (
@@ -1030,12 +1045,6 @@ export function FulfillmentPage() {
           ships on its own
         </span>
       )}
-      {matesOf(r).length > 0 && (
-        <span className="rounded bg-sky-400/10 text-sky-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase"
-          title={`Same member, name and address as ${matesOf(r).map(m => m.order_number).join(', ')} — Ship packs them in one box under one label (untick any to ship it alone)`}>
-          one box with {matesOf(r).length} more
-        </span>
-      )}
       {r.shipment_state === 'partial' && <span className="rounded bg-blue-400/10 text-blue-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase">partial</span>}
       {r.has_draft && !r.draft_needs_recovery && <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase" title="An unfinished shipment draft exists — open Ship to continue or delete it">draft</span>}
       {r.draft_needs_recovery && <span className="rounded bg-rose-400/10 text-rose-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase" title="A draft's Shippo purchase was dispatched but never saved — it may hold a PAID label. Open Ship to recover.">needs recovery</span>}
@@ -1048,24 +1057,66 @@ export function FulfillmentPage() {
       {sessionActive && stage === 'ready' && packability(r) === 'partial' && <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase">part-packable</span>}
     </span>
   );
-  // a Direct ship row that carries several orders (1790110800): the badge,
-  // then every other order with its own flags, so a pending hash still names
-  // its order
+  // a row that carries several orders: the badge, then every other order
+  // with its own flags, so a pending hash or a faster label still names its
+  // order. Off the Direct ship tab each order also opens its own Ship dialog
+  // (its earlier boxes, its own Undo direct)
   const packageOrders = (r: QueueRow) => {
     if (!isPackage(r)) return null;
     const g = groupOf(r);
+    const list = g.members.map(m => m.order_number).join(', ');
     return (
       <>
         <span className="rounded bg-sky-400/10 text-sky-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase whitespace-nowrap"
-          title={`Same member, name and address: ${g.members.map(m => m.order_number).join(', ')}. Each vendor sends its lines of all of them as one package; Vendor shipped records it on every order.`}>
+          title={stage === 'direct'
+            ? `Same member, name and address: ${list}. Each vendor sends its lines of all of them as one package; Vendor shipped records it on every order.`
+            : stage === 'ready'
+              ? `Same member, name and address: ${list}. Ship packs them in one box under one label (untick any to ship it alone).`
+              : `Same member, name and address: ${list}.`}>
           {g.members.length} orders combined
         </span>
         {g.members.slice(1).map(m => (
-          <div key={m.id} className="text-[11px] font-normal text-muted-foreground">
-            + {m.order_number} {rowBadges(m)}
+          <div key={m.id} className="text-[11px] font-normal text-muted-foreground whitespace-normal">
+            {'+ '}
+            {stage === 'direct' ? m.order_number : (
+              <button type="button" className="underline decoration-dotted underline-offset-2 hover:text-foreground"
+                title={`Open ${m.order_number}'s own Ship dialog`} onClick={() => setShipping(m)}>
+                {m.order_number}
+              </button>
+            )}
+            {' '}{rowBadges(m)}
+            {stage !== 'direct' && m.direct_items_summary && !m.direct_outstanding && (
+              <button type="button" className="ml-1 underline decoration-dotted underline-offset-2 hover:text-foreground disabled:opacity-50"
+                disabled={saving} title={`Put ${m.order_number}'s vendor-shipped items back in the Direct ship tab`}
+                onClick={() => markDirect(m, false)}>
+                undo direct
+              </button>
+            )}
           </div>
         ))}
       </>
+    );
+  };
+  // one delivery badge per distinct state: orders that share a box read alike
+  const deliveryKey = (m: QueueRow) => [m.finalized_count, m.delivered_count, m.returned_count, m.attention_count,
+    m.attention_substatus, m.out_for_delivery_count, m.moving_count, m.next_eta, m.last_delivered_at].join('|');
+  const packageDelivered = (r: QueueRow) => {
+    const seen = new Set<string>();
+    return groupOf(r).members.filter(m => { const k = deliveryKey(m); if (seen.has(k)) return false; seen.add(k); return true; })
+      .map(m => <React.Fragment key={m.id}>{deliveredBadge(m)}</React.Fragment>);
+  };
+  // the row's "+ direct" / "direct ✓" mark, over every order of it
+  const directMark = (r: QueueRow) => {
+    const ms = groupOf(r).members.filter(m => !m.all_direct && m.direct_items_summary);
+    if (ms.length === 0) return null;
+    const outstanding = ms.some(m => m.direct_outstanding);
+    return (
+      <span
+        className={`rounded text-[10px] font-semibold px-1.5 py-0.5 uppercase whitespace-nowrap ${outstanding ? 'bg-violet-400/10 text-violet-300' : 'bg-emerald-400/10 text-emerald-300'}`}
+        title={ms.map(m => `${ms.length > 1 ? `${m.order_number} — ` : ''}${m.direct_outstanding ? 'Vendor still owes' : 'Vendor shipped'}: ${m.direct_items_summary}`).join('\n')}
+      >
+        {outstanding ? '+ direct' : 'direct ✓'}
+      </span>
     );
   };
   // what a package row shows once for all its orders: each distinct value
@@ -1231,8 +1282,11 @@ export function FulfillmentPage() {
               <span className="font-mono text-sm font-semibold whitespace-nowrap">
                 {fmtNum(productTotalUnits)} unit{productTotalUnits === 1 ? '' : 's'}
               </span>
-              {visibleQueue.length !== queue.length && (
-                <span className="text-[10px] text-muted-foreground whitespace-nowrap">{visibleQueue.length} shown below</span>
+              {(visibleOrderCount !== queue.length || listedQueue.length !== queue.length) && (
+                <span className="text-[10px] text-muted-foreground whitespace-nowrap">
+                  {visibleOrderCount === queue.length ? 'all' : visibleOrderCount} shown below
+                  {listedQueue.length !== visibleOrderCount && ` in ${listedQueue.length} row${listedQueue.length === 1 ? '' : 's'}`}
+                </span>
               )}
               <span className="ml-auto inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground whitespace-nowrap">
                 {productTotals.length} product{productTotals.length === 1 ? '' : 's'}
@@ -1424,10 +1478,10 @@ export function FulfillmentPage() {
       {/* mobile: cards (same data, packing-first) */}
       <div className="md:hidden space-y-2">
         {listedQueue.map(r => (
-          <div key={r.id} className={`rounded-lg p-3 space-y-1.5 ${fastToShip(r) ? 'border-2 border-rose-500 bg-rose-500/10' : 'border'}`}>
+          <div key={r.id} className={`rounded-lg p-3 space-y-1.5 ${rowFast(r) ? 'border-2 border-rose-500 bg-rose-500/10' : 'border'}`}>
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <p className="font-medium">{r.order_number} {r.hold_shipping && <PauseCircle className="inline w-3.5 h-3.5 text-amber-300" />}</p>
+                <p className="font-medium">{r.order_number} {rowHeld(r) && <PauseCircle className="inline w-3.5 h-3.5 text-amber-300" />}</p>
                 {packageOrders(r)}
                 <p className="text-sm truncate">{r.customer_name}</p>
               </div>
@@ -1459,7 +1513,7 @@ export function FulfillmentPage() {
                 <>
                   {packageValues(r, m => m.recon_status || 'awaiting').map(v => <StatusPill key={`r-${v}`} value={v} />)}
                   {packageValues(r, m => m.shipment_state || 'pending').map(v => <StatusPill key={`s-${v}`} value={v} />)}
-                  {groupOf(r).members.map(m => <React.Fragment key={m.id}>{deliveredBadge(m)}</React.Fragment>)}
+                  {packageDelivered(r)}
                 </>
               ) : (
                 <>
@@ -1503,10 +1557,10 @@ export function FulfillmentPage() {
           </TableHeader>
           <TableBody>
             {listedQueue.map(r => (
-              <TableRow key={r.id} className={fastToShip(r) ? 'bg-rose-500/10 hover:bg-rose-500/15 shadow-[inset_4px_0_0_0_rgb(244_63_94)]' : undefined}>
+              <TableRow key={r.id} className={rowFast(r) ? 'bg-rose-500/10 hover:bg-rose-500/15 shadow-[inset_4px_0_0_0_rgb(244_63_94)]' : undefined}>
                 <TableCell className="font-medium whitespace-nowrap">
                   {r.order_number}
-                  {r.hold_shipping && <PauseCircle className="inline w-3.5 h-3.5 ml-1 text-amber-300" />}
+                  {rowHeld(r) && <PauseCircle className="inline w-3.5 h-3.5 ml-1 text-amber-300" />}
                   <div>{rowBadges(r)}</div>
                   {packageOrders(r)}
                 </TableCell>
@@ -1525,14 +1579,7 @@ export function FulfillmentPage() {
                     <span className={isPackage(r) ? 'whitespace-normal' : 'truncate'} title={itemsTitle(r)}>
                       {itemsText(r)}
                     </span>
-                    {stage !== 'direct' && !r.all_direct && r.direct_items_summary && (
-                      <span
-                        className={`rounded text-[10px] font-semibold px-1.5 py-0.5 uppercase whitespace-nowrap ${r.direct_outstanding ? 'bg-violet-400/10 text-violet-300' : 'bg-emerald-400/10 text-emerald-300'}`}
-                        title={`${r.direct_outstanding ? 'Vendor still owes' : 'Vendor shipped'}: ${r.direct_items_summary}`}
-                      >
-                        {r.direct_outstanding ? '+ direct' : 'direct ✓'}
-                      </span>
-                    )}
+                    {stage !== 'direct' && directMark(r)}
                   </span>
                 </TableCell>
                 <TableCell>
@@ -1544,7 +1591,7 @@ export function FulfillmentPage() {
                   {isPackage(r) ? (
                     <span className="flex flex-wrap items-center gap-1">
                       {packageValues(r, m => m.shipment_state || 'pending').map(v => <StatusPill key={v} value={v} />)}
-                      {groupOf(r).members.map(m => <React.Fragment key={m.id}>{deliveredBadge(m)}</React.Fragment>)}
+                      {packageDelivered(r)}
                     </span>
                   ) : (
                     <>

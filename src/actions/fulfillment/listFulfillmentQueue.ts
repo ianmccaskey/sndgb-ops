@@ -42,7 +42,10 @@ import { action } from '@uibakery/data';
  * reads every box it is IN (shipment_orders), its label cost only the boxes
  * it leads (one label, counted once). box_key (md5 of order_box_key, NULL
  * for an order that never shares a box) is equal for paid storefront orders
- * of one member to one name and address — the Ready tab groups by it.
+ * of one member to one name and address — every tab lists those orders as
+ * one row under the earliest number (src/lib/orderPackages.ts, Ian
+ * 2026-12-14), each product summed across them from packable_json (Ready),
+ * shipped_json (Shipped) or items_json (the rest).
  *
  * ships_alone (1790109900): the member chose at checkout to ship the order
  * on its own and paid its own shipping, read live like the speed; its
@@ -68,6 +71,11 @@ function listFulfillmentQueue() {
                string_agg(p.sku_code || ' (' || COALESCE(oi.qty_override, oi.qty) || ')', '; ' ORDER BY p.sku_code)
                  FILTER (WHERE NOT oi.direct_ship AND oi.removed_at IS NULL AND NOT p.digital) AS items_summary,
                COALESCE(SUM(COALESCE(oi.qty_override, oi.qty)) FILTER (WHERE NOT oi.direct_ship AND oi.removed_at IS NULL AND NOT p.digital), 0) AS item_count,
+               -- the same lines as a list, so a row of several orders sums
+               -- each product across them on the tabs that show what was
+               -- ordered (Packed, Shipped, On hold, All)
+               jsonb_agg(jsonb_build_object('sku', p.sku_code, 'qty', COALESCE(oi.qty_override, oi.qty)))
+                 FILTER (WHERE NOT oi.direct_ship AND oi.removed_at IS NULL AND NOT p.digital) AS items_json,
                -- what is STILL to pack after existing shipments/drafts
                string_agg(p.sku_code || ' (' || GREATEST(COALESCE(oi.qty_override, oi.qty) - att.attributed, 0) || ')', '; ' ORDER BY p.sku_code)
                  FILTER (WHERE NOT oi.direct_ship AND oi.removed_at IS NULL AND NOT p.digital
@@ -151,6 +159,7 @@ function listFulfillmentQueue() {
              -- items WE pack; vendor-direct lines live in direct_items_summary
              COALESCE(it.items_summary, '') AS items_summary,
              COALESCE(it.item_count, 0) AS item_count,
+             COALESCE(it.items_json, '[]'::jsonb) AS items_json,
              COALESCE(it.remaining_summary, '') AS remaining_summary,
              COALESCE(it.remaining_packable_qty, 0) AS remaining_packable_qty,
              COALESCE(it.shipped_packable_qty, 0) AS shipped_packable_qty,

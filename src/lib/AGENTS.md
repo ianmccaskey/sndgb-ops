@@ -18,7 +18,7 @@
 | `campaignReadiness.ts` | Campaign Setup's done / to do / needs | Campaign Setup page and steps |
 | `shippingTiers.ts` | a campaign's shipping steps as Ops edits and shows them (parse, why a typed list would be refused, the members' line); p2collective.app prices them, never this | Campaign step, assistant |
 | `shipSpeed.ts` | the label a member paid for (`storefront.orders.ship_speed`, 1790107100): its name, whether a Shippo rate's service token is that label or faster, and the fastest of several orders sharing one box (1790109100); p2collective.app prices the upgrade, never this | Fulfillment, Ship dialog, order sheet |
-| `directPackages.ts` | Fulfillment's Direct ship tab as packages (1790110800): orders grouped by box key under the earliest number, their outstanding direct kits summed per product and vendor; layout only, the database decides who may share a package (`mark_direct_lines_shipped`) | Fulfillment |
+| `orderPackages.ts` | Fulfillment's rows: a member's orders to one address grouped by box key under the earliest number on every tab, each product summed across them (on Direct ship, the outstanding direct kits per product and vendor, 1790110800); layout only, the database decides who may share a box or a package (`create_shipment_draft`, `mark_direct_lines_shipped`) | Fulfillment |
 | `customerBuy.ts` | everything one customer ordered in a campaign, added up across their orders (`listCustomerBuyOrders`): per product ordered, sent and in which orders; cancelled orders apart; shown only | order sheet (`CustomerBuyCard`) |
 | `verifyPayment.ts` · `txNet.ts` · `receivingWallet.ts` · `chains.ts` | on-chain lookup of one hash: what our wallet netted per token, against the wallet the order was told to pay; hash shape → networks; `lookupSwap` reads our swap of a native-coin payment by the same netting | Verify buttons, `autoRecon`, assistant, order sheet's Record our swap |
 | `relayedSwap.ts` | a 1inch Fusion swap of our native ETH (1790110100): the order hash read from 1inch's own logs in our send and in the fill, the one proof that the two are one swap of ours; pure, fetched by `verifyPayment.ts` | `verifyPayment` (`lookupSwap`, and `lookupTxPayment` so our own fill is never a buyer's payment) |
@@ -51,7 +51,7 @@
 ## Verification
 
 - `cd src && bun x tsc --noEmit`
-- `bun test ./tests/` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `directPackages`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`, `swapFromTransfers` and `relayedSwap`), `walletArrivals` (with the two wallet-history readers), `kitRemoval`, `csv`'s writer and `moralis`'s internal ETH reader
+- `bun test ./tests/` from the repo root covers `orderImport`, `autoImport`, `autoRecon`, `verifyPayment`, `receivingWallet`, `txNet`, `walletRows`, `shippingTiers`, `shipSpeed`, `orderPackages`, `customerBuy`, `coaDetails`, `coaLines`, `memberWallets`, `paymentSenders`, `paymentSwaps` (with `lookupSwap`, `swapFromTransfers` and `relayedSwap`), `walletArrivals` (with the two wallet-history readers), `kitRemoval`, `csv`'s writer and `moralis`'s internal ETH reader
 - `bun server/build.ts` when a module on the server path changed
 
 ## Child DOX Index

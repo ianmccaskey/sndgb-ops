@@ -15,7 +15,7 @@
 | `wallet-rows.test.ts` | `lib/walletRows.ts`: grouping, EVM twins, pools |
 | `shipping-tiers.test.ts` | `lib/shippingTiers.ts`: reading the stored steps, sorting and refusing a typed list, what members are told |
 | `ship-speed.test.ts` | `lib/shipSpeed.ts`: reading the paid-for speed, which UPS rates meet it, and the fastest of a shared box's orders |
-| `direct-packages.test.ts` | `lib/directPackages.ts`: a member's orders to one address as one Direct ship row led by the earliest number, orders with no box key apart, the queue's order kept, split kits summed exactly, each vendor named when several ship |
+| `order-packages.test.ts` | `lib/orderPackages.ts`: a member's orders to one address as one Fulfillment row led by the earliest number, orders with no box key apart, the queue's order kept, split kits summed exactly, each vendor named when several ship, a row's products summed on the tabs we pack |
 | `customer-buy.test.ts` | `lib/customerBuy.ts`: a customer's orders added up per product, cancelled ones apart, what was sent, digital lines, half kits and cents |
 | `coa-details.test.ts` | `lib/coaDetails.ts`, `lib/csv.ts` writer: grouping by product (an order under each of its products), the product filter, counts by order, the lab's sheet carries no member identity, formula-guarded cells, every name a text cell a spreadsheet shows as typed, website links |
 | `coa-lines.test.ts` | `lib/coaLines.ts`: a COA drawn under its product only right below it or a sibling COA, on its own otherwise; the line a COA's SKU names |
