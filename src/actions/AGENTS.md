@@ -13,7 +13,7 @@
 | `campaign/` | campaign lines (their bulk price, 1790110600), admin adjustments incl. Other items, at-cost reallocation, "Mark placed", the orders owed bulk price credit and crediting them (`listBulkPriceCredits`, `creditBulkPrices`) |
 | `dashboard/` | dashboard stats, MOQ progress, daily series |
 | `financials/` | P&L, expenses, profit split, wallets (`add_receiving_wallet` & co), snapshots, shipping reserve |
-| `fulfillment/` | pack/ship queue, shipment drafts → finalize, cancel, photos, the order upstream lease and pushes, auto-adopt, the orders a box may carry (`listShipBoxOrders`, 1790109100; never a ships-alone order, 1790109900) |
+| `fulfillment/` | pack/ship queue, shipment drafts → finalize, cancel, photos, the order upstream lease and pushes, auto-adopt, the orders a box may carry (`listShipBoxOrders`, 1790109100; never a ships-alone order, 1790109900), one vendor's direct-ship package across a member's orders to one address (`markDirectLinesShipped`, 1790110800) |
 | `groupBuys/` | campaigns: create, update, open for orders, base44 link |
 | `orders/` | orders, items, fees, credits / refunds, manual orders, the import's writes and lease, audit trail, a customer's whole buy across their orders (`listCustomerBuyOrders`) |
 | `payments/` | hashes, chain verification, overrides, rejections, network re-point, an order's receiving wallets, our swaps of native-coin payments (`previewPaymentSwap`, `recordPaymentSwap`, `removePaymentSwap`, `listOrderPaymentSwaps`, 1790109400; a relayed one with our own send beside it, 1790110100; a confirmed one counts as the payment's value, 1790110300) |

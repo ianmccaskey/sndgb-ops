@@ -47,6 +47,11 @@ import { action } from '@uibakery/data';
  * ships_alone (1790109900): the member chose at checkout to ship the order
  * on its own and paid its own shipping, read live like the speed; its
  * box_key is NULL, so it never groups or shares a box.
+ *
+ * The Direct ship tab groups by box_key too (1790110800): a member's orders
+ * to one name and address are one row, its kits summed from
+ * direct_outstanding_json (sku, qty, vendor), and "Vendor shipped" records
+ * each vendor's package across them (mark_direct_lines_shipped).
  */
 function listFulfillmentQueue() {
   return action('listFulfillmentQueue', 'SQL', {
@@ -107,12 +112,19 @@ function listFulfillmentQueue() {
                -- back so the stamp is anchored to exactly what was confirmed
                string_agg(oi.id::text, ',' ORDER BY oi.id)
                  FILTER (WHERE oi.direct_ship AND oi.direct_fulfilled_at IS NULL AND oi.removed_at IS NULL AND NOT p.digital) AS direct_outstanding_ids,
+               -- the same lines with their vendor, so the Direct ship tab
+               -- sums a member's orders to one address into one package per
+               -- vendor (1790110800)
+               jsonb_agg(jsonb_build_object('sku', p.sku_code, 'qty', COALESCE(oi.qty_override, oi.qty),
+                                            'vendor', COALESCE(v.code, '')))
+                 FILTER (WHERE oi.direct_ship AND oi.direct_fulfilled_at IS NULL AND oi.removed_at IS NULL AND NOT p.digital) AS direct_outstanding_json,
                -- digital lines are neutral for the all-direct classification
                bool_and(oi.direct_ship) FILTER (WHERE oi.removed_at IS NULL AND NOT p.digital) AS all_direct,
                bool_or(oi.direct_ship AND oi.direct_fulfilled_at IS NULL AND oi.removed_at IS NULL AND NOT p.digital) AS direct_outstanding
         FROM order_items oi
         JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id
         JOIN products p ON p.id = gbp.product_id
+        LEFT JOIN vendors v ON v.id = gbp.vendor_id
         -- ordering-app product id in this campaign (1790101900), keying
         -- the upstream shipped check
         LEFT JOIN campaign_product_links cpl
@@ -148,6 +160,7 @@ function listFulfillmentQueue() {
              COALESCE(it.direct_items_summary, '') AS direct_items_summary,
              COALESCE(it.direct_outstanding_summary, '') AS direct_outstanding_summary,
              COALESCE(it.direct_outstanding_ids, '') AS direct_outstanding_ids,
+             COALESCE(it.direct_outstanding_json, '[]'::jsonb) AS direct_outstanding_json,
              COALESCE(it.all_direct, false) AS all_direct,
              COALESCE(it.direct_outstanding, false) AS direct_outstanding,
              -- derived order-level shipment state (NULL = nothing active)

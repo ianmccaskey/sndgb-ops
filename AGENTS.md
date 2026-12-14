@@ -1052,6 +1052,20 @@ where the code fails to honour one; do not propose replacing the decision.
   carries a base44 or another member's order, or a label cost counted on
   every order of a shared box; do not propose merging the orders
   themselves (each stays its own order, paid and reconciled apart).
+  **The vendor ships those orders' direct lines as ONE package**
+  (`1790110800`, Ian 2026-12-13, after 2026-E2-001 and its five add-on
+  payments sat as six rows: "That should all be one fulfillment order").
+  Fulfillment's Direct ship tab lists orders with one box key as one row
+  under the earliest number, the kits summed per product and vendor
+  (`src/lib/directPackages.ts`, layout only), and its "Vendor shipped"
+  lists every outstanding direct line of them all: each vendor's package
+  takes one carrier + tracking (a tracking per line stays one tick away,
+  and is the default for an order alone), written by
+  `public.mark_direct_lines_shipped` (42001 on every order ascending, all
+  or nothing, lines of several orders only under one `order_box_key`,
+  audited per order with the package's orders). "Undo direct" stays per
+  order. Flag a package write that stamps part of its lines, or one across
+  orders with different box keys.
 
 - **A member adds to a paid order as a separate payment, and the whole
   order pays shipping once** (`1790109200`, Ian 2026-12-06: "The customer

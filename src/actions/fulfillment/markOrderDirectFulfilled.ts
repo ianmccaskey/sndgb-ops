@@ -3,7 +3,10 @@ import { action } from '@uibakery/data';
 /**
  * Mark an order's vendor-direct lines as shipped by the vendor (or undo).
  * Sets direct_fulfilled_at; the direct-tab row disappears once nothing is
- * outstanding. Three targeting modes:
+ * outstanding. The Direct ship tab's "Vendor shipped" stamps through
+ * markDirectLinesShipped (one vendor package, across a member's orders to
+ * one address, 1790110800); this action keeps the order sheet's per-line
+ * control, "Undo direct" and the auto-adopt pass. Three targeting modes:
  *  - item_id: exactly ONE line (order-sheet control) — partial vendor
  *    shipments, e.g. two direct SKUs from different vendors.
  *  - fulfilled=true + expected_ids (CSV): the queue dialog's CHOSEN lines

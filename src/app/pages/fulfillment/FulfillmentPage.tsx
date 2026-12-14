@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLoadAction, useMutateAction } from '@uibakery/data';
 import listFulfillmentQueue from '@/actions/fulfillment/listFulfillmentQueue';
 import markOrderDirectFulfilled from '@/actions/fulfillment/markOrderDirectFulfilled';
+import markDirectLinesShipped from '@/actions/fulfillment/markDirectLinesShipped';
 import getPackableItems from '@/actions/fulfillment/getPackableItems';
 import listOrderShipments from '@/actions/fulfillment/listOrderShipments';
 import markShipmentPushed from '@/actions/fulfillment/markShipmentPushed';
@@ -43,6 +44,8 @@ import { Truck, PauseCircle, Filter, Check, X, ChevronDown, Zap } from 'lucide-r
 import { Field } from '@/components/Field';
 import { TrackingLink } from '@/components/TrackingLink';
 import { isExpedited, shipSpeedLabel } from '@/lib/shipSpeed';
+import { groupDirectPackages, packageItemsText } from '@/lib/directPackages';
+import type { DirectPackage } from '@/lib/directPackages';
 
 type QueueRow = QueueOrder & {
   hold_shipping: boolean; admin_note: string | null;
@@ -54,6 +57,8 @@ type QueueRow = QueueOrder & {
   upstream_check_json: { ext: string; effective: number | string; shipped: number | string }[] | null;
   direct_items_summary: string; direct_outstanding_summary: string;
   direct_outstanding_ids: string; all_direct: boolean; direct_outstanding: boolean;
+  // the same outstanding vendor-direct lines with their vendor (1790110800)
+  direct_outstanding_json: { sku: string; qty: number | string; vendor: string }[] | null;
   shipment_state: string | null; shipment_count: string;
   has_draft: boolean; draft_needs_recovery: boolean; push_outstanding: boolean;
   // a cancelled box (recorded shipped by mistake) the ordering app may still show
@@ -64,6 +69,10 @@ type QueueRow = QueueOrder & {
   out_for_delivery_count: string; moving_count: string; next_eta: string | null;
 };
 type CatalogProduct = { id: number; sku_code: string; digital: boolean; active: boolean };
+// one row of the Direct ship tab: a member's orders to one name and address
+// (equal box_key, 1790110800), or one order alone (src/lib/directPackages.ts)
+type DirectGroup = DirectPackage<QueueRow>;
+const NO_LABEL = { carrier: '', tracking: '' };
 
 export function FulfillmentPage() {
   const { groupBuyId, groupBuy, userName, settings } = useApp();
@@ -113,6 +122,7 @@ export function FulfillmentPage() {
   const [rawProducts] = useLoadAction(listCampaignCatalogProducts, [], { group_buy_id: groupBuyId }, { enabled });
   const products = useMemo(() => rows<CatalogProduct>(rawProducts).filter(p => p.active && !p.digital), [rawProducts]);
   const [doMarkDirect] = useMutateAction(markOrderDirectFulfilled);
+  const [doMarkDirectLines] = useMutateAction(markDirectLinesShipped);
 
   // ---- the ordering-app shipments pass (src/lib/autoAdopt.ts): once per
   // campaign when the page opens, and on the card's button. A no-op for a
@@ -789,11 +799,35 @@ export function FulfillmentPage() {
   // snapshot (the toggle resets when the snapshot drops). The text
   // search narrows last: order #, customer, contact, or tracking.
   const searchQ = search.trim().toLowerCase();
-  const visibleQueue = (upstreamLive && showFlaggedOnly
+  const matchesSearch = (r: QueueRow) => !searchQ || [r.order_number, r.customer_name, r.contact_name, r.tracking_numbers]
+    .some(v => String(v || '').toLowerCase().includes(searchQ));
+  const flaggedQueue = upstreamLive && showFlaggedOnly
     ? displayQueue.filter(r => upstreamMismatch(r) || partialMismatch(r))
-    : displayQueue
-  ).filter(r => !searchQ || [r.order_number, r.customer_name, r.contact_name, r.tracking_numbers]
-    .some(v => String(v || '').toLowerCase().includes(searchQ)));
+    : displayQueue;
+  const visibleQueue = flaggedQueue.filter(matchesSearch);
+  // ---- Direct ship tab: a member's orders to one name and address are ONE
+  // fulfillment (1790110800, Ian: "That should all be one fulfillment
+  // order"). Grouped by box_key (storefront orders of one member, one
+  // campaign, one recipient name and address; never a ships-alone order,
+  // whose key is NULL), listed once under the earliest order number with the
+  // kits summed, and "Vendor shipped" records each vendor's package across
+  // all of them. Grouped BEFORE the search, so a search for any of the
+  // orders shows the whole package. ----
+  const directGroups: DirectGroup[] = stage === 'direct' ? groupDirectPackages(flaggedQueue) : [];
+  const visibleDirectGroups = directGroups.filter(g => g.members.some(matchesSearch));
+  const directGroupByLead = new Map(visibleDirectGroups.map(g => [g.lead.id, g] as const));
+  // the rows each layout lists: on Direct ship one per package (its lead)
+  const listedQueue = stage === 'direct' ? visibleDirectGroups.map(g => g.lead) : visibleQueue;
+  const groupOf = (r: QueueRow): DirectGroup => directGroupByLead.get(r.id) ?? { key: `order:${r.id}`, lead: r, members: [r] };
+  const isPackage = (r: QueueRow) => stage === 'direct' && groupOf(r).members.length > 1;
+  const itemsText = (r: QueueRow) => isPackage(r)
+    ? packageItemsText(groupOf(r).members)
+    : stage === 'direct' ? r.direct_outstanding_summary
+    : r.all_direct ? r.direct_items_summary
+    : (stage === 'ready' ? (r.remaining_summary || r.items_summary) : r.items_summary);
+  const itemsTitle = (r: QueueRow) => isPackage(r)
+    ? groupOf(r).members.map(m => `${m.order_number}: ${m.direct_outstanding_summary}`).join('\n')
+    : itemsText(r);
   // counted over the whole loaded stage, not the session-filtered view — a
   // session must not hide the existence of unrecorded-shipped orders.
   // listFulfillmentQueue caps at 1000 rows; at the cap the stage may be
@@ -811,67 +845,102 @@ export function FulfillmentPage() {
     setFilterIds(s => { const n = new Set(s); if (n.has(pid)) n.delete(pid); else n.add(pid); return n; });
   };
 
-  // ---- vendor-shipped dialog: pick WHICH direct lines the vendor's box
-  // covered (subset allowed) and optionally record the vendor's carrier +
-  // tracking on them; the stamp is anchored all-or-nothing to the chosen
-  // ids so one shared tracking never lands on half its lines ----
-  const [directing, setDirecting] = useState<QueueRow | null>(null);
-  const [rawDirectLines, directLinesLoading] = useLoadAction(getPackableItems,
-    [], { order_id: directing?.id ?? 0 }, { enabled: !!directing });
-  type DirectLine = { order_item_id: number; sku_code: string; effective_qty: string; direct_ship: boolean; direct_fulfilled_at: string | null; digital: boolean };
+  // ---- vendor-shipped dialog: pick WHICH direct lines the vendor shipped
+  // (subset allowed) and optionally record the vendor's carrier + tracking.
+  // A row of the Direct ship tab may be a member's several orders to one
+  // address (1790110800): the dialog lists every outstanding direct line of
+  // them all, and each vendor's PACKAGE takes one label stamped on every
+  // ticked line it carries, all or nothing (mark_direct_lines_shipped), so
+  // one tracking never lands on part of its package. "A tracking number per
+  // line" keeps the older way (Ian: each selected direct package gets its
+  // own carrier + tracking), and stays the default for one order alone. ----
+  const [directing, setDirecting] = useState<DirectGroup | null>(null);
+  const directMulti = !!directing && directing.members.length > 1;
+  const [rawDirectLines, directLinesLoading] = useLoadAction(getPackableItems, [], {
+    order_id: directing?.lead.id ?? 0,
+    order_ids: directing && directMulti ? directing.members.map(m => m.id).join(',') : '',
+  }, { enabled: !!directing });
+  type DirectLine = {
+    order_item_id: number; order_id: number; order_number: string; sku_code: string; effective_qty: string;
+    direct_ship: boolean; direct_fulfilled_at: string | null; digital: boolean; vendor_code: string | null;
+  };
   // NOT digital mirrors the queue's direct-side projection — a misflagged
   // digital+direct line is not vendor shipping work and must never be
-  // stamped (the action refuses digital lines server-side too)
+  // stamped (the write refuses digital lines server-side too)
   const directLines = useMemo(() =>
-    rows<DirectLine>(rawDirectLines).filter(l => l.direct_ship && !l.direct_fulfilled_at && !l.digital),
+    rows<DirectLine>(rawDirectLines)
+      .filter(l => l.direct_ship && !l.direct_fulfilled_at && !l.digital)
+      .sort((a, b) => (a.vendor_code || '').localeCompare(b.vendor_code || '')
+        || a.sku_code.localeCompare(b.sku_code) || a.order_number.localeCompare(b.order_number)),
     [rawDirectLines]);
+  const directVendors = useMemo(() => Array.from(new Set(directLines.map(l => l.vendor_code || ''))), [directLines]);
   const [directChecked, setDirectChecked] = useState<Set<number>>(new Set());
-  // PER-LINE vendor label (Ian: each selected direct package gets its own
-  // carrier + tracking)
+  // a label per line, or one per vendor package
+  const [directPerLine, setDirectPerLine] = useState(true);
   const [dvByLine, setDvByLine] = useState<Record<number, { carrier: string; tracking: string }>>({});
+  const [dvByVendor, setDvByVendor] = useState<Record<string, { carrier: string; tracking: string }>>({});
   const [directBusy, setDirectBusy] = useState(false);
   const [directMsg, setDirectMsg] = useState('');
   useEffect(() => {
+    // a package of several orders opens as one label per vendor, one order
+    // alone as a label per line, as it always has
+    setDirectPerLine(!directMulti);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [directing?.key]);
+  useEffect(() => {
     // fresh dialog: everything checked, fields cleared
     setDirectChecked(new Set(directLines.map(l => Number(l.order_item_id))));
-    setDvByLine({}); setDirectMsg('');
+    setDvByLine({}); setDvByVendor({}); setDirectMsg('');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [directing?.id, JSON.stringify(directLines.map(l => l.order_item_id))]);
+  }, [directing?.key, JSON.stringify(directLines.map(l => l.order_item_id))]);
+  const vendorLabel = (v: string) => v || 'No vendor set';
   const runVendorShipped = async () => {
     if (!directing || directChecked.size === 0) return;
     const chosen = directLines.filter(l => directChecked.has(Number(l.order_item_id)));
-    // validate every chosen line BEFORE stamping anything
-    for (const l of chosen) {
-      const dv = dvByLine[Number(l.order_item_id)] || { carrier: '', tracking: '' };
-      if (dv.tracking.trim() && !dv.carrier.trim()) {
-        setDirectMsg(`${l.sku_code}: enter the carrier for its tracking number (or clear the tracking).`);
+    // what gets one label each: every ticked line, or each vendor's ticked lines
+    const packages = directPerLine
+      ? chosen.map(l => ({
+          label: directMulti ? `${l.sku_code} (${l.order_number})` : l.sku_code,
+          lines: [l], dv: dvByLine[Number(l.order_item_id)] || NO_LABEL,
+        }))
+      : directVendors.map(v => ({
+          label: `${vendorLabel(v)} package`,
+          lines: chosen.filter(l => (l.vendor_code || '') === v), dv: dvByVendor[v] || NO_LABEL,
+        })).filter(p => p.lines.length > 0);
+    // validate every label BEFORE stamping anything
+    for (const p of packages) {
+      if (p.dv.tracking.trim() && !p.dv.carrier.trim()) {
+        setDirectMsg(`${p.label}: enter the carrier for its tracking number (or clear the tracking).`);
         return;
       }
     }
     setDirectBusy(true); setDirectMsg('');
-    // one audited stamp PER line (item_id mode), each carrying its own
-    // vendor label; a mid-sequence refusal reports exactly which line and
-    // how many landed — earlier stamps are correct and stay
-    let stamped = 0;
+    // one audited write per package, all or nothing within it; a refusal
+    // says exactly which package and what already landed — earlier packages
+    // are correct and stay
+    const done: string[] = [];
+    const landed = () => (done.length > 0 ? `Already marked: ${done.join(', ')}.` : 'Nothing was marked.');
     try {
-      for (const l of chosen) {
-        const dv = dvByLine[Number(l.order_item_id)] || { carrier: '', tracking: '' };
-        const res = await doMarkDirect({
-          order_id: directing.id, item_id: String(l.order_item_id), expected_ids: '', expected_qty: '',
-          fulfilled: true, vendor_carrier: dv.carrier, vendor_tracking: dv.tracking, actor: userName,
-        }) as unknown[] | null;
-        if (!(Array.isArray(res) ? res.length > 0 : !!res)) {
-          setDirectMsg(`${l.sku_code} refused — it changed since this list loaded (reset, removed, or stamped in another session). ${stamped > 0 ? `${stamped} earlier line${stamped > 1 ? 's were' : ' was'} marked with their tracking.` : 'Nothing was marked.'} Close and re-open.`);
+      for (const p of packages) {
+        let res: unknown[] | null;
+        try {
+          res = await doMarkDirectLines({
+            item_ids: p.lines.map(l => String(l.order_item_id)).join(','),
+            vendor_carrier: p.dv.carrier, vendor_tracking: p.dv.tracking, actor: userName,
+          }) as unknown[] | null;
+        } catch (e: unknown) {
+          setDirectMsg(`${p.label} not marked: ${e instanceof Error ? e.message : 'the write failed'} ${landed()}`);
           reload();
           return;
         }
-        stamped += 1;
+        if (!(Array.isArray(res) ? res.length > 0 : !!res)) {
+          setDirectMsg(`${p.label} not marked: it changed since this list loaded. ${landed()} Close and open it again.`);
+          reload();
+          return;
+        }
+        done.push(p.label);
       }
       setDirecting(null);
-      reload();
-    } catch (e: unknown) {
-      setDirectMsg((e instanceof Error ? e.message : 'Failed to mark vendor shipped')
-        + (stamped > 0 ? ` — ${stamped} line${stamped > 1 ? 's were' : ' was'} already marked.` : ''));
       reload();
     } finally {
       setDirectBusy(false);
@@ -879,7 +948,7 @@ export function FulfillmentPage() {
   };
 
   const markDirect = async (r: QueueRow, fulfilled: boolean) => {
-    if (fulfilled) { setDirecting(r); return; }
+    if (fulfilled) { setDirecting(groupOf(r)); return; }
     setSaving(true); setError('');
     try {
       const res = await doMarkDirect({
@@ -946,6 +1015,31 @@ export function FulfillmentPage() {
       {sessionActive && stage === 'ready' && packability(r) === 'partial' && <span className="rounded bg-amber-400/10 text-amber-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase">part-packable</span>}
     </span>
   );
+  // a Direct ship row that carries several orders (1790110800): the badge,
+  // then every other order with its own flags, so a pending hash still names
+  // its order
+  const packageOrders = (r: QueueRow) => {
+    if (!isPackage(r)) return null;
+    const g = groupOf(r);
+    return (
+      <>
+        <span className="rounded bg-sky-400/10 text-sky-300 text-[10px] font-semibold px-1.5 py-0.5 uppercase whitespace-nowrap"
+          title={`Same member, name and address: ${g.members.map(m => m.order_number).join(', ')}. Each vendor sends its lines of all of them as one package; Vendor shipped records it on every order.`}>
+          {g.members.length} orders combined
+        </span>
+        {g.members.slice(1).map(m => (
+          <div key={m.id} className="text-[11px] font-normal text-muted-foreground">
+            + {m.order_number} {rowBadges(m)}
+          </div>
+        ))}
+      </>
+    );
+  };
+  // what a package row shows once for all its orders: each distinct value
+  const packageValues = (r: QueueRow, f: (m: QueueRow) => string) =>
+    Array.from(new Set(groupOf(r).members.map(f)));
+  const packageNotes = (r: QueueRow) => packageValues(r, m => m.customer_note || '').filter(Boolean);
+  const packageTracking = (r: QueueRow) => packageValues(r, m => m.tracking_numbers || '').filter(Boolean).join(', ');
 
   return (
     <div className="p-4 sm:p-6 space-y-4">
@@ -1296,11 +1390,12 @@ export function FulfillmentPage() {
 
       {/* mobile: cards (same data, packing-first) */}
       <div className="md:hidden space-y-2">
-        {visibleQueue.map(r => (
+        {listedQueue.map(r => (
           <div key={r.id} className={`rounded-lg p-3 space-y-1.5 ${fastToShip(r) ? 'border-2 border-rose-500 bg-rose-500/10' : 'border'}`}>
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <p className="font-medium">{r.order_number} {r.hold_shipping && <PauseCircle className="inline w-3.5 h-3.5 text-amber-300" />}</p>
+                {packageOrders(r)}
                 <p className="text-sm truncate">{r.customer_name}</p>
               </div>
               <span className="flex gap-1 shrink-0">
@@ -1325,24 +1420,36 @@ export function FulfillmentPage() {
             <p className="text-xs text-muted-foreground">
               {r.address_line1}{r.address_line2 ? `, ${r.address_line2}` : ''} · {r.city}, {r.state_code} {r.postal_code}
             </p>
-            <p className="text-xs">{stage === 'direct' ? r.direct_outstanding_summary : r.all_direct ? r.direct_items_summary : (stage === 'ready' ? (r.remaining_summary || r.items_summary) : r.items_summary)}</p>
+            <p className="text-xs" title={itemsTitle(r)}>{itemsText(r)}</p>
             <div className="flex flex-wrap items-center gap-1.5">
-              <StatusPill value={r.recon_status || 'awaiting'} />
-              <StatusPill value={r.shipment_state || 'pending'} />
-              {deliveredBadge(r)}
+              {isPackage(r) ? (
+                <>
+                  {packageValues(r, m => m.recon_status || 'awaiting').map(v => <StatusPill key={`r-${v}`} value={v} />)}
+                  {packageValues(r, m => m.shipment_state || 'pending').map(v => <StatusPill key={`s-${v}`} value={v} />)}
+                  {groupOf(r).members.map(m => <React.Fragment key={m.id}>{deliveredBadge(m)}</React.Fragment>)}
+                </>
+              ) : (
+                <>
+                  <StatusPill value={r.recon_status || 'awaiting'} />
+                  <StatusPill value={r.shipment_state || 'pending'} />
+                  {deliveredBadge(r)}
+                </>
+              )}
               {rowBadges(r)}
             </div>
-            {r.tracking_numbers && <p className="text-[11px] font-mono text-muted-foreground break-all">{trackingLinks(r.tracking_numbers)}</p>}
+            {(isPackage(r) ? packageTracking(r) : r.tracking_numbers) && (
+              <p className="text-[11px] font-mono text-muted-foreground break-all">{trackingLinks(isPackage(r) ? packageTracking(r) : r.tracking_numbers)}</p>
+            )}
           </div>
         ))}
         {/* loading must never wear the empty state's clothes — "Nothing in
             this stage" while the queue is still fetching reads as truth */}
-        {queueLoading && visibleQueue.length === 0 && (
+        {queueLoading && listedQueue.length === 0 && (
           <div className="px-3 py-4 space-y-2">
             <Skeleton className="h-5 w-full" /><Skeleton className="h-5 w-3/4" /><Skeleton className="h-5 w-5/6" />
           </div>
         )}
-        {!queueLoading && visibleQueue.length === 0 && (
+        {!queueLoading && listedQueue.length === 0 && (
           <p className="text-center text-muted-foreground py-6 text-sm">{searchQ ? `No order in this stage matches “${search.trim()}” — try the All tab, or clear the search.` : showFlaggedOnly && upstreamLive ? 'No flagged orders in this stage — "Show all orders" in the banner restores the full list.' : `Nothing in this stage${filterIds.size > 0 ? ' matching the product filter' : ''}.`}</p>
         )}
       </div>
@@ -1362,16 +1469,19 @@ export function FulfillmentPage() {
             </TableRow>
           </TableHeader>
           <TableBody>
-            {visibleQueue.map(r => (
+            {listedQueue.map(r => (
               <TableRow key={r.id} className={fastToShip(r) ? 'bg-rose-500/10 hover:bg-rose-500/15 shadow-[inset_4px_0_0_0_rgb(244_63_94)]' : undefined}>
                 <TableCell className="font-medium whitespace-nowrap">
                   {r.order_number}
                   {r.hold_shipping && <PauseCircle className="inline w-3.5 h-3.5 ml-1 text-amber-300" />}
                   <div>{rowBadges(r)}</div>
+                  {packageOrders(r)}
                 </TableCell>
                 <TableCell>
                   {r.customer_name}
-                  {r.customer_note && <div className="text-xs text-amber-300 max-w-[200px] truncate" title={r.customer_note}>“{r.customer_note}”</div>}
+                  {(isPackage(r) ? packageNotes(r) : r.customer_note ? [r.customer_note] : []).map(n => (
+                    <div key={n} className="text-xs text-amber-300 max-w-[200px] truncate" title={n}>“{n}”</div>
+                  ))}
                 </TableCell>
                 <TableCell className="text-xs text-muted-foreground max-w-[200px]">
                   {r.address_line1}{r.address_line2 ? `, ${r.address_line2}` : ''}<br />
@@ -1379,8 +1489,8 @@ export function FulfillmentPage() {
                 </TableCell>
                 <TableCell className="text-xs max-w-[220px]">
                   <span className="flex items-center gap-1.5 min-w-0">
-                    <span className="truncate" title={stage === 'direct' ? r.direct_outstanding_summary : r.all_direct ? r.direct_items_summary : (stage === 'ready' ? (r.remaining_summary || r.items_summary) : r.items_summary)}>
-                      {stage === 'direct' ? r.direct_outstanding_summary : r.all_direct ? r.direct_items_summary : (stage === 'ready' ? (r.remaining_summary || r.items_summary) : r.items_summary)}
+                    <span className={isPackage(r) ? 'whitespace-normal' : 'truncate'} title={itemsTitle(r)}>
+                      {itemsText(r)}
                     </span>
                     {stage !== 'direct' && !r.all_direct && r.direct_items_summary && (
                       <span
@@ -1392,18 +1502,35 @@ export function FulfillmentPage() {
                     )}
                   </span>
                 </TableCell>
-                <TableCell><StatusPill value={r.recon_status || 'awaiting'} /></TableCell>
                 <TableCell>
-                  <span className="flex flex-wrap items-center gap-1">
-                    <StatusPill value={r.shipment_state || 'pending'} />
-                    {deliveredBadge(r)}
-                  </span>
-                  {Number(r.shipment_count) > 1 && <span className="block text-[10px] text-muted-foreground">{r.shipment_count} boxes</span>}
+                  {isPackage(r)
+                    ? <span className="flex flex-wrap gap-1">{packageValues(r, m => m.recon_status || 'awaiting').map(v => <StatusPill key={v} value={v} />)}</span>
+                    : <StatusPill value={r.recon_status || 'awaiting'} />}
+                </TableCell>
+                <TableCell>
+                  {isPackage(r) ? (
+                    <span className="flex flex-wrap items-center gap-1">
+                      {packageValues(r, m => m.shipment_state || 'pending').map(v => <StatusPill key={v} value={v} />)}
+                      {groupOf(r).members.map(m => <React.Fragment key={m.id}>{deliveredBadge(m)}</React.Fragment>)}
+                    </span>
+                  ) : (
+                    <>
+                      <span className="flex flex-wrap items-center gap-1">
+                        <StatusPill value={r.shipment_state || 'pending'} />
+                        {deliveredBadge(r)}
+                      </span>
+                      {Number(r.shipment_count) > 1 && <span className="block text-[10px] text-muted-foreground">{r.shipment_count} boxes</span>}
+                    </>
+                  )}
                 </TableCell>
                 {/* wraps instead of truncating now that the content is
                     interactive — a truncated second box's link would be
                     invisible AND unclickable */}
-                <TableCell className="text-xs font-mono max-w-[180px] break-all">{r.tracking_numbers ? trackingLinks(r.tracking_numbers) : '—'}</TableCell>
+                <TableCell className="text-xs font-mono max-w-[180px] break-all">
+                  {(isPackage(r) ? packageTracking(r) : r.tracking_numbers)
+                    ? trackingLinks(isPackage(r) ? packageTracking(r) : r.tracking_numbers)
+                    : '—'}
+                </TableCell>
                 <TableCell>
                   <span className="flex gap-1">
                     {stage === 'direct' ? (
@@ -1430,7 +1557,7 @@ export function FulfillmentPage() {
                 </TableCell>
               </TableRow>
             ))}
-            {visibleQueue.length === 0 && (
+            {listedQueue.length === 0 && (
               queueLoading ? (
                 <TableRow><TableCell colSpan={8} className="py-4">
                   <Skeleton className="h-5 w-full mb-2" /><Skeleton className="h-5 w-3/4 mb-2" /><Skeleton className="h-5 w-5/6" />
@@ -1443,17 +1570,29 @@ export function FulfillmentPage() {
         </Table>
       </div>
 
-      {/* vendor-shipped dialog: choose which direct lines the vendor's
-          box covered + optionally record the vendor's tracking on them */}
+      {/* vendor-shipped dialog: choose which direct lines the vendor
+          shipped + optionally record the vendor's tracking on them. A row
+          of several orders (1790110800) lists all their lines, one package
+          per vendor */}
       <Dialog open={!!directing} onOpenChange={o => { if (!o) setDirecting(null); }}>
-        <DialogContent className="max-w-lg">
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>Vendor shipped — {directing?.order_number}</DialogTitle>
+            <DialogTitle>
+              Vendor shipped — {directMulti ? `${directing?.lead.customer_name}, ${directing?.members.length} orders` : directing?.lead.order_number}
+            </DialogTitle>
           </DialogHeader>
           <div className="space-y-3 text-sm">
+            {directMulti && directing && (
+              <p className="text-xs">
+                One shipment to {directing.lead.contact_name || directing.lead.customer_name}, {directing.lead.city}, {directing.lead.state_code}:{' '}
+                <span className="font-medium">{directing.members.map(m => m.order_number).join(', ')}</span>.
+              </p>
+            )}
             <p className="text-xs text-muted-foreground">
-              Tick the lines the vendor shipped — unticked lines stay in the Direct ship tab. Each ticked line takes its OWN carrier +
-              tracking (optional), recorded on that line.
+              Tick the lines the vendor shipped — unticked lines stay in the Direct ship tab.{' '}
+              {directPerLine
+                ? 'Each ticked line takes its OWN carrier + tracking (optional), recorded on that line.'
+                : 'Each vendor\'s package takes one carrier + tracking (optional), recorded on every ticked line in it.'}
             </p>
             {directLinesLoading && <p className="text-xs text-muted-foreground">Loading lines…</p>}
             {!directLinesLoading && directLines.length === 0 && (
@@ -1461,36 +1600,68 @@ export function FulfillmentPage() {
             )}
             {directLines.length > 0 && (
               <div className="border rounded-lg divide-y">
-                {directLines.map(l => {
-                  const id = Number(l.order_item_id);
-                  const dv = dvByLine[id] || { carrier: '', tracking: '' };
-                  const checked = directChecked.has(id);
+                {directVendors.map(v => {
+                  const vLines = directLines.filter(l => (l.vendor_code || '') === v);
+                  const pkg = dvByVendor[v] || NO_LABEL;
+                  const setPkg = (patch: Partial<typeof NO_LABEL>) =>
+                    setDvByVendor(m => ({ ...m, [v]: { ...(m[v] || NO_LABEL), ...patch } }));
                   return (
-                    <div key={l.order_item_id} className="px-2 py-1.5 space-y-1.5">
-                      <label className="flex items-center gap-2 text-xs cursor-pointer">
-                        <input type="checkbox" checked={checked}
-                          onChange={e => setDirectChecked(s => { const n = new Set(s); if (e.target.checked) n.add(id); else n.delete(id); return n; })} />
-                        <span className="font-medium">{l.sku_code}</span>
-                        <span className="text-muted-foreground">× {fmtNum(Number(l.effective_qty))}</span>
-                      </label>
-                      {checked && (
-                        <div className="grid gap-1.5 grid-cols-[7rem_1fr] pl-6">
+                    <div key={v || '_none'} className="px-2 py-1.5 space-y-1.5">
+                      {(directVendors.length > 1 || !directPerLine) && (
+                        <p className="text-xs font-semibold">
+                          {vendorLabel(v)}{!directPerLine && <span className="font-normal text-muted-foreground"> · one package</span>}
+                        </p>
+                      )}
+                      {!directPerLine && (
+                        <div className="grid gap-1.5 grid-cols-[7rem_1fr]">
                           <Field label="Carrier">
-                            <Input value={dv.carrier}
-                              onChange={e => setDvByLine(m => ({ ...m, [id]: { ...(m[id] || { carrier: '', tracking: '' }), carrier: e.target.value } }))}
-                              className="h-7 text-xs" />
+                            <Input value={pkg.carrier} onChange={e => setPkg({ carrier: e.target.value })} className="h-7 text-xs" />
                           </Field>
                           <Field label="Tracking number · optional">
-                            <Input value={dv.tracking}
-                              onChange={e => setDvByLine(m => ({ ...m, [id]: { ...(m[id] || { carrier: '', tracking: '' }), tracking: e.target.value } }))}
-                              className="h-7 text-xs font-mono" />
+                            <Input value={pkg.tracking} onChange={e => setPkg({ tracking: e.target.value })} className="h-7 text-xs font-mono" />
                           </Field>
                         </div>
                       )}
+                      {vLines.map(l => {
+                        const id = Number(l.order_item_id);
+                        const dv = dvByLine[id] || NO_LABEL;
+                        const checked = directChecked.has(id);
+                        return (
+                          <div key={l.order_item_id} className="space-y-1.5">
+                            <label className="flex items-center gap-2 text-xs cursor-pointer">
+                              <input type="checkbox" checked={checked}
+                                onChange={e => setDirectChecked(s => { const n = new Set(s); if (e.target.checked) n.add(id); else n.delete(id); return n; })} />
+                              <span className="font-medium">{l.sku_code}</span>
+                              <span className="text-muted-foreground">× {fmtNum(Number(l.effective_qty))}</span>
+                              {directMulti && <span className="ml-auto text-muted-foreground">{l.order_number}</span>}
+                            </label>
+                            {directPerLine && checked && (
+                              <div className="grid gap-1.5 grid-cols-[7rem_1fr] pl-6">
+                                <Field label="Carrier">
+                                  <Input value={dv.carrier}
+                                    onChange={e => setDvByLine(m => ({ ...m, [id]: { ...(m[id] || NO_LABEL), carrier: e.target.value } }))}
+                                    className="h-7 text-xs" />
+                                </Field>
+                                <Field label="Tracking number · optional">
+                                  <Input value={dv.tracking}
+                                    onChange={e => setDvByLine(m => ({ ...m, [id]: { ...(m[id] || NO_LABEL), tracking: e.target.value } }))}
+                                    className="h-7 text-xs font-mono" />
+                                </Field>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   );
                 })}
               </div>
+            )}
+            {directLines.length > 1 && (
+              <label className="flex items-center gap-2 text-xs cursor-pointer text-muted-foreground">
+                <input type="checkbox" checked={directPerLine} onChange={e => setDirectPerLine(e.target.checked)} />
+                The vendor sent each line in its own package (a tracking number per line)
+              </label>
             )}
             {directMsg && <p className="text-xs text-rose-400">{directMsg}</p>}
             <div className="flex justify-end gap-2">

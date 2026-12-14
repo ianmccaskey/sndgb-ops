@@ -10,7 +10,8 @@ import { action } from '@uibakery/data';
  *   shipped    = same over finalized rows only
  * order_ids (1790109100, optional CSV): the lines of several orders, for a
  * box that carries them all; unset = order_id alone. Each line says its
- * order.
+ * order. The Direct ship tab reads it the same way for a member's orders to
+ * one address (1790110800), grouping their direct lines by vendor_code.
  */
 function getPackableItems() {
   return action('getPackableItems', 'SQL', {
@@ -25,11 +26,14 @@ function getPackableItems() {
              COALESCE(att.shipped, 0) AS shipped_qty,
              GREATEST(CASE WHEN oi.removed_at IS NULL THEN COALESCE(oi.qty_override, oi.qty) ELSE 0 END
                       - COALESCE(att.attributed, 0), 0) AS remaining_qty,
-             oi.direct_ship, oi.direct_fulfilled_at, oi.removed_at
+             oi.direct_ship, oi.direct_fulfilled_at, oi.removed_at,
+             -- who ships a direct line: one vendor package each (1790110800)
+             COALESCE(v.code, '') AS vendor_code
       FROM order_items oi
       JOIN orders o ON o.id = oi.order_id
       JOIN group_buy_products gbp ON gbp.id = oi.group_buy_product_id
       JOIN products p ON p.id = gbp.product_id
+      LEFT JOIN vendors v ON v.id = gbp.vendor_id
       -- the ordering-app product id IN THIS ORDER'S CAMPAIGN (1790101900):
       -- the shipment push stamps shipped_date on upstream items by it
       LEFT JOIN campaign_product_links cpl
