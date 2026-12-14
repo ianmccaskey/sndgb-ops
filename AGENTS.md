@@ -650,7 +650,9 @@ where the code fails to honour one; do not propose replacing the decision.
   included) or the list is not of a known shape; Verify then says why. ETH
   that moved to the wallet, or from another wallet of ours, in a call that
   was not counted puts the payment to a person (`needsPerson`), an end
-  Moralis gave in an unknown shape counting as possibly ours; and if
+  Moralis gave in an unknown shape counting as possibly ours, and "Record
+  our swap" refuses a swap (its fill, for a 1inch one) with such ETH, since
+  what it spent can't be told; and if
   Moralis refuses the parameter the
   transaction is read as before. Native ETH still counts $0 until a person
   prices it. Flag a reader that counts internal ETH from a transaction with

@@ -210,6 +210,37 @@ describe('Verify reads ETH a contract sent the wallet', () => {
   });
 });
 
+describe('our own swap whose internal ETH could not all be counted', () => {
+  test('is refused, never valued on what it seems to have spent', async () => {
+    for (const internal of [
+      [call(ROUTER, ROUTER, '0', { error: 'Reverted' }), call(ROUTER, OUR_W, '30344000000000000')],
+      [call(ROUTER, OUR_W, '7', { type: 'SELFDESTRUCT' })],
+      [call('nope', ROUTER, '5')],
+    ]) {
+      moralis([
+        coinbaseWithdrawal([call(CB_BATCHER, OUR_W, '469656130000000000')]),
+        {
+          hash: SWAP, from_address: OUR_W.toLowerCase(), to_address: ROUTER, value: '500000000000000000', receipt_status: '1',
+          block_timestamp: '2026-12-14T00:21:23.000Z', logs: [usdcIn(ROUTER, 693479488n)], internal_transactions: internal,
+        },
+      ]);
+      await expect(lookupSwap('eth', SWAP, KEYS, ethWallets, PAID)).rejects.toThrow(/inside this swap .* how much ETH the swap spent can't be told here and it is not recorded/);
+    }
+  });
+
+  test('a failed call that moved no ETH of ours leaves the swap readable', async () => {
+    moralis([
+      coinbaseWithdrawal([call(CB_BATCHER, OUR_W, '469656130000000000')]),
+      {
+        hash: SWAP, from_address: OUR_W.toLowerCase(), to_address: ROUTER, value: '469656000000000000', receipt_status: '1',
+        block_timestamp: '2026-12-14T00:21:23.000Z', logs: [usdcIn(ROUTER, 693479488n)],
+        internal_transactions: [call(ROUTER, ROUTER, '0', { error: 'Reverted' }), call(ROUTER, WETH, '469656000000000000')],
+      },
+    ]);
+    expect((await lookupSwap('eth', SWAP, KEYS, ethWallets, PAID)).nativeSpent).toBe(0.469656);
+  });
+});
+
 describe('our own swap with ETH handed back inside it', () => {
   test('the ETH the router returned is not counted as spent', async () => {
     moralis([

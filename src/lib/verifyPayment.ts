@@ -95,6 +95,7 @@ const NEXT_STEP = 'Reject it here (reason required). If it converts a customer\'
 const INTERNAL_UNREAD = 'ETH also moved inside this transaction through a contract (as exchanges and smart wallets send it), but those calls could not be read safely (one of them failed, or Moralis listed them in a shape this app does not know), so which of it arrived can\'t be told here: check the transaction on the explorer and set an override for what the customer sent.';
 const INTERNAL_UNREAD_NOTE = 'ETH that moved inside this transaction through a contract was not counted: its calls could not be read safely.';
 const INTERNAL_SKIPPED = 'ETH also moved inside this transaction to this wallet, or from another wallet of ours, in a call this app can\'t count safely (a call in it failed, it was listed twice, or it was not a plain transfer), so what the wallet kept can\'t be told here: look at the transaction on the explorer, and set an override for what the customer sent.';
+const INTERNAL_SKIPPED_SWAP = 'ETH also moved inside this swap to this wallet, or from another wallet of ours, in a call this app can\'t count safely (a call in it failed, it was listed twice, or it was not a plain transfer), so how much ETH the swap spent can\'t be told here and it is not recorded: look at it on the explorer, and set an override for what the order received, naming the swap.';
 
 /** Pure: the netted transfers of one transaction → the lookup's result, or its refusal. */
 export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): TxLookupResult {
@@ -236,6 +237,24 @@ function moralisKey(settings: Record<string, string>): string {
   return key;
 }
 
+/**
+ * ETH that moved inside the transaction and was not counted (moralis.ts
+ * internalEthTransfers), to or from `wallet` or from another wallet of ours,
+ * an unreadable end counting as possibly ours: what the wallet kept or spent
+ * can't be told without a person.
+ */
+function skippedTouches(evm: EvmTx | undefined, wallet: { address: string; ours: string[] }): boolean {
+  const ours = new Set([wallet.address, ...wallet.ours].map(a => a.trim().toLowerCase()));
+  const target = wallet.address.toLowerCase();
+  return (evm?.internalSkipped ?? []).some(c =>
+    c.to === target || ours.has(c.from) || c.from === UNREADABLE_END || c.to === UNREADABLE_END);
+}
+
+/** A swap whose ETH moves inside it can't all be counted is not valued (the share divides by what it spent). */
+function refuseUncountedSwap(evm: EvmTx | undefined, wallet: { address: string; ours: string[] }): void {
+  if (skippedTouches(evm, wallet)) throw new Error(INTERNAL_SKIPPED_SWAP);
+}
+
 /** How far apart our send and its fill may be: a Fusion order is filled within minutes or expires. */
 const RELAY_WINDOW_MS = 24 * 3600_000;
 /** How many of the wallet's own transactions one search reads in full before it gives up. */
@@ -299,12 +318,7 @@ export async function lookupTxPayment(
   wallets: ReceivingWallets | null,
 ): Promise<TxLookupResult> {
   const tx = await readTx(method, txHash, settings, wallets, 'chain-verify');
-  // ETH that moved inside the transaction and was not counted (moralis.ts internalEthTransfers), to or
-  // from this wallet or from another wallet of ours: what the wallet kept can't be told without a person
-  const ours = new Set([tx.wallet.address, ...tx.wallet.ours].map(a => a.trim().toLowerCase()));
-  const target = tx.wallet.address.toLowerCase();
-  const skippedHere = (tx.evm?.internalSkipped ?? []).some(c =>
-    c.to === target || ours.has(c.from) || c.from === UNREADABLE_END || c.to === UNREADABLE_END);
+  const skippedHere = skippedTouches(tx.evm, tx.wallet);
   let res: TxLookupResult;
   try {
     res = fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
@@ -478,12 +492,18 @@ async function readSwap(
       if (placed.length) {
         const fill = await findFill(key, tx.network, address, tx.evm, placed);
         if (!fill) throw new Error('This is our own ETH going into a 1inch swap, and no stablecoin has arrived from that order yet. Wait a minute and try again; if 1inch says it expired, the ETH comes back and there is no swap to record.');
+        // a relayed swap is valued from its fill alone (what reached the wallet; the ETH from 1inch's logs)
+        refuseUncountedSwap(fill.tx, tx.wallet);
         return { ...relayedSwapFromFill(fill.tx, tx.network, tx.wallet, fill.order), txHash: fill.hash, sentTxHash: pasted, at: tx.at };
       }
     } else {
       const ours = await findOurSend(key, tx.network, [address], tx.evm);
-      if (ours) return { ...relayedSwapFromFill(tx.evm, tx.network, tx.wallet, ours.order), txHash: pasted, sentTxHash: ours.hash, at: ours.at };
+      if (ours) {
+        refuseUncountedSwap(tx.evm, tx.wallet);
+        return { ...relayedSwapFromFill(tx.evm, tx.network, tx.wallet, ours.order), txHash: pasted, sentTxHash: ours.hash, at: ours.at };
+      }
     }
   }
+  refuseUncountedSwap(tx.evm, tx.wallet);
   return { ...swapFromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers), txHash: pasted, sentTxHash: null, at: tx.at };
 }

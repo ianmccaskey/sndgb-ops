@@ -266,6 +266,17 @@ describe('a relayed (1inch Fusion) swap', () => {
     });
   }
 
+  test('a fill whose ETH to our wallet could not all be counted is not valued, whichever hash was pasted', async () => {
+    const internal = [
+      { type: 'CALL', from: RESOLVER, to: RESOLVER, value: '0', error: 'Reverted' },
+      { type: 'CALL', from: RESOLVER, to: OUR_W, value: '1000000000000000', error: null },
+    ];
+    for (const pasted of [FILL, SEND]) {
+      chain([sendTx(), fillTx({ internal_transactions: internal })]);
+      await expect(lookupSwap('eth', pasted, KEYS, ethWallets, PAID)).rejects.toThrow(/inside this swap .* it is not recorded/);
+    }
+  });
+
   test("a customer's payment is never taken for our swap: not a plain transfer, not their own 1inch swap, not beside an order of ours", async () => {
     const plain = { ...fillTx({ from_address: CUSTOMER, logs: [transfer(USDC, CUSTOMER, OUR_W, 440045021n)] }), hash: '0x' + 'a1'.repeat(32) };
     const theirs = { ...fillTx({ logs: [transfer(USDC, PAYOUT, OUR_W, 440045021n), filled(OTHER_ORDER)] }), hash: '0x' + 'a2'.repeat(32) };
