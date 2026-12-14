@@ -1085,6 +1085,13 @@ export function FulfillmentPage() {
               </button>
             )}
             {' '}{rowBadges(m)}
+            {(upstreamMismatch(m) || partialMismatch(m)) && !m.all_direct && (
+              <button type="button" className="ml-1 underline decoration-dotted underline-offset-2 text-rose-300 hover:text-rose-200"
+                title={`Record the ordering app's shipped items as a local shipment of ${m.order_number}`}
+                onClick={() => { setAdoptMsg(''); setAdopting(m); }}>
+                record here
+              </button>
+            )}
             {stage !== 'direct' && m.direct_items_summary && !m.direct_outstanding && (
               <button type="button" className="ml-1 underline decoration-dotted underline-offset-2 hover:text-foreground disabled:opacity-50"
                 disabled={saving} title={`Put ${m.order_number}'s vendor-shipped items back in the Direct ship tab`}
