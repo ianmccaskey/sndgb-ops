@@ -449,8 +449,16 @@ export function FulfillmentPage() {
   // under the earliest order (Ian 2026-12-14: "I only see one fulfillment
   // order per customer address and all the additional orders are listed in
   // that. Use the first order as the one shown in the list"); on Ready the
-  // Ship dialog already packs them in one box (1790109100)
-  const queueGroups = useMemo(() => groupOrderPackages(queue), [queue]);
+  // Ship dialog already packs them in one box (1790109100). A row's Ship
+  // packs only orders that can go in a box now (the dialog's rule, as
+  // listShipBoxOrders reads it: paid, not held, something of ours left), so on
+  // a tab that also lists others (All, Shipped, Packed) those that can and
+  // those that can't are two rows; on Ready every order can
+  const packableNow = (r: QueueRow) => !r.hold_shipping && ['matched', 'over'].includes(r.recon_status || '')
+    && Number(r.remaining_packable_qty) > 0;
+  const queueGroups = useMemo(() => groupOrderPackages(queue, r =>
+    stage === 'direct' ? (r.box_key ?? null) : `${r.box_key}:${packableNow(r) ? 'pack' : 'other'}`),
+  [queue, stage]);
   const groupNeed = (g: OrderGroup) => g.members.reduce((s, m) => s + rowNeed(m), 0);
   // GREEDY PACKING PLAN (Ian: "only show orders I can fit into the session
   // until all on-hand stock is depleted"): walk the ready queue in the

@@ -84,4 +84,18 @@ describe('Fulfillment: one row per package', () => {
       [{ l: [{ sku: 'T30', qty: '0' }] }, { l: null }, { l: [{ sku: 'R30', qty: 1 }] }], m => m.l,
     )).toBe('R30 (1)');
   });
+
+  test('a narrower key keeps orders that can be packed now apart from those that cannot', () => {
+    // the All tab: E2-001 shipped, its add-ons still to pack
+    type AllRow = PackageRow & { packNow: boolean };
+    const all = (order_number: string, packNow: boolean): AllRow => ({
+      id: Number(order_number.split('-').pop()), order_number, box_key: 'k', packNow,
+    });
+    const g = groupOrderPackages([all('E2-001', false), all('E2-047', true), all('E2-138', true), all('E2-200', false)],
+      r => `${r.box_key}:${r.packNow ? 'pack' : 'other'}`);
+    expect(g.map(x => x.members.map(m => m.order_number))).toEqual([['E2-001', 'E2-200'], ['E2-047', 'E2-138']]);
+    // a row with no box key stays alone whatever the key says
+    expect(groupOrderPackages([{ id: 1, order_number: 'A', box_key: null }, { id: 2, order_number: 'B', box_key: null }], () => 'same'))
+      .toHaveLength(2);
+  });
 });

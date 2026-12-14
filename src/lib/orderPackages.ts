@@ -32,12 +32,17 @@ export type OrderPackage<R> = { key: string; lead: R; members: R[] };
 /**
  * The page's rows in the queue's order: each package sits where its first
  * order came in the list, its orders sorted by number, the lowest leading.
+ * `keyOf` may narrow the box key (a tab whose orders are not all packable
+ * now keeps those that are apart from those that are not); null = alone.
  */
-export function groupOrderPackages<R extends PackageRow>(rows: R[]): OrderPackage<R>[] {
+export function groupOrderPackages<R extends PackageRow>(
+  rows: R[], keyOf: (r: R) => string | null = r => r.box_key ?? null,
+): OrderPackage<R>[] {
   const out: OrderPackage<R>[] = [];
   const byKey = new Map<string, OrderPackage<R>>();
   for (const r of rows) {
-    const key = r.box_key ? `box:${r.box_key}` : `order:${r.id}`;
+    const k = r.box_key ? keyOf(r) : null;
+    const key = k ? `box:${k}` : `order:${r.id}`;
     const g = byKey.get(key);
     if (g) g.members.push(r);
     else {

@@ -1058,7 +1058,9 @@ where the code fails to honour one; do not propose replacing the decision.
   the first order as the one shown in the list"; `src/lib/orderPackages.ts`,
   layout only): the row sums each product across them, lists the others
   with their own flags (each opens its own Ship dialog), and its Ship opens
-  the earliest order's dialog, which ticks the rest into its box. Filters
+  the earliest order's dialog, which ticks the rest into its box; so a row
+  joins only orders that can all go in a box now (paid, not held, something
+  of ours left: the dialog's rule) or none of which can. Filters
   and the shipment session keep or drop a whole row (the session fits all
   of a row's orders or none). Flag a reader that splits a row's orders
   apart or a write the layout decides.
