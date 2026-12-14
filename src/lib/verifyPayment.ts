@@ -94,6 +94,7 @@ const NEXT_STEP = 'Reject it here (reason required). If it converts a customer\'
 /** ETH that moved inside a transaction is read only when none of its calls failed (moralis.ts internalEthTransfers). */
 const INTERNAL_UNREAD = 'ETH also moved inside this transaction through a contract (as exchanges and smart wallets send it), but those calls could not be read safely (one of them failed, or Moralis listed them in a shape this app does not know), so which of it arrived can\'t be told here: check the transaction on the explorer and set an override for what the customer sent.';
 const INTERNAL_UNREAD_NOTE = 'ETH that moved inside this transaction through a contract was not counted: its calls could not be read safely.';
+const INTERNAL_SKIPPED = 'ETH also moved inside this transaction to this wallet, or from another wallet of ours, in a call this app can\'t count safely (a call in it failed, it was listed twice, or it was not a plain transfer), so what the wallet kept can\'t be told here: look at the transaction on the explorer, and set an override for what the customer sent.';
 
 /** Pure: the netted transfers of one transaction → the lookup's result, or its refusal. */
 export function fromTransfers(transfers: NetTransfer[], network: WalletNetwork, wallet: ReceivingWallet & { address: string }, signers: string[]): TxLookupResult {
@@ -298,14 +299,20 @@ export async function lookupTxPayment(
   wallets: ReceivingWallets | null,
 ): Promise<TxLookupResult> {
   const tx = await readTx(method, txHash, settings, wallets, 'chain-verify');
+  // ETH that moved inside the transaction and was not counted (moralis.ts internalEthTransfers), to or
+  // from this wallet or from another wallet of ours: what the wallet kept can't be told without a person
+  const ours = new Set([tx.wallet.address, ...tx.wallet.ours].map(a => a.trim().toLowerCase()));
+  const target = tx.wallet.address.toLowerCase();
+  const skippedHere = (tx.evm?.internalSkipped ?? []).some(c => c.to === target || ours.has(c.from));
   let res: TxLookupResult;
   try {
     res = fromTransfers(tx.transfers, tx.network, tx.wallet, tx.signers);
   } catch (e) {
-    if (!tx.evm?.internalUnread) throw e;
-    throw new Error(`${e instanceof Error ? e.message : String(e)} ${INTERNAL_UNREAD}`);
+    if (!tx.evm?.internalUnread && !skippedHere) throw e;
+    throw new Error(`${e instanceof Error ? e.message : String(e)} ${skippedHere ? INTERNAL_SKIPPED : INTERNAL_UNREAD}`);
   }
-  if (tx.evm?.internalUnread) res = { ...res, note: [res.note, INTERNAL_UNREAD_NOTE].filter(Boolean).join(' ') };
+  if (skippedHere && !res.needsPerson) res = { ...res, needsPerson: INTERNAL_SKIPPED };
+  else if (tx.evm?.internalUnread) res = { ...res, note: [res.note, INTERNAL_UNREAD_NOTE].filter(Boolean).join(' ') };
   // a 1inch fill that paid us may be our own swap (a resolver signs it): one the receiving wallet
   // ordered is never a buyer's payment. A customer's own 1inch swap into our wallet still counts.
   if (tx.evm && !res.needsPerson) {

@@ -645,10 +645,14 @@ where the code fails to honour one; do not propose replacing the decision.
   `moralis.ts` `internalEthTransfers`): only plain CALLs that carried value
   and did not fail, the transaction's own call never counted twice, and
   none at all when any call in it failed (a call inside a failed one moved
-  nothing, and Moralis lists calls flat) or the list is not of a known
-  shape; Verify then says why. Native ETH still counts $0 until a person
+  nothing, and Moralis lists calls flat), two value calls are identical (a
+  call listed twice can't be told from two) or the list is not of a known
+  shape; Verify then says why. ETH that moved to the wallet, or from
+  another wallet of ours, in a call that was not counted puts the payment
+  to a person (`needsPerson`), and if Moralis refuses the parameter the
+  transaction is read as before. Native ETH still counts $0 until a person
   prices it. Flag a reader that counts internal ETH from a transaction with
-  a failed call, or counts the transaction's own value twice.
+  a failed or doubled call, or counts the transaction's own value twice.
   **Our swap of a member's native-coin payment counts as that payment, once
   the operator confirms it** (`1790109400`, Ian 2026-12-06: a member paid in native SOL, he swapped
   it to USDC, "I want to be able to easily see the swap to confirm that
